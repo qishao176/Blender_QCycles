@@ -311,8 +311,11 @@ ccl_device bool vcm_emitted_power(KernelGlobals kg, IntegratorState state, const
   PhotonShaderPath photon = {};
   photon.origin = ray.P;
   photon.emission = true;
+  Intersection first = {};
+  const bool hit = scene_intersect(
+      kg, &ray, PATH_RAY_VISIBILITY_ALL & ~PATH_RAY_VISIBILITY_SHADOW, &first);
   if (light_sample_shader_eval_forward(kg, state, path.light, ray.P, -ray.D, 0.0f, ray.time,
-                                       power, &photon) == SHADER_EVAL_CACHE_MISS) {
+                                       power, &photon, hit ? first.t : FLT_MAX) == SHADER_EVAL_CACHE_MISS) {
     path.status = VCM_PATH_CACHE_MISS;
     return false;
   }
@@ -324,6 +327,9 @@ ccl_device void vcm_emit_point(KernelGlobals kg, IntegratorState state, const VC
                                const ccl_global KernelLight *light, uint *rng)
 {
   Ray ray = {};
+  ray.tmax = FLT_MAX;
+  ray.self.object = ray.self.light_object = OBJECT_NONE;
+  ray.self.prim = ray.self.light_prim = PRIM_NONE;
   ray.time = vcm_shutter_time(kg, batch);
   ray.P = light->co;
   const float2 uv = make_float2(lcg_step_float3(rng));

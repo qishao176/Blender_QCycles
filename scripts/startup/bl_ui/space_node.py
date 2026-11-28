@@ -372,7 +372,7 @@ def draw_lpe_nodes(menu, layout, category=None):
         'OUTPUT': ("LPENodeSceneEdit", "LPENodeOutput", "LPENodeViewer"),
         'COLOR': ("LPENodeLightOffset", "LPENodeLightHSL", "LPENodeLightBrightnessContrast",
                   "LPENodeLightOverride"),
-        'TOOLS': ("LPENodeMerge", "LPENodeMask", "ShaderNodeMath", "NodeReroute", "NodeFrame"),
+        'TOOLS': ("LPENodeEvent", "LPENodeMerge", "LPENodeMask", "ShaderNodeMath", "NodeReroute", "NodeFrame"),
     }
     node_types = categories[category] if category else sum(categories.values(), ())
     for node_type in node_types:

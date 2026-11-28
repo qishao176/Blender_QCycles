@@ -569,7 +569,7 @@ class Compiler {
       result->is_path = true;
       result->path = {&socket};
     }
-    else if (type == "LPENodeObject" || type == "LPENodeMaterial") {
+    else if (type == "LPENodeObject" || type == "LPENodeMaterial" || type == "LPENodeEvent") {
       const Socket *path = input(node, "Light Path");
       Value upstream;
       if (path && source(*path))
@@ -696,7 +696,13 @@ class Compiler {
       return -1;
     if (value->history)
       return lower(value->history, depth + 1);
-    const auto validate_caustics = [&](const std::vector<const Socket *> &path) {
+    const auto validate_caustics = [&](const std::vector<const Socket *> &full_path) {
+      std::vector<const Socket *> path;
+      for (const Socket *socket : full_path) {
+        if (!STREQ(socket->owner_node().idname, "LPENodeEvent")) {
+          path.push_back(socket);
+        }
+      }
       int caster = -1, last_caster = -1;
       for (size_t i = 0; i < path.size(); ++i) {
         if (STREQ(path[i]->identifier, "Caustics")) {

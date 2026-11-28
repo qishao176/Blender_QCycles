@@ -78,7 +78,7 @@ class DeepOutputDriver {
   DeepRenderBuffers *get_deep_buffers();
 
   /* Called after rendering completes to finalize and save deep data. */
-  void finalize_deep_output(const std::string &filepath);
+  bool finalize_deep_output(const std::string &filepath);
 
   /* Check if deep output is enabled. */
   bool is_enabled() const;

@@ -43,6 +43,12 @@ ccl_device uint64_t lpe_transition(KernelGlobals kg,
     }
     const ccl_global KernelLPEState *s = &kernel_data_fetch(lpe_states,
                                                             kernel_data.film.lpe_state_offset + i);
+    if (s->flags & LPE_EVENT_COUNTER) {
+      /* An occurrence advances exactly once. At the requested count, one more
+       * occurrence clears the chain, while all other events preserve it. */
+      result |= (s->events & event) ? s->next : bit;
+      continue;
+    }
     if (s->flags & LPE_MASK_TARGET) {
       const int value = s->selector == 2 ? (shader & SHADER_MASK) : object;
       const bool selected = lpe_selection_contains(
@@ -292,7 +298,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
     const ccl_global KernelLPEState *s = &kernel_data_fetch(lpe_states,
                                                             kernel_data.film.lpe_state_offset + i);
     if ((s->flags & LPE_MASK_TARGET) || (!photon && (s->flags & LPE_PHOTON_SOURCE)) ||
-        s->pass_offset == PASS_UNUSED ||
+        s->pass_offset == PASS_UNUSED || (active & s->required_counters) != s->required_counters ||
         !lpe_emitter_matches(kg, s, light_object, light_shader))
     {
       continue;
@@ -308,6 +314,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
         const ccl_global KernelLPEState *other = &kernel_data_fetch(
             lpe_states, kernel_data.film.lpe_state_offset + j);
         if (other->pass_offset != s->pass_offset || !(other->flags & LPE_UNION) ||
+            (active & other->required_counters) != other->required_counters ||
             (!photon && (other->flags & LPE_PHOTON_SOURCE)) ||
             !lpe_emitter_matches(kg, other, light_object, light_shader))
           continue;

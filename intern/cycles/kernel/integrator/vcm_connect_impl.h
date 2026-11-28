@@ -746,7 +746,7 @@ ccl_device void connect_native_surface(KernelGlobals kg,
           if (visible(kg, c, l, false, eye)) {
             Spectrum power;
             if (light_sample_shader_eval_forward(kg, state, light.light, position, wi, 0.0f,
-                                                 ray.time, power) == SHADER_EVAL_CACHE_MISS) {
+                                                 ray.time, power, nullptr, distance) == SHADER_EVAL_CACHE_MISS) {
               result.cache_miss = true;
               result.set_failure("sampled light texture cache miss");
               return;

@@ -50,7 +50,8 @@ light_sample_shader_eval_forward(KernelGlobals kg,
                                  const float t,
                                  const float time,
                                  ccl_private Spectrum &r_eval,
-                                 const ccl_private PhotonShaderPath *photon_path = nullptr)
+                                 const ccl_private PhotonShaderPath *photon_path = nullptr,
+                                 const float emission_distance = -1.0f)
 {
   const ccl_global KernelLight *klight = &kernel_data_fetch(lights, light_id);
 
@@ -80,7 +81,7 @@ light_sample_shader_eval_forward(KernelGlobals kg,
                              light_id,
                              uv.x,
                              uv.y,
-                             t,
+                             emission_distance >= 0.0f ? emission_distance : t,
                              time,
                              false,
                              true);

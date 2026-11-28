@@ -691,14 +691,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       direct_deep_filepath = deep_filepath_cstr;
     }
     else {
-      direct_deep_filepath = std::string(b_render->pic);
-      const size_t dot_pos = direct_deep_filepath.rfind('.');
-      if (dot_pos == std::string::npos || direct_deep_filepath.substr(dot_pos) != ".exr") {
-        if (dot_pos != std::string::npos) {
-          direct_deep_filepath = direct_deep_filepath.substr(0, dot_pos);
-        }
-        direct_deep_filepath += ".exr";
-      }
+      session->progress.set_error(string("Invalid Deep EXR output path: ") + b_render->pic);
     }
   }
   bool deep_output_blocked = false;
@@ -991,7 +984,10 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       }
 
       if (is_deep_exr_format) {
-        deep_driver->finalize_deep_output(direct_deep_filepath);
+        if (!deep_driver->finalize_deep_output(direct_deep_filepath)) {
+          session->progress.set_error("Failed to write Deep EXR: " + direct_deep_filepath);
+          check_and_report_session_error();
+        }
         if (!compositor_needs_deep) {
           /* Direct-only Deep EXR no longer needs the large processed cache or resolved beauty /
            * sample-count host buffers after the file has been written. Release them here while

@@ -774,42 +774,25 @@ void DeepOutputDriver::update_device_kernel_data(const KernelData &base_data, co
   }
 }
 
-void DeepOutputDriver::finalize_deep_output(const std::string &filepath)
+bool DeepOutputDriver::finalize_deep_output(const std::string &filepath)
 {
-  std::vector<std::vector<blender::DeepSample>> *deep_data = ensure_processed_cache();
-  if (!deep_data) {
-    return;
-  }
-
-  /* Write using provided callback. */
-  if (write_callback_) {
-    bool success = write_callback_(
-        *deep_data,
-        width_,
-        height_,
-        filepath,
-        compression_,
-        use_half_float_,
-        merge_threshold_,
-        alpha_merge_threshold_,
-        has_display_window_,
-        display_width_,
-        display_height_,
-        display_offset_x_,
-        display_offset_y_,
-        data_offset_x_,
-        data_offset_y_);
-    if (success) {
-    LOG_INFO << "Deep EXR saved successfully: " << filepath;
-    }
-    else {
-      LOG_ERROR << "Failed to write deep EXR: " << filepath;
-    }
-  }
-  else {
-    LOG_WARNING << "No deep EXR write callback set - skipping file output";
-    LOG_INFO << "Deep output finalization complete (callback not configured)";
-  }
+  const auto *deep_data = ensure_processed_cache();
+  return deep_data && write_callback_ &&
+         write_callback_(*deep_data,
+                         width_,
+                         height_,
+                         filepath,
+                         compression_,
+                         use_half_float_,
+                         merge_threshold_,
+                         alpha_merge_threshold_,
+                         has_display_window_,
+                         display_width_,
+                         display_height_,
+                         display_offset_x_,
+                         display_offset_y_,
+                         data_offset_x_,
+                         data_offset_y_);
 }
 
 std::vector<std::vector<blender::DeepSample>> *

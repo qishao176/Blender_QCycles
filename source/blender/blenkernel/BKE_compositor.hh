@@ -33,6 +33,7 @@ struct ViewLayer;
 struct LibraryForeachIDData;
 struct ImBuf;
 struct bNode;
+struct bNodeSocket;
 struct bContext;
 struct SceneCompositorEffect;
 struct DepsNodeHandle;
@@ -241,7 +242,8 @@ struct DeepOutputSource {
   std::string name;
 };
 Vector<DeepOutputSource> deep_output_sources_from_node(const bNode &node,
-                                                      const Scene &default_scene);
+                                                      const Scene &default_scene,
+                                                      const bNodeSocket *only_input = nullptr);
 
 }  // namespace bke::compositor
 }  // namespace blender

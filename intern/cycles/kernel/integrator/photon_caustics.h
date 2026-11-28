@@ -1409,6 +1409,12 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
               kg, klight, light_motion ? transform_direction(&motion_center, ray.D) : ray.D));
     }
   }
+  /* Trace the first segment once. Light Falloff needs its length while light textures
+   * still need to be evaluated at the sampled point on the emitter. Shadow visibility
+   * would allow the software BVH to return an unordered hit. */
+  const uint visibility = PATH_RAY_VISIBILITY_ALL & ~PATH_RAY_VISIBILITY_SHADOW;
+  Intersection isect = {};
+  const bool first_hit = scene_intersect(kg, &ray, visibility, &isect);
   /* Evaluate emission at the sampled light position and outgoing direction, using the
    * native UV/normal conventions. The geometric proposal above contains no emission
    * color or strength, so textured emission and the light strength enter exactly once. */
@@ -1431,6 +1437,28 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     emission_result = sd->runtime_flag & SR_CACHE_MISS ? SHADER_EVAL_CACHE_MISS : SHADER_EVAL_OK;
   }
   else {
+    float distance = klight->type != LIGHT_SUN && first_hit ? isect.t : FLT_MAX;
+#  ifdef __VOLUME__
+    if (distance != FLT_MAX && kernel_data.integrator.use_volumes &&
+        !(kernel_data_fetch(shaders, klight->shader_id & SHADER_MASK).flags & SD_HAS_CONSTANT_EMISSION))
+    {
+      /* Volume bounds split the traversal, but do not end the light connection.
+       * Keep the first intersection for the actual volume transport below. */
+      Ray probe = ray;
+      Intersection next = isect;
+      for (int i = 0; i < VOLUME_BOUNDS_MAX &&
+                      (intersection_get_shader_flags(kg, next.prim, next.type) & SD_HAS_ONLY_VOLUME);
+           i++)
+      {
+        probe.tmin = intersection_t_offset(next.t);
+        if (!scene_intersect(kg, &probe, visibility, &next)) {
+          distance = FLT_MAX;
+          break;
+        }
+        distance = next.t;
+      }
+    }
+#  endif
     emission_result = light_sample_shader_eval_forward(kg,
                                                        state,
                                                        light,
@@ -1439,7 +1467,8 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
                                                        klight->type == LIGHT_SUN ? FLT_MAX : 0.0f,
                                                        ray.time,
                                                        emission,
-                                                       &photon_path);
+                                                       &photon_path,
+                                                       distance);
   }
   if (emission_result == SHADER_EVAL_CACHE_MISS)
   {
@@ -1520,14 +1549,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     photon_path.in_volume = kernel_data.integrator.use_volumes &&
                             !integrator_state_volume_stack_is_empty(kg, state);
 #  endif
-    Intersection isect = {};
-    isect.object = OBJECT_NONE;
-    isect.prim = PRIM_NONE;
-    /* ALL includes SHADOW_OPAQUE, which makes the software BVH return its first
-     * visited hit instead of the nearest one. Photon transport needs ordered
-     * interfaces, especially when entering/exiting participating media. */
-    const bool hit = scene_intersect(
-        kg, &ray, PATH_RAY_VISIBILITY_ALL & ~PATH_RAY_VISIBILITY_SHADOW, &isect);
+    const bool hit = step == 0 ? first_hit : scene_intersect(kg, &ray, visibility, &isect);
 #  ifdef __VOLUME__
     if (kernel_data.integrator.use_volumes && !integrator_state_volume_stack_is_empty(kg, state)) {
       Ray segment = ray;
@@ -1610,13 +1632,18 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     }
 #  ifdef __VOLUME__
     if ((sd.shader_flag & SD_HAS_ONLY_VOLUME) || covered_boundary) {
-      beam.spectral_half_width = -1.0f;
+      /* Free flight through a homogeneous volume does not bend the beam. Preserve
+       * its wavelength derivative across the boundary just like its spatial axes. */
+      if (covered_boundary || !volume_is_homogeneous(kg, VolumeStack{sd.object, sd.shader})) {
+        beam.spectral_half_width = -1.0f;
+      }
       photon_shader_path_advance(&photon_path, isect.t);
       photon_path.origin = sd.P;
       if (!(sd.runtime_flag & SR_BACKFACING) && (sd.shader_flag & SD_HAS_VOLUME))
         photon_path.volume_layers++;
       path_media_enter_exit<false>(kg, state, &sd);
-      for (int axis = 0; axis < 4; ++axis) {
+      const int axes = beam.spectral_half_width > 0.0f ? 5 : 4;
+      for (int axis = 0; axis < axes; ++axis) {
         beam.dP[axis] += isect.t * beam.dD[axis];
       }
       ray.dP = sd.dP;

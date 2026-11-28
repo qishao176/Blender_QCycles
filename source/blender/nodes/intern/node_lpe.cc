@@ -579,6 +579,21 @@ void register_lpe_nodes()
   };
   bke::node_register_type(collection_type);
 
+  static bke::bNodeType event_type;
+  lpe::node_type_base(event_type, "LPENodeEvent"_ustr, N_("Event"));
+  event_type.nclass = NODE_CLASS_CONVERTER;
+  event_type.ui_description = "Select light paths with exactly the specified number of scattering events";
+  event_type.declare = lpe::declare_light_edit;
+  event_type.initfunc = [](bNodeTree *, bNode *node) {
+    node->storage = MEM_new<NodeLPE>(__func__);
+    node->custom2 = 1;
+  };
+  event_type.draw_buttons = [](ui::Layout &layout, bContext *, PointerRNA *ptr) {
+    layout.prop(ptr, "event", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    layout.prop(ptr, "count", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  };
+  bke::node_register_type(event_type);
+
   static bke::bNodeType merge_type;
   lpe::node_type_base(merge_type, "LPENodeMerge"_ustr, N_("Merge Paths"));
   merge_type.nclass = NODE_CLASS_CONVERTER;

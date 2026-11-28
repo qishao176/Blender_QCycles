@@ -16,6 +16,7 @@ namespace blender {
 
 struct ImBuf;
 struct RenderResult;
+struct ReportList;
 
 namespace compositor {
 
@@ -110,6 +111,7 @@ class RenderContext {
  public:
   /* True if the render context represents an animation render. */
   bool is_animation_render = false;
+  ReportList *reports = nullptr;
 
  private:
   /* A mapping between file outputs and their image file paths. Those are constructed in the

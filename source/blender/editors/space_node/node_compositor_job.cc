@@ -127,6 +127,7 @@ static void compositor_job_start(void *compositor_job_data, wmJobWorkerStatus *w
   bke::CompositorRuntime &compositor_runtime = compositor_job->scene->runtime->compositor;
   Scene *evaluated_scene = DEG_get_evaluated_scene(compositor_runtime.preview_depsgraph);
   compositor::RenderContext render_context;
+  render_context.reports = worker_status->reports;
   compositor::RenderContext *output_context = compositor_job->manual ? &render_context : nullptr;
   render::CompositorInputData input_data(*compositor_job->render,
                                          *compositor_job->bmain,
@@ -283,7 +284,9 @@ static eWM_JobFlag get_job_flags(const bool triggered_by_user)
 void ED_node_compositor_job(Main *bmain,
                             Scene *scene,
                             ViewLayer *view_layer,
-                            const bool triggered_by_user, const bool force)
+                            const bool triggered_by_user,
+                            const bool force,
+                            ReportList *reports)
 {
   /* Avoid displaying stale warnings/errors of the previously assigned node group. */
   scene->runtime->compositor.nodes_evaluation_log.reset();
@@ -314,6 +317,7 @@ void ED_node_compositor_job(Main *bmain,
     job.window_manager = window_manager;
     job.manual = true;
     wmJobWorkerStatus worker_status{};
+    worker_status.reports = reports;
     G.is_break = false;
     compositor_job_init(&job);
     compositor_job_start(&job, &worker_status);
@@ -377,7 +381,7 @@ void NODE_OT_compositor_run(wmOperatorType *ot)
       BKE_report(op->reports, RPT_ERROR, "Render a frame before running the compositor");
       return OPERATOR_CANCELLED;
     }
-    ED_node_compositor_job(CTX_data_main(C), scene, CTX_data_view_layer(C), true, true);
+    ED_node_compositor_job(CTX_data_main(C), scene, CTX_data_view_layer(C), true, true, op->reports);
     return OPERATOR_FINISHED;
   };
 }

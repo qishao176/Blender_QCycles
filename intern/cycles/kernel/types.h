@@ -1534,9 +1534,12 @@ enum LPEStateFlag {
   LPE_SHADOW_RECEIVER_MATERIAL = 256,
   LPE_CAUSTIC_SOURCE = 512,
   LPE_PHOTON_SOURCE = 1024,
+  LPE_EVENT_COUNTER = 2048,
+  LPE_COUNTER_START = 4096,
 };
 struct KernelLPEState {
   uint64_t next;
+  uint64_t required_counters; /* All these states must be active to write this terminal. */
   int events;
   int selector; /* 0: any, 1: object, 2: shader. */
   int selection_offset;
@@ -1546,7 +1549,7 @@ struct KernelLPEState {
   int light_count; /* -1: any emitter. */
   int flags;
   int deep_channel; /* -1 unless a Deep consumer requested this terminal pass. */
-  int pad[5];
+  int pad[3];
 };
 static_assert_align(KernelLPEState, 16);
 

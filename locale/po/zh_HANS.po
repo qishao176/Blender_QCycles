@@ -169670,3 +169670,28 @@ msgstr "切换到 Cycles（GPU）"
 
 msgid "Output this component for this light group"
 msgstr "为此灯光组输出该分量"
+
+msgid "Use a small pretrained network to refine surface photon width from local coverage, ellipse shape and dispersion"
+msgstr "使用小型预训练网络，根据局部覆盖率、椭圆形状和色散细调表面光子的宽度。"
+
+msgid "With Differential Ellipse, spectral differentials follow how the landing point moves with wavelength. Enable this to reduce colored noise in a smooth glass spectrum."
+msgstr "使用微分椭圆时，光谱微分会追踪光子落点随波长的变化。启用后可减少平滑玻璃光谱中的彩色噪点。"
+
+msgid "Event"
+msgstr "事件"
+
+msgctxt "NodeTree"
+msgid "Event"
+msgstr "事件"
+
+msgid "Exact number of occurrences between the camera and emitter"
+msgstr "所选事件在相机与发光体之间出现的确切次数"
+
+msgid "Scattering event to count along the selected path"
+msgstr "沿选定光路计数的散射事件"
+
+msgid "Count all scattering events"
+msgstr "统计所有散射事件"
+
+msgid "Select light paths with exactly the specified number of scattering events"
+msgstr "选出散射事件次数恰好等于指定值的光路"

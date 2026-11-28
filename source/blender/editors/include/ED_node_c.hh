@@ -13,6 +13,7 @@ namespace blender {
 struct ARegion;
 struct ID;
 struct Main;
+struct ReportList;
 struct Scene;
 struct SpaceNode;
 struct wmWindow;
@@ -93,7 +94,9 @@ void ED_node_set_active(
 void ED_node_compositor_job(Main *bmain,
                             Scene *scene,
                             ViewLayer *view_layer,
-                            bool triggered_by_user, bool force = false);
+                            bool triggered_by_user,
+                            bool force = false,
+                            ReportList *reports = nullptr);
 
 /* `node_ops.cc` */
 

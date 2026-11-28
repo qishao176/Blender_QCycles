@@ -638,11 +638,14 @@ bool is_viewport_compositor_used(const bContext &context)
 }
 
 Vector<DeepOutputSource> deep_output_sources_from_node(const bNode &node,
-                                                      const Scene &default_scene)
+                                                      const Scene &default_scene,
+                                                      const bNodeSocket *only_input)
 {
   Vector<DeepOutputSource> sources;
   for (const bNodeSocket &input : node.inputs) {
-    if (StringRef(input.identifier).startswith("__extend__")) continue;
+    if ((only_input && only_input != &input) || StringRef(input.identifier).startswith("__extend__")) {
+      continue;
+    }
     const bNodeLink *source_link = nullptr;
     for (const bNodeLink *link : input.directly_linked_links()) {
       if (!(link->flag & NODE_LINK_VALID) || !link->is_used()) {

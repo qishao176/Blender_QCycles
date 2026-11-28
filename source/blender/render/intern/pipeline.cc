@@ -1416,6 +1416,7 @@ static void do_render_compositor(Render *re)
         re->i.infostr = nullptr;
 
         compositor::RenderContext compositor_render_context;
+        compositor_render_context.reports = re->reports;
         compositor_render_context.is_animation_render = re->flag & R_ANIMATION;
         for (RenderView &rv : re->result->views) {
           RE_compositor_execute(render::CompositorInputData(*re,
@@ -1428,6 +1429,9 @@ static void do_render_compositor(Render *re)
                                                             false));
         }
         compositor_render_context.save_file_outputs(re->pipeline_scene_eval);
+        if (BKE_reports_contain(re->reports, RPT_ERROR)) {
+          G.is_break = true;
+        }
       }
     }
   }
@@ -1869,12 +1873,23 @@ std::vector<std::string> RE_scene_deep_exr_passes(const Scene &compositor_scene,
         continue;
       }
       const auto &storage = *static_cast<const NodeCompositorFileOutput *>(node->storage);
-      if (storage.format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
-        for (const auto &source : bke::compositor::deep_output_sources_from_node(*node,
-                                                                                compositor_scene))
+      const auto collect_passes = [&](const bNodeSocket *input) {
+        for (const auto &source :
+             bke::compositor::deep_output_sources_from_node(*node, compositor_scene, input))
         {
           if (source.scene == &source_scene && source.view_layer == layer_index) {
             passes.push_back(source.pass);
+          }
+        }
+      };
+      if (storage.format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
+        collect_passes(nullptr);
+      }
+      else if (storage.format.imtype != R_IMF_IMTYPE_MULTILAYER) {
+        for (const int i : IndexRange(storage.items_count)) {
+          const auto &item = storage.items[i];
+          if (item.override_node_format && item.format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
+            collect_passes(&node->input_socket(i));
           }
         }
       }

@@ -472,7 +472,7 @@ class FileOutputOperation : public NodeOperation {
     /* Check if format is Deep EXR - if so, use deep data from render context. */
     const NodeCompositorFileOutput &storage = node_storage(this->node());
     if (storage.format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
-      this->execute_deep_exr();
+      this->execute_deep_exr(storage.format, "", nullptr);
       return;
     }
 
@@ -488,12 +488,12 @@ class FileOutputOperation : public NodeOperation {
    * Deep EXR Output.
    */
 
-  void execute_deep_exr()
+  void execute_deep_exr(const ImageFormatData &format, const char *suffix, const bNodeSocket *input)
   {
     const NodeCompositorFileOutput &storage = node_storage(this->node());
 
     const auto sources = bke::compositor::deep_output_sources_from_node(
-        this->node(), this->context().get_scene());
+        this->node(), this->context().get_scene(), input);
     if (sources.is_empty()) {
       this->add_warning(nodes::NodeWarningType::Warning,
           "Deep output requires direct lighting inputs from the same Render Layers source.");
@@ -505,7 +505,7 @@ class FileOutputOperation : public NodeOperation {
     char image_path[FILE_MAX];
     const char *view = this->context().get_view_name().data();
     Vector<path_templates::Error> path_errors = this->get_image_path(
-        storage.format, "", view, image_path);
+        format, suffix, view, image_path);
     if (!path_errors.is_empty()) {
       return;
     }
@@ -544,12 +544,16 @@ class FileOutputOperation : public NodeOperation {
       }
       layers.push_back({source.name, pixels, source.pass == "Alpha"});
     }
-    if (!IMB_exr_save_deep_layers(layers, width, height, image_path, storage.format.exr_codec,
-          storage.format.depth == R_IMF_CHAN_DEPTH_16, storage.deep_output_mode == 1,
+    if (!IMB_exr_save_deep_layers(layers, width, height, image_path, format.exr_codec,
+          format.depth == R_IMF_CHAN_DEPTH_16, storage.deep_output_mode == 1,
           deep_data->has_display_window, deep_data->display_size, deep_data->display_offset,
-          deep_data->data_offset, storage.format.deep_merge_tolerance,
-          storage.format.deep_alpha_merge_tolerance))
-      this->add_warning(nodes::NodeWarningType::Warning, "Failed to write Deep EXR; see render log.");
+          deep_data->data_offset, format.deep_merge_tolerance,
+          format.deep_alpha_merge_tolerance))
+    {
+      const std::string message = fmt::format("Failed to write Deep EXR: {}", image_path);
+      this->add_warning(nodes::NodeWarningType::Error, message);
+      BKE_report(this->context().render_context()->reports, RPT_ERROR, message.c_str());
+    }
   }
 
   /* --------------------
@@ -562,6 +566,14 @@ class FileOutputOperation : public NodeOperation {
     for (const int i : IndexRange(storage.items_count)) {
       const NodeCompositorFileOutputItem &item = storage.items[i];
       const std::string identifier = FileOutputItemsAccessor::socket_identifier_for_item(item);
+      const auto &format = item.override_node_format ? item.format : storage.format;
+      if (format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
+        const bNodeSocket &input = this->node().input_socket(i);
+        if (input.is_directly_linked()) {
+          this->execute_deep_exr(format, item.name, &input);
+        }
+        continue;
+      }
       const Result &result = this->get_input(identifier);
       /* We only write images, not single values. */
       if (result.is_single_value()) {
@@ -573,8 +585,6 @@ class FileOutputOperation : public NodeOperation {
        * turn, stored in a render layer. On the other hand, in non-EXR images, the buffers need to
        * be stored in views. An exception to this is stereo images, which needs to have the same
        * structure as non-EXR images. */
-      const auto &format = item.override_node_format ? item.format :
-                                                       node_storage(this->node()).format;
       const bool save_as_render = item.override_node_format ?
                                       item.save_as_render :
                                       node_storage(this->node()).save_as_render;
@@ -887,8 +897,9 @@ class FileOutputOperation : public NodeOperation {
         r_image_path);
 
     if (!path_errors.is_empty()) {
-      BKE_report(
-          nullptr, RPT_ERROR, "Invalid path template in File Output node. Skipping writing file.");
+      BKE_report(this->context().render_context()->reports,
+                 RPT_ERROR,
+                 "Invalid path template in File Output node. Skipping writing file.");
     }
 
     return path_errors;
