@@ -815,7 +815,8 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
                      buffer, shader, nullptr,
                      INTEGRATOR_STATE(state, shadow_path, render_pixel_index),
                      INTEGRATOR_STATE(state, shadow_path, deep_volume_z),
-                     INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx));
+                     INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx),
+                     (path_flag & PATH_RAY_SHADOW_CAUSTICS) != 0);
       film_write_lpe(kg,
                      INTEGRATOR_STATE(state, shadow_path, lpe_glossy),
                      weight,
@@ -824,7 +825,8 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
                      buffer, shader, nullptr,
                      INTEGRATOR_STATE(state, shadow_path, render_pixel_index),
                      INTEGRATOR_STATE(state, shadow_path, deep_volume_z),
-                     INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx));
+                     INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx),
+                     (path_flag & PATH_RAY_SHADOW_CAUSTICS) != 0);
       film_write_lpe(kg,
                      INTEGRATOR_STATE(state, shadow_path, lpe_transmission),
                      weight,
@@ -833,7 +835,8 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
                      buffer, shader, nullptr,
                      INTEGRATOR_STATE(state, shadow_path, render_pixel_index),
                      INTEGRATOR_STATE(state, shadow_path, deep_volume_z),
-                     INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx));
+                     INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx),
+                     (path_flag & PATH_RAY_SHADOW_CAUSTICS) != 0);
     }
 
     /* Write lightgroup pass. LIGHTGROUP_NONE is ~0 so decode from unsigned to signed */

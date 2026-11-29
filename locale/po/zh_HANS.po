@@ -169687,11 +169687,17 @@ msgstr "事件"
 msgid "Exact number of occurrences between the camera and emitter"
 msgstr "所选事件在相机与发光体之间出现的确切次数"
 
-msgid "Scattering event to count along the selected path"
-msgstr "沿选定光路计数的散射事件"
+msgid "Event to count along the selected light path"
+msgstr "沿选定光路计数的事件"
 
 msgid "Count all scattering events"
 msgstr "统计所有散射事件"
 
-msgid "Select light paths with exactly the specified number of scattering events"
-msgstr "选出散射事件次数恰好等于指定值的光路"
+msgid "Select light paths with exactly the specified number of occurrences of an event"
+msgstr "选出指定事件恰好出现指定次数的光路"
+
+msgid "Count one when the light originates from an emissive material"
+msgstr "光源为自发光材质时计一次"
+
+msgid "Count a caustic light path once, including paths crossing multiple interfaces"
+msgstr "每条焦散光路计一次，穿过多个界面也只计一次"

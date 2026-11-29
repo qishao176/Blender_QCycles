@@ -9787,12 +9787,18 @@ static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
       {8, "TRANSMISSION", 0, "Transmission", ""},
       {16, "TRANSPARENT", 0, "Transparent", ""},
       {32, "VOLUME", 0, "Volume", ""},
+      {64, "EMISSION", 0, "Emission", "Count one when the light originates from an emissive material"},
+      {128,
+       "CAUSTICS",
+       0,
+       "Caustics",
+       "Count a caustic light path once, including paths crossing multiple interfaces"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   PropertyRNA *prop = RNA_def_property(srna, "event", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "custom1");
   RNA_def_property_enum_items(prop, events);
-  RNA_def_property_ui_text(prop, "Event", "Scattering event to count along the selected path");
+  RNA_def_property_ui_text(prop, "Event", "Event to count along the selected light path");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
   prop = RNA_def_property(srna, "count", PROP_INT, PROP_UNSIGNED);
   RNA_def_property_int_sdna(prop, nullptr, "custom2");

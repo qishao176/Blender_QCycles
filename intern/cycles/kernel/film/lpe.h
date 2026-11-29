@@ -266,11 +266,24 @@ ccl_device void film_write_lpe_masks(KernelGlobals kg,
   }
 }
 
-ccl_device_inline bool lpe_emitter_matches(KernelGlobals kg,
+ccl_device_inline bool lpe_contribution_matches(KernelGlobals kg,
                                           const ccl_global KernelLPEState *state,
                                           const int object,
-                                          const int shader)
+                                          const int shader,
+                                          const bool caustic)
 {
+  if (state->flags & (caustic ? LPE_EXCLUDE_CAUSTICS : LPE_REQUIRE_CAUSTICS)) {
+    return false;
+  }
+  if (state->flags & (LPE_REQUIRE_EMISSION | LPE_EXCLUDE_EMISSION)) {
+    /* The world and analytic lights are lamp primitives. Emissive geometry retains
+     * its object ID for both direct light sampling and intersections. */
+    const bool emission = object != OBJECT_NONE &&
+                          kernel_data_fetch(objects, object).primitive_type != PRIMITIVE_LAMP;
+    if (state->flags & (emission ? LPE_EXCLUDE_EMISSION : LPE_REQUIRE_EMISSION)) {
+      return false;
+    }
+  }
   const int value = (state->flags & LPE_SOURCE_MATERIAL) ? (shader & SHADER_MASK) : object;
   return lpe_selection_contains(kg, state->light_offset, state->light_count, value);
 }
@@ -289,7 +302,8 @@ ccl_device void film_write_lpe(KernelGlobals kg,
                                ccl_private Spectrum *state_contributions = nullptr,
                                const uint deep_pixel = 0,
                                const float deep_anchor = -1.0f,
-                               const uint deep_kind = 0)
+                               const uint deep_kind = 0,
+                               const bool caustic = photon)
 {
   for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
     if (!(active & (uint64_t(1) << i))) {
@@ -299,7 +313,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
                                                             kernel_data.film.lpe_state_offset + i);
     if ((s->flags & LPE_MASK_TARGET) || (!photon && (s->flags & LPE_PHOTON_SOURCE)) ||
         s->pass_offset == PASS_UNUSED || (active & s->required_counters) != s->required_counters ||
-        !lpe_emitter_matches(kg, s, light_object, light_shader))
+        !lpe_contribution_matches(kg, s, light_object, light_shader, caustic))
     {
       continue;
     }
@@ -316,7 +330,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
         if (other->pass_offset != s->pass_offset || !(other->flags & LPE_UNION) ||
             (active & other->required_counters) != other->required_counters ||
             (!photon && (other->flags & LPE_PHOTON_SOURCE)) ||
-            !lpe_emitter_matches(kg, other, light_object, light_shader))
+            !lpe_contribution_matches(kg, other, light_object, light_shader, caustic))
           continue;
         if (j < i) {
           already_written = true;

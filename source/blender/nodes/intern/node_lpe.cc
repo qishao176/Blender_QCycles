@@ -582,7 +582,7 @@ void register_lpe_nodes()
   static bke::bNodeType event_type;
   lpe::node_type_base(event_type, "LPENodeEvent"_ustr, N_("Event"));
   event_type.nclass = NODE_CLASS_CONVERTER;
-  event_type.ui_description = "Select light paths with exactly the specified number of scattering events";
+  event_type.ui_description = "Select light paths with exactly the specified number of occurrences of an event";
   event_type.declare = lpe::declare_light_edit;
   event_type.initfunc = [](bNodeTree *, bNode *node) {
     node->storage = MEM_new<NodeLPE>(__func__);

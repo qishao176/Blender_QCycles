@@ -1520,7 +1520,10 @@ enum LPEEvent {
   LPE_TRANSMISSION = 8,
   LPE_TRANSPARENT = 16,
   LPE_VOLUME = 32,
-  LPE_ALL = 63,
+  LPE_ALL = 63, /* All scattering events. */
+  /* These classify a completed light path and do not add scattering vertices. */
+  LPE_EMISSION = 64,
+  LPE_CAUSTICS = 128,
 };
 enum LPEStateFlag {
   LPE_LOOP = 1,
@@ -1536,6 +1539,10 @@ enum LPEStateFlag {
   LPE_PHOTON_SOURCE = 1024,
   LPE_EVENT_COUNTER = 2048,
   LPE_COUNTER_START = 4096,
+  LPE_REQUIRE_EMISSION = 8192,
+  LPE_EXCLUDE_EMISSION = 16384,
+  LPE_REQUIRE_CAUSTICS = 32768,
+  LPE_EXCLUDE_CAUSTICS = 65536,
 };
 struct KernelLPEState {
   uint64_t next;

@@ -1198,8 +1198,10 @@ bool Session::update_scene(const bool reset_samples)
 
   /* When multiple tiles are used SAMPLE_COUNT pass is used to keep track of possible partial
    * tile results. Deep output also needs per-pixel sample counts to reconstruct hard-surface
-   * edge coverage after sorting deep hits by depth. */
-  scene->film->set_use_sample_count(tile_manager_.has_multiple_tiles() ||
+   * edge coverage after sorting deep hits by depth.
+   * The separate photon film requests its own count passes. A previous render's
+   * forced cache file must not change the pass layout after allocating these buffers. */
+  scene->film->set_use_sample_count(tile_manager_.get_num_tiles() > 1 ||
                                     scene->film->get_use_deep_output());
 
   const bool reset = scene->need_reset(false);

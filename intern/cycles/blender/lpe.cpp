@@ -43,7 +43,7 @@ namespace {
 int event_for_socket(const blender::bNodeSocket &socket)
 {
   if (STREQ(socket.owner_node().idname, "LPENodeEvent")) {
-    /* RNA stores zero for Total Light and a scattering event bit otherwise. */
+    /* RNA stores zero for Total Light and the selected event bit otherwise. */
     return socket.owner_node().custom1 == 0 ? LPE_ALL : socket.owner_node().custom1;
   }
   const string name = socket.identifier;
@@ -334,6 +334,20 @@ vector<KernelLPEState> compile_path_states(const std::vector<const blender::bNod
   }
   vector<KernelLPEState> counters;
   for (const auto &[event, count] : counts) {
+    if (event == LPE_EMISSION || event == LPE_CAUSTICS) {
+      /* A contribution has one emitter and belongs to at most one caustic path.
+       * Keep these tests on the terminal so they never consume scattering vertices. */
+      if (count > 1) {
+        steps.back().light_count = 0;
+      }
+      else if (event == LPE_EMISSION) {
+        steps.back().flags |= count ? LPE_REQUIRE_EMISSION : LPE_EXCLUDE_EMISSION;
+      }
+      else {
+        steps.back().flags |= count ? LPE_REQUIRE_CAUSTICS : LPE_EXCLUDE_CAUSTICS;
+      }
+      continue;
+    }
     if (event != LPE_ALL) {
       steps.back().flags |= LPE_WEIGHTED;
     }
@@ -471,10 +485,21 @@ bool coalesce_light_sources(const std::vector<std::vector<const blender::bNodeSo
   return true;
 }
 
+bool has_event_node(const std::vector<const blender::bNodeSocket *> &path)
+{
+  return std::any_of(path.begin(), path.end(), [](const auto *socket) {
+    return STREQ(socket->owner_node().idname, "LPENodeEvent");
+  });
+}
+
 bool weighted_path(const std::vector<const blender::bNodeSocket *> &path)
 {
-  for (const auto *socket : path)
-    if (event_for_socket(*socket) != LPE_ALL) return true;
+  for (const auto *socket : path) {
+    const int event = event_for_socket(*socket);
+    if (event != LPE_ALL && event != LPE_EMISSION && event != LPE_CAUSTICS) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -844,8 +869,10 @@ static bool lpe_path_in_phase(const std::vector<const blender::bNodeSocket *> &p
     return true;
   }
   return std::none_of(path.begin(), path.end(), [](const auto *socket) {
+    const auto &node = socket->owner_node();
     return STREQ(socket->identifier, "Caustics") || STREQ(socket->identifier, "Photon") ||
-           shadow_caustics(*socket);
+           shadow_caustics(*socket) ||
+           (STREQ(node.idname, "LPENodeEvent") && node.custom1 == LPE_CAUSTICS && node.custom2 > 0);
   });
 }
 
@@ -886,7 +913,7 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
                                    STREQ(first->owner_node().idname, "LPENodeWorld") ||
                                    STREQ(first->identifier, "Emission") ? first : nullptr;
       auto states = compile(path);
-      if (!states.empty() && !(states.front().flags & LPE_EVENT_COUNTER) &&
+      if (!states.empty() && !has_event_node(path) &&
           !sources.emplace(source, weighted_path(path), path_total_caustic_source(path)).second)
       {
         states.pop_back();
@@ -1667,10 +1694,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
                                      STREQ(first->identifier, "Emission") ?
                                  first :
                                  nullptr;
-        if (std::any_of(path.begin(), path.end(), [](const auto *socket) {
-              return STREQ(socket->owner_node().idname, "LPENodeEvent");
-            }))
-        {
+        if (has_event_node(path)) {
           const int terminal = add_path(path, name);
           if (terminal < 0) {
             break;
