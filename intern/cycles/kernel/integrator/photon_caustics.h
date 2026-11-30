@@ -2024,7 +2024,8 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
             metadata.path_hash, sd.object, sd.shader & SHADER_MASK, LPE_TRANSPARENT);
       }
       photon_shader_path_advance(&photon_path, isect.t);
-      photon_path.last_label = label;
+      /* A straight-through crossing records distance and a transparent event. The outgoing
+       * segment still follows the last actual scatter for Photon Path classification. */
       path_state_next(kg, state, label, sd.runtime_flag);
 #  ifdef __VOLUME__
       if (!(sd.runtime_flag & SR_BACKFACING) && (sd.shader_flag & SD_HAS_VOLUME)) {

@@ -27,6 +27,23 @@ ccl_device_inline bool lpe_selection_contains(KernelGlobals kg,
   return false;
 }
 
+ccl_device_inline bool lpe_shadow_rule_matches(KernelGlobals kg,
+                                                ConstIntegratorShadowState state,
+                                                const ccl_global KernelLPEState *rule)
+{
+  if (!(rule->flags & LPE_SHADOW) || rule->pass_offset == PASS_UNUSED ||
+      rule->events == PASS_UNUSED)
+  {
+    return false;
+  }
+  const int receiver = (rule->flags & LPE_SHADOW_RECEIVER_MATERIAL) ?
+                           INTEGRATOR_STATE(state, shadow_path, lpe_receiver_shader) & SHADER_MASK :
+                           INTEGRATOR_STATE(state, shadow_path, lpe_receiver_object);
+  return lpe_selection_contains(kg, rule->pad[0], rule->pad[1], receiver) &&
+         lpe_selection_contains(kg, rule->light_offset, rule->light_count,
+                                INTEGRATOR_STATE(state, shadow_path, lpe_light_object));
+}
+
 ccl_device uint64_t lpe_transition(KernelGlobals kg,
                                    const uint64_t active,
                                    const int object,

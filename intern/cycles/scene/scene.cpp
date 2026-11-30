@@ -372,6 +372,32 @@ static void validate_lpe_volume_selections(Scene *scene, Progress &progress)
   }
 }
 
+/* Surface closure flags are available only after shader compilation. In a persistent
+ * scene the corresponding flags at Blender synchronization can describe an older graph. */
+static void validate_lpe_shadow_surfaces(const Scene &scene, Progress &progress)
+{
+  for (const Object *object : scene.objects) {
+    const Geometry *geometry = object->get_geometry();
+    if (!geometry || geometry->is_light()) {
+      continue;
+    }
+    for (const Node *node : geometry->get_used_shaders()) {
+      const auto *shader = static_cast<const Shader *>(node);
+      if ((object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) &&
+          shader->get_use_transparent_shadow() && shader->has_surface_transparent)
+      {
+        progress.set_error("LPE: Selected caster shadows currently require opaque shadow "
+                           "surfaces; transparent shadow attribution is not supported");
+        return;
+      }
+      if (shader->has_surface_bssrdf) {
+        progress.set_error("LPE: Selected caster shadows do not yet support subsurface receivers");
+        return;
+      }
+    }
+  }
+}
+
 /* Advisory only. Folded shader constants can be checked exactly; spatial inputs
  * cannot be bounded here, so identify them explicitly instead of reporting a
  * fabricated roughness value. Never change eligibility or clamp the material. */
@@ -816,6 +842,12 @@ void Scene::device_update(Device *device_, Progress &progress)
       }
       if (dscene.data.kernel_features & (KERNEL_FEATURE_OSL_SHADING | KERNEL_FEATURE_SUBSURFACE)) {
         progress.set_error("Nested dielectrics: this implementation currently requires SVM surfaces without subsurface scattering");
+        return;
+      }
+    }
+    if (dscene.data.film.lpe_shadow_count) {
+      validate_lpe_shadow_surfaces(*this, progress);
+      if (progress.get_error()) {
         return;
       }
     }

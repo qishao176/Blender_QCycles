@@ -1424,6 +1424,25 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     return std::pair(offset, int(film.lpe_selections.size()) - offset);
   };
 
+  /* A selected Material may belong only to objects with shadow visibility disabled.
+   * Resolve this once for all caster selections in the layer. */
+  set<const Node *> shadow_caster_materials;
+  if (std::any_of(graph.shadows.begin(), graph.shadows.end(), [](const auto &path) {
+        return STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
+      }))
+  {
+    for (const Object *object : scene->objects) {
+      const Geometry *geometry = object->get_geometry();
+      if (geometry && !geometry->is_light() &&
+          (object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW))
+      {
+        for (const Node *shader : geometry->get_used_shaders()) {
+          shadow_caster_materials.insert(shader);
+        }
+      }
+    }
+  }
+
   int matcher_phase = -1;
   const auto add_path = [&](const std::vector<const blender::bNodeSocket *> &path,
                             const string &pass_name,
@@ -1777,8 +1796,15 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       std::set<std::pair<Object *, Shader *>> casters;
       for (size_t j = 1; j + 1 < path.size(); j++) {
         const auto [offset, count] = select_ids(path[j]->owner_node(), material_casters, false);
-        for (int k = offset; k < offset + count; k++)
-          casters.emplace(film.lpe_selections[k].object, film.lpe_selections[k].shader);
+        for (int k = offset; k < offset + count; k++) {
+          const LPESelection &selection = film.lpe_selections[k];
+          const bool visible = selection.object ?
+                                   (selection.object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) != 0 :
+                                   shadow_caster_materials.contains(selection.shader);
+          if (visible) {
+            casters.emplace(selection.object, selection.shader);
+          }
+        }
       }
       film.lpe_selections.resize(caster_offset);
       for (const auto &[object, shader] : casters)
@@ -1789,11 +1815,22 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
           path.back()->owner_node(), material_receiver, false);
       const blender::bNode &source = path.front()->owner_node();
       int light_offset = 0, light_count = 0;
+      bool source_casts_shadow = false;
       if (STREQ(source.idname, "LPENodeLight")) {
         /* The object map contains only occurrences visible to this render or viewport. */
         const auto selection = select_ids(source, false, true);
         light_offset = selection.first;
         light_count = selection.second;
+        for (int k = light_offset; k < light_offset + light_count; k++) {
+          const Object *object = film.lpe_selections[k].object;
+          const auto *light = dynamic_cast<const Light *>(object->get_geometry());
+          if (light && light->get_cast_shadow() && !light->is_portal_light() &&
+              !is_zero(light->strength_for_object(object)))
+          {
+            source_casts_shadow = true;
+            break;
+          }
+        }
       }
       else if (STREQ(source.idname, "LPENodeWorld")) {
         const blender::World *world = view_layer.world_override ? view_layer.world_override :
@@ -1804,6 +1841,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
             const auto *background = dynamic_cast<const BackgroundLight *>(object->get_geometry());
             if (background && background->get_use_mis()) {
               film.lpe_selections.push_back({object, nullptr});
+              source_casts_shadow |= background->get_cast_shadow();
             }
           }
         }
@@ -1811,6 +1849,8 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       }
       else if (STREQ(source.idname, "LPENodeTotalLighting")) {
         light_count = -1;
+        /* The wildcard also includes emissive geometry. */
+        source_casts_shadow = true;
       }
       rule.selection_offset = caster_offset;
       rule.selection_count = caster_count;
@@ -1824,7 +1864,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       const string base = "__LPE_shadow_" + std::to_string(i);
       /* Empty reference and blocked passes evaluate to neutral visibility. A disabled
        * rule needs neither a shadow probe nor the active estimator's scene restrictions. */
-      if (!source.is_muted() && light_count != 0 && caster_count != 0 && receiver_count != 0) {
+      if (!source.is_muted() && source_casts_shadow && caster_count != 0 && receiver_count != 0) {
         if (film.lpe_states.size() >= LPE_MAX_STATES) {
           error = "Selected caster shadows exceed the 64 LPE state budget";
           break;
@@ -1859,15 +1899,6 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
           continue;
         if (object->get_geometry()->is_hair() || object->get_geometry()->is_pointcloud())
           error = "Selected caster shadows currently support mesh occluders";
-        for (const Node *node : object->get_geometry()->get_used_shaders()) {
-          const auto *shader = static_cast<const Shader *>(node);
-          if (shader->has_surface_transparent)
-            error =
-                "Selected caster shadows currently require opaque shadow surfaces; transparent "
-                "shadow attribution is not supported";
-          if (shader->has_surface_bssrdf)
-            error = "Selected caster shadows do not yet support subsurface receivers";
-        }
       }
     }
     for (const auto &[full_path, expression_index] : graph.masks) {

@@ -169768,3 +169768,24 @@ msgstr "匹配光源端采到的单个焦散投射界面"
 
 msgid "How to match this vertex of a contribution query"
 msgstr "指定贡献查询中该顶点的匹配方式"
+
+msgid "Skipping Deep EXR '%s': saving an image cannot export Deep samples"
+msgstr "已跳过 Deep EXR “%s”。保存现有图像无法导出深度样本"
+
+msgid "Skipping Deep EXR '%s': no Deep writer"
+msgstr "已跳过 Deep EXR “%s”。此次操作无法写出深度样本"
+
+msgid "Skipping Deep EXR output: this frame has no Cycles Deep output"
+msgstr "已跳过 Deep EXR 输出。本帧没有 Cycles 深度输出"
+
+msgid "Skipping Deep EXR output: viewport renders have no Deep samples"
+msgstr "已跳过 Deep EXR 输出。视口渲染没有深度样本"
+
+msgid "Skipping Deep EXR output: render a scene to write new Deep samples"
+msgstr "已跳过 Deep EXR 输出。请渲染场景以写入新的深度样本"
+
+msgid "Skipping Deep EXR output: connect lighting passes from the same Render Layers source"
+msgstr "已跳过 Deep EXR 输出。请连接同一渲染层来源的光照通道"
+
+msgid "Skipping Deep EXR output: render again after connecting supported lighting passes"
+msgstr "已跳过 Deep EXR 输出。请连接支持的光照通道后重新渲染"

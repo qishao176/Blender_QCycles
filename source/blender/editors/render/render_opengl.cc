@@ -715,6 +715,14 @@ static bool screen_opengl_render_init(bContext *C, wmOperator *op)
   const bool is_animation = RNA_boolean_get(op->ptr, "animation");
   const bool is_render_keyed_only = RNA_boolean_get(op->ptr, "render_keyed_only");
   const bool is_write_still = RNA_boolean_get(op->ptr, "write_still");
+  const bool skip_deep_output = scene->r.im_format.imtype == R_IMF_IMTYPE_DEEP_EXR &&
+                                (is_write_still || is_animation);
+  if (skip_deep_output) {
+    BKE_report(op->reports, RPT_WARNING, "Skipping Deep EXR output: viewport renders have no Deep samples");
+    if (is_animation) {
+      return false;
+    }
+  }
   const eImageFormatDepth color_depth = is_animation ?
                                             eImageFormatDepth(scene->r.im_format.depth) :
                                             R_IMF_CHAN_DEPTH_32;
@@ -798,7 +806,7 @@ static bool screen_opengl_render_init(bContext *C, wmOperator *op)
   oglrender->depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
   oglrender->cfrao = scene->r.cfra;
 
-  oglrender->write_still = is_write_still && !is_animation;
+  oglrender->write_still = is_write_still && !is_animation && !skip_deep_output;
   oglrender->is_animation = is_animation;
   oglrender->color_depth = color_depth;
 

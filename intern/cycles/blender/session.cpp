@@ -987,6 +987,9 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
           session->progress.set_error("Failed to write Deep EXR: " + direct_deep_filepath);
           check_and_report_session_error();
         }
+        else {
+          blender::RE_mark_deep_output_written(b_engine.re);
+        }
         if (!compositor_needs_deep) {
           /* Direct-only Deep EXR no longer needs the large processed cache or resolved beauty /
            * sample-count host buffers after the file has been written. Release them here while

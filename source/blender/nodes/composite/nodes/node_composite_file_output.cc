@@ -490,13 +490,21 @@ class FileOutputOperation : public NodeOperation {
 
   void execute_deep_exr(const ImageFormatData &format, const char *suffix, const bNodeSocket *input)
   {
+    const RenderContext *render_context = this->context().render_context();
+    const auto skip = [&](const std::string &message) {
+      this->add_warning(nodes::NodeWarningType::Warning, message);
+      BKE_report(render_context ? render_context->reports : nullptr, RPT_WARNING, message.c_str());
+    };
+    if (!render_context || !render_context->is_scene_render) {
+      skip("Skipping Deep EXR output: render a scene to write new Deep samples");
+      return;
+    }
     const NodeCompositorFileOutput &storage = node_storage(this->node());
 
     const auto sources = bke::compositor::deep_output_sources_from_node(
         this->node(), this->context().get_scene(), input);
     if (sources.is_empty()) {
-      this->add_warning(nodes::NodeWarningType::Warning,
-          "Deep output requires direct lighting inputs from the same Render Layers source.");
+      skip("Skipping Deep EXR output: connect lighting passes from the same Render Layers source");
       return;
     }
     const Scene *target_scene = sources[0].scene;
@@ -523,8 +531,7 @@ class FileOutputOperation : public NodeOperation {
           "Skipping Deep EXR output for scene '{}', view layer '{}': no Deep data.",
           target_scene->id.name + 2,
           layer->name);
-      this->add_warning(nodes::NodeWarningType::Warning, message);
-      BKE_report(nullptr, RPT_WARNING, message.c_str());
+      skip(message);
       return;
     }
 
@@ -535,9 +542,7 @@ class FileOutputOperation : public NodeOperation {
           source.pass != "Combined") {
         const auto found = deep_data->passes.find(source.pass);
         if (found == deep_data->passes.end()) {
-          this->add_warning(nodes::NodeWarningType::Warning,
-              "Deep supports captured lighting passes only. Z, normals, vectors, Cryptomatte "
-              "and other data passes are unsupported. Render again after connecting lighting inputs.");
+          skip("Skipping Deep EXR output: render again after connecting supported lighting passes");
           return;
         }
         pixels = &found->second;

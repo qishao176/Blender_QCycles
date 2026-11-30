@@ -302,27 +302,6 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
                                         ccl_global float *ccl_restrict render_buffer)
 {
   PROFILING_INIT(kg, PROFILING_SHADE_SHADOW_SETUP);
-  if (kernel_data.film.lpe_shadow_count) {
-    const uint64_t reference = INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask);
-    if (reference) {
-      const float weight = INTEGRATOR_STATE(state, shadow_path, lpe_reference_weight);
-      ccl_global float *buffer = film_pass_pixel_render_buffer_shadow(kg, state, render_buffer);
-      const Spectrum contribution = INTEGRATOR_STATE(state, shadow_path, throughput) * fabsf(weight);
-      for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
-        if (!(reference & (uint64_t(1) << i))) continue;
-        const ccl_global KernelLPEState *rule = &kernel_data_fetch(
-            lpe_states, kernel_data.film.lpe_state_offset + i);
-        film_write_pass_spectrum(buffer + rule->events, contribution);
-        if (weight < 0) film_write_pass_spectrum(buffer + rule->pass_offset, contribution);
-      }
-      INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = 0;
-      if (weight < 0) {
-        integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
-        return;
-      }
-    }
-  }
-  const uint packed_num_hits = INTEGRATOR_STATE(state, shadow_path, packed_num_hits);
   const uint32_t path_flag = INTEGRATOR_STATE(state, shadow_path, flag);
   const Spectrum shadow_color = integrator_shadow_color(
       kg,
@@ -330,6 +309,48 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
       path_flag,
       kernel_data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR);
   const bool apply_shadow_color = !is_zero(shadow_color);
+  if (kernel_data.film.lpe_shadow_count) {
+    const uint64_t reference = INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask);
+    const bool tinted_reference = apply_shadow_color && !(path_flag & PATH_RAY_SHADOW_FOR_AO) &&
+                                  INTEGRATOR_STATE(state, shadow_path, bounce) == 0;
+    const float weight = (reference || tinted_reference) ?
+                             INTEGRATOR_STATE(state, shadow_path, lpe_reference_weight) :
+                             0.0f;
+    if (weight != 0.0f) {
+      ccl_global float *buffer = film_pass_pixel_render_buffer_shadow(kg, state, render_buffer);
+      const Spectrum contribution = INTEGRATOR_STATE(state, shadow_path, throughput) * fabsf(weight);
+      for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
+        const ccl_global KernelLPEState *rule = &kernel_data_fetch(
+            lpe_states, kernel_data.film.lpe_state_offset + i);
+        if (!(reference & (uint64_t(1) << i))) {
+          if (tinted_reference && lpe_shadow_rule_matches(kg, state, rule)) {
+            /* A different caster still blocks the reference ray. The tint survives that
+             * occlusion in both renders and belongs only in the reference denominator. */
+            const Spectrum incident = INTEGRATOR_STATE(state, shadow_path, unshadowed_throughput);
+            film_write_pass_spectrum(buffer + rule->events, incident * shadow_color * fabsf(weight));
+          }
+          continue;
+        }
+        film_write_pass_spectrum(buffer + rule->events, contribution);
+        if (weight < 0) {
+          film_write_pass_spectrum(buffer + rule->pass_offset,
+                                   contribution * (one_spectrum() - shadow_color));
+        }
+      }
+      INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = 0;
+      INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_weight) = 0.0f;
+      if (weight < 0) {
+        if (!apply_shadow_color) {
+          integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+          return;
+        }
+        /* Resume the same opaque-hit tinting path as a render without an LPE observer. */
+        INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = zero_spectrum();
+        INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
+      }
+    }
+  }
+  const uint packed_num_hits = INTEGRATOR_STATE(state, shadow_path, packed_num_hits);
   bool opaque = false;
 
 #ifdef __TRANSPARENT_SHADOWS__

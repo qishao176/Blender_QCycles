@@ -498,6 +498,8 @@ for _text, _translation in {
     "Start Contribution Query": "开始贡献查询", "Resume": "继续", "Paused": "已暂停",
     "Query Samples": "采样次数", "Photon Samples": "光子采样", "Completed": "已完成",
     "Sampling": "采样中", "CPU query did not complete": "CPU 查询未完成",
+    "Selection is outside the render region": "选区位于渲染区域外",
+    "Sampling the intersection with the render region": "仅采样选区与渲染区域的交集",
 }.items():
     _ZH[("*", _text)] = _translation
     _ZH[("Operator", _text)] = _translation

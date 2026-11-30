@@ -230,7 +230,8 @@ class Query:
 
 def detected_gpu_ipr(context):
     from .engine import _query_viewports
-    if context.scene.cycles.preview_pause:
+    if (context.scene.cycles.preview_pause or
+            (context.scene.render.use_motion_blur and context.view_layer.use_motion_blur)):
         return False
     active = {(window, area): ready for (window, area, _), (_, uid, layer, ready) in _query_viewports.items()
               if ready and uid == context.scene.session_uid and layer == context.view_layer.name}
@@ -269,7 +270,7 @@ def render_visible(layer):
     return visible
 
 
-def geometry_depends_on_viewport(modifier):
+def geometry_depends_on_viewport(modifier, dependencies):
     tree = modifier.node_group
     if not tree:
         return False
@@ -293,6 +294,40 @@ def geometry_depends_on_viewport(modifier):
             links[group] = inputs
         return links[group].get(socket, ())
 
+    def track_geometry_input(socket, parents):
+        # Follow constant ID sockets through reroutes and group/modifier interfaces.
+        # A computed selector with unknown dependencies needs a render dependency graph.
+        visited = set()
+        while (socket, parents) not in visited:
+            visited.add((socket, parents))
+            connected = sources(socket)
+            if not connected:
+                target = getattr(socket, 'default_value', None)
+                break
+            source, = connected
+            node = source.node
+            if node.type == 'REROUTE':
+                socket = node.inputs[0]
+            elif node.type == 'GROUP_INPUT' and parents:
+                socket = next(s for s in parents[-1].inputs if s.identifier == source.identifier)
+                parents = parents[:-1]
+            elif node.type == 'GROUP_INPUT':
+                prop = getattr(modifier.properties.inputs, source.identifier, None)
+                if not prop or prop.type != 'VALUE':
+                    return False
+                target = prop.value
+                break
+            elif node.bl_idname in {'GeometryNodeInputObject', 'GeometryNodeInputCollection'} and not node.mute:
+                target = node.object if source.type == 'OBJECT' else node.collection
+                break
+            else:
+                return False
+        else:
+            return False
+        if target:
+            dependencies.append(target)
+        return True
+
     geometry = next((s for s in output.inputs if s.type == 'GEOMETRY'), None)
     attributes = getattr(modifier.properties, 'outputs', None)
     pending = []
@@ -311,6 +346,12 @@ def geometry_depends_on_viewport(modifier):
             inputs = [link.from_socket for link in node.internal_links if link.to_socket == source]
         elif node.bl_idname == 'GeometryNodeIsViewport':
             return True
+        elif ((node.bl_idname == 'GeometryNodeObjectInfo' and source.type == 'GEOMETRY') or
+              node.bl_idname == 'GeometryNodeCollectionInfo'):
+            socket = node.inputs['Object' if node.bl_idname == 'GeometryNodeObjectInfo' else 'Collection']
+            if not track_geometry_input(socket, parents):
+                return True
+            inputs = node.inputs
         elif node.type == 'GROUP':
             inner = active_output(node.node_tree) if node.node_tree else None
             inputs = [s for s in inner.inputs if s.identifier == source.identifier] if inner else []
@@ -333,7 +374,7 @@ def geometry_depends_on_viewport(modifier):
     return False
 
 
-def modifiers_match_render(ob, render):
+def modifiers_match_render(ob, render, dependencies):
     for modifier in ob.modifiers:
         if modifier.show_viewport != modifier.show_render:
             return False
@@ -349,7 +390,7 @@ def modifiers_match_render(ob, render):
                 final = min(final, render.simplify_subdivision_render)
             if preview != final:
                 return False
-        if modifier.type == 'NODES' and geometry_depends_on_viewport(modifier):
+        if modifier.type == 'NODES' and geometry_depends_on_viewport(modifier, dependencies):
             return False
     return True
 
@@ -365,12 +406,21 @@ def render_geometry_matches(layer, space):
     seen = set()
     collections = set()
     while pending:
-        ob = pending.pop()
-        if ob in seen:
+        source = pending.pop()
+        if source in seen:
             continue
-        seen.add(ob)
+        seen.add(source)
+        if isinstance(source, bpy.types.Collection):
+            # Geometry Nodes can access source geometry even when its layer base is hidden.
+            if source.hide_render != source.hide_viewport or any(
+                    child.hide_render != child.hide_viewport for child in source.objects):
+                return False
+            pending.extend(source.children)
+            pending.extend(source.objects)
+            continue
+        ob = source
         if (ob.show_instancer_for_viewport != ob.show_instancer_for_render or
-                not modifiers_match_render(ob, layer.id_data.render)):
+                not modifiers_match_render(ob, layer.id_data.render, pending)):
             return False
         instanced = [ob.instance_collection] if ob.instance_type == 'COLLECTION' and ob.instance_collection else []
         while instanced:
@@ -391,10 +441,21 @@ def render_geometry_matches(layer, space):
     return True
 
 
+def viewport_camera(scene, space, rv):
+    camera = space.camera if rv.view_perspective == 'CAMERA' and space.use_local_camera else scene.camera
+    return camera if camera and camera.type == 'CAMERA' else None
+
+
+def viewport_clip(space, rv):
+    if rv.view_perspective == 'ORTHO':
+        return (-space.clip_end * .5, space.clip_end * .5)
+    return (space.clip_start, space.clip_end)
+
+
 def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
     from .engine import _query_viewports
     scene = ctx.scene
-    if scene.cycles.preview_pause:
+    if scene.cycles.preview_pause or (scene.render.use_motion_blur and ctx.view_layer.use_motion_blur):
         return None
     mode = job.get('visibility', 'VIEWPORT' if 'view' in job else 'RENDER')
     entries = sorted(_query_viewports.items(), key=lambda entry: (not entry[1][3], entry[0] != _runtime.target))
@@ -402,11 +463,9 @@ def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
         if uid != scene.session_uid or layer != job['layer'] or (owner_only and owner != owner_only):
             continue
         source_view = 'view' in job and key == _runtime.target
-        if source_view and mode == 'VIEWPORT':
-            return owner
         if 'view' in job and not source_view and not job['view'].get('projection'):
             continue
-        if 'view' not in job and (not scene.camera or scene.render.use_motion_blur or scene.cycles.use_overscan):
+        if 'view' not in job and (not scene.camera or scene.cycles.use_overscan):
             continue
         for window in ctx.window_manager.windows:
             if window.as_pointer() != key[0]:
@@ -415,14 +474,31 @@ def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
             if not area or not valid_source(area) or area.type != 'VIEW_3D':
                 continue
             space = area.spaces.active
-            if viewport_lighting(space) != tuple(job.get('viewport_lighting', viewport_lighting(None))):
-                continue
             w, h = job['frame_size']
             region = next((r for r in area.regions if r.as_pointer() == key[2]), None)
             if region is None or viewport_resolution(ctx, region) != (w, h):
                 continue
+            with ctx.temp_override(window=window, area=area, region=region):
+                rv = ctx.region_data or space.region_3d
+            view = job.get('view')
+            if view is None or 'clip' in view:
+                camera = viewport_camera(scene, space, rv)
+                if rv.view_perspective == 'CAMERA' and camera:
+                    if camera.name_full != (view['camera'] if view else scene.camera.name_full):
+                        continue
+                    camera = camera.evaluated_get(ctx.evaluated_depsgraph_get())
+                    native_clip = (camera.data.clip_start, camera.data.clip_end)
+                else:
+                    native_clip = viewport_clip(space, rv)
+                    if view is None or view.get('use_dof'):
+                        continue
+                if view is not None and tuple(view['clip']) != native_clip:
+                    continue
+            if source_view and mode == 'VIEWPORT':
+                return owner
+            if viewport_lighting(space) != tuple(job.get('viewport_lighting', viewport_lighting(None))):
+                continue
             if not source_view:
-                rv = space.region_3d
                 if 'view' in job:
                     from mathutils import Matrix
                     transform = Matrix(job['view']['matrix']).inverted()
@@ -681,34 +757,45 @@ def build_request(context, area, region):
         threads = min(threads, scene.render.threads)
     job['threads'] = max(1, threads - 2)
     (x1, y1), (x2, y2) = _runtime.rect
+    border = None
     if area.type == 'IMAGE_EDITOR':
         r = scene.render
         width = max(1, r.resolution_x * r.resolution_percentage // 100)
         height = max(1, r.resolution_y * r.resolution_percentage // 100)
-        if r.use_border and r.use_crop_to_border:
+        if r.use_border:
             import numpy as np
             # Blender multiplies the RNA border by the frame extent in single precision.
             bx, by = int(np.float32(r.border_min_x * width)), int(np.float32(r.border_min_y * height))
-            w = int(np.float32(r.border_max_x * width)) - bx
-            h = int(np.float32(r.border_max_y * height)) - by
-            x1, x2 = (bx + x1 * w) / width, (bx + x2 * w) / width
-            y1, y2 = (by + y1 * h) / height, (by + y2 * h) / height
+            ex, ey = int(np.float32(r.border_max_x * width)), int(np.float32(r.border_max_y * height))
+            border = (bx, by, ex, ey)
+            if r.use_crop_to_border:
+                x1, x2 = (bx + x1 * (ex - bx)) / width, (bx + x2 * (ex - bx)) / width
+                y1, y2 = (by + y1 * (ey - by)) / height, (by + y2 * (ey - by)) / height
     else:
         rv = context.region_data or space.region_3d
         width, height = viewport_resolution(context, region)
         matrix = rv.window_matrix
         aspect = region.height / region.width
         persp = rv.is_perspective
+        camera = viewport_camera(scene, space, rv)
+        data = camera.evaluated_get(context.evaluated_depsgraph_get()).data if camera else None
         job['view'] = dict(matrix=[list(row) for row in rv.view_matrix.inverted()],
                            projection=[list(row) for row in matrix],
                            type='PERSP' if persp else 'ORTHO', lens=18 * matrix[0][0],
                            scale=2 / matrix[0][0],
                            shift=(.5 * matrix[0][2], .5 * matrix[1][2] * aspect) if persp else
                                  (-.5 * matrix[0][3], -.5 * matrix[1][3] * aspect),
-                           clip=(space.clip_start, space.clip_end), camera_view=rv.view_perspective == 'CAMERA')
+                           clip=(data.clip_start, data.clip_end) if data else viewport_clip(space, rv),
+                           camera=camera.name_full if camera else None, use_dof=bool(data and data.dof.use_dof),
+                           camera_view=rv.view_perspective == 'CAMERA')
     x, xend = crop_interval(x1, x2, width)
     y, yend = crop_interval(y1, y2, height)
-    job.update(frame_size=(width, height), rect=(x, y, xend - x, yend - y))
+    if border:
+        bx, by, ex, ey = border
+        if x < bx or y < by or xend > ex or yend > ey:
+            job['clipped_to_render_region'] = True
+            x, y, xend, yend = max(x, bx), max(y, by), min(xend, ex), min(yend, ey)
+    job.update(frame_size=(width, height), rect=(x, y, max(0, xend - x), max(0, yend - y)))
     return job
 
 
@@ -752,7 +839,12 @@ def tick():
                         rt.extent = job['rect'][2:]
                         rt.restart()
                     if rt.pending and not rt.paused and time.monotonic() >= rt.pending:
-                        rt.launch(bpy.context, job)
+                        if all(job['rect'][2:]):
+                            rt.launch(bpy.context, job)
+                        else:
+                            rt.backend, rt.pending = '', 0
+                            rt.message = 'Selection is outside the render region'
+                            redraw()
                     if rt.gpu:
                         rt.advance_gpu(bpy.context, job)
                     if rt.process:
@@ -1116,6 +1208,8 @@ class QueryPanel:
         if rt.target:
             w, h = rt.extent
             col.label(text=f'{w} × {h}  ({w*h})', translate=False)
+            if rt.request.get('clipped_to_render_region'):
+                col.label(text='Sampling the intersection with the render region', icon='INFO')
             if w*h > 1024:
                 col.label(text='Over 1024 pixels. CPU evaluation may be slow.', icon='INFO')
         if rt.message:

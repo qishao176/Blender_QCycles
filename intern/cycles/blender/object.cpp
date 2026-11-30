@@ -33,7 +33,9 @@
 #include "BKE_layer.hh"
 #include "BKE_material.hh"
 #include "BKE_object.hh"
+#include "BKE_scene.hh"
 
+#include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 
 #include "RE_engine.h"
@@ -748,6 +750,15 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
   const int frame_center = b_scene->r.cfra;
   const float subframe_center = b_scene->r.subframe;
   float frame_center_delta = 0.0f;
+  const auto set_motion_frame = [&](const int frame, const float subframe) {
+    RE_engine_frame_set(b_engine, frame, subframe);
+    /* Offline viewport-visibility queries synchronize a different dependency graph from
+     * the render engine. Evaluate its animated geometry at the same shutter time. */
+    if (b_engine->depsgraph && b_engine->depsgraph != &b_depsgraph) {
+      DEG_evaluate_on_framechange(&b_depsgraph,
+                                  BKE_scene_frame_get(DEG_get_input_scene(&b_depsgraph)));
+    }
+  };
 
   if (scene->need_motion() == Scene::MOTION_BLUR &&
       scene->camera->get_motion_position() != MOTION_POSITION_CENTER)
@@ -764,7 +775,7 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
     const float time = frame_center + subframe_center + frame_center_delta;
     const int frame = (int)floorf(time);
     const float subframe = time - frame;
-    RE_engine_frame_set(b_engine, frame, subframe);
+    set_motion_frame(frame, subframe);
     if (b_cam) {
       sync_camera_motion(b_render, b_cam, width, height, 0.0f);
     }
@@ -833,7 +844,7 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
     const float subframe = time - frame;
 
     /* change frame */
-    RE_engine_frame_set(b_engine, frame, subframe);
+    set_motion_frame(frame, subframe);
 
     /* Syncs camera motion if relative_time is one of the camera's motion times. */
     sync_camera_motion(b_render, b_cam, width, height, relative_time);
@@ -845,7 +856,7 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
   geometry_motion_attribute_synced.clear();
 
   /* Restore the frame that was current before motion synchronization. */
-  RE_engine_frame_set(b_engine, frame_center, subframe_center);
+  set_motion_frame(frame_center, subframe_center);
 }
 
 CCL_NAMESPACE_END

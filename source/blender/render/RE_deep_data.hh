@@ -16,6 +16,11 @@
 
 namespace blender {
 
+struct Render;
+
+/** The engine finished writing the current frame's direct Deep output. */
+void RE_mark_deep_output_written(Render *render);
+
 /**
  * Owned deep EXR sample storage for RenderResult and compositor access.
  */

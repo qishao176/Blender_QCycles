@@ -25,8 +25,10 @@
 #  include "BLI_listbase.hh"
 #  include "BLI_math_base_c.hh"
 #  include "BLI_string.hh"
+#  include "BLI_threads.hh"
 
 #  include "BKE_context.hh"
+#  include "BKE_global.hh"
 #  include "BKE_image.hh"
 #  include "BKE_image_format.hh"
 #  include "BKE_image_gpu.hh"
@@ -59,6 +61,31 @@ static void rna_ImagePackedFile_save(ImagePackedFile *imapf, Main *bmain, Report
   }
 }
 
+static bool rna_image_save_with_reports(bContext *C,
+                                        ReportList *reports,
+                                        Main *bmain,
+                                        Image *image,
+                                        ImageSaveOptions &opts)
+{
+  if (BKE_image_save(reports, bmain, image, nullptr, &opts)) {
+    return true;
+  }
+  if (opts.im_format.imtype != R_IMF_IMTYPE_DEEP_EXR) {
+    return false;
+  }
+  /* RNA normally discards non-error reports. Make the intentional Deep skip visible to
+   * interactive users and batch scripts without turning it into a Python exception. */
+  if (reports) {
+    if (G.background || !BLI_thread_is_main()) {
+      BKE_reports_print(reports, RPT_WARNING);
+    }
+    else {
+      WM_reports_from_reports_move(CTX_wm_manager(C), reports);
+    }
+  }
+  return true;
+}
+
 static void rna_Image_save_render(Image *image,
                                   bContext *C,
                                   ReportList *reports,
@@ -81,7 +108,7 @@ static void rna_Image_save_render(Image *image,
       opts.im_format.quality = clamp_i(quality, 0, 100);
     }
 
-    if (!BKE_image_save(reports, bmain, image, nullptr, &opts)) {
+    if (!rna_image_save_with_reports(C, reports, bmain, image, opts)) {
       BKE_reportf(
           reports, RPT_ERROR, "Image '%s' could not be saved to '%s'", image->id.name + 2, path);
     }
@@ -114,7 +141,7 @@ static void rna_Image_save(Image *image,
       opts.im_format.quality = clamp_i(quality, 0, 100);
     }
     opts.save_copy = save_copy;
-    if (!BKE_image_save(reports, bmain, image, nullptr, &opts)) {
+    if (!rna_image_save_with_reports(C, reports, bmain, image, opts)) {
       BKE_reportf(reports,
                   RPT_ERROR,
                   "Image '%s' could not be saved to '%s'",

@@ -1437,6 +1437,7 @@ static void do_render_compositor(Render *re)
 
         compositor::RenderContext compositor_render_context;
         compositor_render_context.reports = re->reports;
+        compositor_render_context.is_scene_render = true;
         compositor_render_context.is_animation_render = re->flag & R_ANIMATION;
         for (RenderView &rv : re->result->views) {
           RE_compositor_execute(render::CompositorInputData(*re,
@@ -1636,10 +1637,17 @@ static void do_render_sequencer(Render *re)
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 
+void RE_mark_deep_output_written(Render *render)
+{
+  render->direct_deep_output_written = true;
+}
+
 /* Render full pipeline, using render engine, sequencer and compositing nodes. */
 static void do_render_full_pipeline(Render *re)
 {
   bool render_seq = false;
+  re->direct_deep_output_written = false;
+  re->flag &= ~R_SKIP_WRITE;
 
   re->display->current_scene_update_cb(re->display->suh, re->scene);
 
@@ -1665,6 +1673,15 @@ static void do_render_full_pipeline(Render *re)
   }
   else {
     do_render_compositor(re);
+  }
+
+  if (re->r.im_format.imtype == R_IMF_IMTYPE_DEEP_EXR && !re->direct_deep_output_written &&
+      !G.is_break)
+  {
+    BKE_report(re->reports,
+               RPT_WARNING,
+               "Skipping Deep EXR output: this frame has no Cycles Deep output");
+    re->flag |= R_SKIP_WRITE;
   }
 
   re->i.lastframetime = BLI_time_now_seconds() - re->i.starttime;
@@ -2522,7 +2539,9 @@ static bool do_write_image_or_movie(Render *re,
       }
 
       /* write images as individual images or stereo */
-      if (ok) {
+      if (ok && !(scene->r.im_format.imtype == R_IMF_IMTYPE_DEEP_EXR &&
+                  re->direct_deep_output_written))
+      {
         ok = BKE_image_render_write(re->reports, &rres, scene, true, filepath);
       }
     }
@@ -2593,7 +2612,7 @@ static void re_movie_free_all(Render *re)
   re->movie_writers.clear_and_shrink();
 }
 
-static void touch_file(const char *filepath)
+static void touch_file(const char *filepath, Vector<std::string> &placeholders)
 {
   if (BLI_exists(filepath)) {
     return;
@@ -2603,9 +2622,12 @@ static void touch_file(const char *filepath)
     CLOG_ERROR(&LOG, "Couldn't create directory for file %s: %s", filepath, std::strerror(errno));
     return;
   }
-  if (!BLI_file_touch(filepath)) {
+  if (FILE *file = BLI_fopen(filepath, "wbx")) {
+    fclose(file);
+    placeholders.append(filepath);
+  }
+  else if (errno != EEXIST) {
     CLOG_ERROR(&LOG, "Couldn't touch file %s: %s", filepath, std::strerror(errno));
-    return;
   }
 }
 
@@ -2742,6 +2764,11 @@ void RE_RenderAnim(Render *re,
 
     nfra += tfra;
 
+    /* A pipeline that cannot produce Deep samples must not create or remove placeholders. */
+    Vector<std::string> placeholders;
+    const bool use_placeholder = (rd.mode & R_TOUCH) &&
+                                 (image_format.imtype != R_IMF_IMTYPE_DEEP_EXR ||
+                                  (STREQ(rd.engine, "CYCLES") && !RE_seq_render_active(scene, &rd)));
     /* Touch/NoOverwrite options are only valid for image's */
     if (is_movie == false && do_write_file) {
       path_templates::VariableMap template_variables;
@@ -2803,9 +2830,9 @@ void RE_RenderAnim(Render *re,
         }
       }
 
-      if (rd.mode & R_TOUCH) {
+      if (use_placeholder) {
         if (!is_multiview_name) {
-          touch_file(filepath);
+          touch_file(filepath, placeholders);
         }
         else {
           char filepath_view[FILE_MAX];
@@ -2817,7 +2844,7 @@ void RE_RenderAnim(Render *re,
 
             BKE_scene_multiview_filepath_get(&srv, filepath, filepath_view);
 
-            touch_file(filepath);
+            touch_file(filepath_view, placeholders);
           }
         }
       }
@@ -2855,34 +2882,16 @@ void RE_RenderAnim(Render *re,
       }
     }
 
-    if (G.is_break == true) {
-      /* remove touched file */
-      if (is_movie == false && do_write_file) {
-        if (rd.mode & R_TOUCH) {
-          if (!is_multiview_name) {
-            if (BLI_file_size(filepath) == 0) {
-              /* BLI_exists(filepath) is implicit */
-              BLI_delete(filepath, false, false);
-            }
-          }
-          else {
-            char filepath_view[FILE_MAX];
-
-            for (SceneRenderView &srv : scene->r.views) {
-              if (!BKE_scene_multiview_is_render_view_active(&scene->r, &srv)) {
-                continue;
-              }
-
-              BKE_scene_multiview_filepath_get(&srv, filepath, filepath_view);
-
-              if (BLI_file_size(filepath_view) == 0) {
-                /* BLI_exists(filepath_view) is implicit */
-                BLI_delete(filepath_view, false, false);
-              }
-            }
-          }
+    if (G.is_break || (re->r.im_format.imtype == R_IMF_IMTYPE_DEEP_EXR &&
+                       !re->direct_deep_output_written))
+    {
+      for (const std::string &placeholder : placeholders) {
+        if (BLI_file_size(placeholder.c_str()) == 0) {
+          BLI_delete(placeholder.c_str(), false, false);
         }
       }
+    }
+    if (G.is_break) {
       break;
     }
   }

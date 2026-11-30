@@ -646,6 +646,14 @@ static bool image_save_single(ReportList *reports,
 bool BKE_image_save(
     ReportList *reports, Main *bmain, Image *ima, ImageUser *iuser, const ImageSaveOptions *opts)
 {
+  if (opts->im_format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
+    BKE_reportf(reports,
+                RPT_WARNING,
+                "Skipping Deep EXR '%s': saving an image cannot export Deep samples",
+                opts->filepath);
+    return false;
+  }
+
   /* For saving a tiled image we need an iuser, so use a local one if there isn't already one. */
   ImageUser save_iuser;
   if (iuser == nullptr) {
@@ -1205,10 +1213,11 @@ bool BKE_image_render_write(ReportList *reports,
     return false;
   }
 
-  /* Deep EXR output is handled by Cycles DeepOutputDriver, skip flat render save. */
+  /* The Cycles Deep output driver handles its own file during rendering. */
   const ImageFormatData *effective_format = format ? format : &scene->r.im_format;
   if (effective_format->imtype == R_IMF_IMTYPE_DEEP_EXR) {
-    return true;
+    BKE_reportf(reports, RPT_WARNING, "Skipping Deep EXR '%s': no Deep writer", filepath_basis);
+    return false;
   }
 
   ImageFormatData image_format;

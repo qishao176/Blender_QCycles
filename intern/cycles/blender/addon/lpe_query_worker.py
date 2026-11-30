@@ -225,33 +225,53 @@ def run(job):
     scene.render.resolution_percentage = 100
     if 'view' in job:
         v = job['view']
-        cam = bpy.data.cameras.new('Contribution query view')
-        ob = bpy.data.objects.new(cam.name, cam)
+        source = next((ob for ob in bpy.data.objects if ob.name_full == v['camera']), None)
+        # Keep camera animation and the full focus settings (including bone targets).
+        cam = source.data.copy() if source else bpy.data.cameras.new('Contribution query view')
+        ob = bpy.data.objects.new('Contribution query view', cam)
         scene.collection.objects.link(ob)
-        ob.matrix_world = Matrix(v['matrix'])
+        if source and v['camera_view']:
+            # A camera view can be zoomed/panned but must still move with its camera
+            # across the shutter, including any constraints or animated parents.
+            layer.update()
+            ob.parent = source
+            evaluated = source.evaluated_get(layer.depsgraph)
+            ob.matrix_parent_inverse = evaluated.matrix_world.inverted_safe()
+            ob.cycles.use_motion_blur = evaluated.cycles.use_motion_blur
+            ob.cycles.motion_steps = evaluated.cycles.motion_steps
+        transform = Matrix(v['matrix'])
+        near, far = v['clip']
+        if near < 0:
+            # Free orthographic views clip symmetrically around the view origin.
+            # A Blender camera expresses the same interval with two positive distances.
+            offset = cam.clip_start - near
+            transform = transform @ Matrix.Translation((0, 0, offset))
+            near, far = cam.clip_start, far + offset
+        ob.matrix_world = transform
         cam.type = v['type']
         cam.sensor_fit = 'HORIZONTAL'
-        cam.sensor_width = 36
-        cam.lens = v['lens']
+        if source and v['type'] == 'PERSP':
+            # Frame the selected view while retaining the physical focal length and aperture.
+            cam.sensor_width = 36 * source.evaluated_get(layer.depsgraph).data.lens / v['lens']
+        else:
+            cam.sensor_width = 36
+            cam.lens = v['lens']
         cam.ortho_scale = v['scale']
         cam.shift_x, cam.shift_y = v['shift']
-        cam.clip_start, cam.clip_end = v['clip']
-        if v.get('camera_view') and scene.camera:
-            src = scene.camera.data.dof
-            cam.dof.use_dof = src.use_dof
-            cam.dof.focus_object, cam.dof.focus_distance = src.focus_object, src.focus_distance
-            cam.dof.aperture_fstop, cam.dof.aperture_blades = src.aperture_fstop, src.aperture_blades
-            cam.dof.aperture_rotation, cam.dof.aperture_ratio = src.aperture_rotation, src.aperture_ratio
+        cam.clip_start, cam.clip_end = near, far
+        # Camera cuts in the private copy must not replace the user's query viewpoint.
+        for marker in scene.timeline_markers:
+            if marker.camera:
+                marker.camera = None
         scene.camera = ob
         scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1
-        scene.render.use_motion_blur = False  # Cycles preview synchronization uses a static shutter.
     x, y, w, h = job['rect']
     scene.render.use_border = scene.render.use_crop_to_border = True
     scene.render.border_min_x, scene.render.border_max_x = pixel_border(x, width), pixel_border(x + w, width)
     scene.render.border_min_y, scene.render.border_max_y = pixel_border(y, height), pixel_border(y + h, height)
     # Different shutter corrections can require two BVH states for a final-camera query.
     # Alternate short sample subsets in that case. A static IPR uses one joint camera path.
-    split_motion = (scene.render.use_motion_blur and c.caustics_method == 'PHOTON' and
+    split_motion = (scene.render.use_motion_blur and layer.use_motion_blur and c.caustics_method == 'PHOTON' and
                     c.use_relative_motion_blur != c.use_photon_motion_blur_correction)
     c.photon_caustics_separate_sampling = split_motion
     if split_motion:

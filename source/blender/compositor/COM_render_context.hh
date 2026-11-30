@@ -111,6 +111,8 @@ class RenderContext {
  public:
   /* True if the render context represents an animation render. */
   bool is_animation_render = false;
+  /* Only a scene render can supply fresh Deep samples to File Output nodes. */
+  bool is_scene_render = false;
   ReportList *reports = nullptr;
 
  private:
