@@ -499,6 +499,7 @@ for _text, _translation in {
     "Query Samples": "采样次数", "Photon Samples": "光子采样", "Completed": "已完成",
     "Sampling": "采样中", "CPU query did not complete": "CPU 查询未完成",
     "Selection is outside the render region": "选区位于渲染区域外",
+    "Select a rendered view layer to query contributions": "请选择一个已渲染的视图层以查询贡献",
     "Sampling the intersection with the render region": "仅采样选区与渲染区域的交集",
 }.items():
     _ZH[("*", _text)] = _translation

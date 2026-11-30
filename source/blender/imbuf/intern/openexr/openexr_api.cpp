@@ -9,6 +9,7 @@
 #include "IMB_filetype.hh"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -16,10 +17,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -94,11 +97,14 @@
 #include "BLI_math_half.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_mmap.hh"
+#include "BLI_path_utils.hh"
 #include "BLI_string.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_system.hh"
 #include "BLI_task.hh"
 #include "BLI_threads.hh"
+#include BLI_SYSTEM_PID_H
 
 #include "BKE_blender_version.h"
 #include "BKE_idprop.hh"
@@ -370,6 +376,12 @@ class OFileStream : public OStream {
   void seekp(exr_file_offset_t pos) override
   {
     ofs.seekp(pos);
+    check_error();
+  }
+
+  void close()
+  {
+    ofs.close();
     check_error();
   }
 
@@ -936,6 +948,57 @@ static half deep_half_alpha(const float alpha, const bool has_back, double &tran
   return stored;
 }
 
+/* Publish completed scanlines and their final EXR offset table together. Each writer owns a
+ * sibling temporary file, so overlapping frame jobs cannot remove each other's partial result. */
+class PendingDeepFile {
+  const char *destination_;
+  std::string temporary_;
+  std::optional<OFileStream> stream_;
+  std::optional<DeepScanLineOutputFile> file_;
+
+ public:
+  explicit PendingDeepFile(const char *filepath) : destination_(filepath)
+  {
+    static std::atomic<uint64_t> sequence{0};
+    const std::string prefix = std::string(filepath, BLI_path_basename(filepath)) +
+                               ".blender-deep-" + std::to_string(getpid()) + "-";
+    do {
+      temporary_ = prefix + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)) +
+                   ".tmp";
+      if (FILE *reserved = BLI_fopen(temporary_.c_str(), "wbx")) {
+        fclose(reserved);
+        return;
+      }
+    } while (errno == EEXIST);
+    Iex::throwErrnoExc();
+  }
+
+  ~PendingDeepFile()
+  {
+    if (!temporary_.empty()) {
+      file_.reset();
+      stream_.reset();
+      BLI_delete(temporary_.c_str(), false, false);
+    }
+  }
+
+  DeepScanLineOutputFile &open(const Header &header)
+  {
+    stream_.emplace(temporary_.c_str());
+    return file_.emplace(*stream_, header);
+  }
+
+  void publish()
+  {
+    file_.reset();
+    stream_->close();
+    /* Rename only the file. An existing directory at the destination must be preserved. */
+    std::filesystem::rename(std::filesystem::u8path(temporary_),
+                            std::filesystem::u8path(destination_));
+    temporary_.clear();
+  }
+};
+
 bool IMB_exr_save_deep_layers(const std::vector<DeepEXRLayer> &layers,
                               const int width, const int height, const char *filepath,
                               const int compression, const bool half_float,
@@ -1003,8 +1066,8 @@ bool IMB_exr_save_deep_layers(const std::vector<DeepEXRLayer> &layers,
         add(name + ".A", l, 3);
       }
     }
-    auto stream = std::make_unique<OFileStream>(filepath);
-    DeepScanLineOutputFile file(*stream, header);
+    PendingDeepFile output(filepath);
+    DeepScanLineOutputFile &file = output.open(header);
     std::vector<unsigned int> counts(width);
     size_t written = 0;
     for (int y = 0; y < height; ++y) {
@@ -1113,6 +1176,7 @@ bool IMB_exr_save_deep_layers(const std::vector<DeepEXRLayer> &layers,
       file.setFrameBuffer(fb);
       file.writePixels(1);
     }
+    output.publish();
     CLOG_INFO(&LOG, "Wrote %s Deep: %s, %zu lighting layers, %zu samples",
               contribution ? "contribution" : "occlusion", filepath, layers.size(), written);
   }
@@ -1187,8 +1251,6 @@ bool IMB_exr_save_deep(const std::vector<std::vector<DeepSample>> &deep_data,
     return false;
   }
 
-  std::unique_ptr<OStream> file_stream;
-
   try {
     const bool use_custom_display_window = has_display_window && display_width > 0 &&
                                            display_height > 0;
@@ -1238,8 +1300,8 @@ bool IMB_exr_save_deep(const std::vector<std::vector<DeepSample>> &deep_data,
       header.channels().insert("B", Channel(rgba_pixel_type));
     }
 
-    file_stream = std::make_unique<OFileStream>(filepath);
-    DeepScanLineOutputFile file(*file_stream, header);
+    PendingDeepFile output(filepath);
+    DeepScanLineOutputFile &file = output.open(header);
 
     /* Per-scanline buffer approach for memory efficiency.
      * Only allocate storage for one scanline at a time, reducing
@@ -1433,6 +1495,7 @@ bool IMB_exr_save_deep(const std::vector<std::vector<DeepSample>> &deep_data,
       file.writePixels(1);
     }
 
+    output.publish();
     const double write_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                                                write_started)
                                      .count();

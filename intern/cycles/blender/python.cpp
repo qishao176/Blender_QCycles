@@ -29,6 +29,8 @@
 #include "util/log.h"
 #include "util/lpe_query.h"
 #include "BKE_global.hh"
+#include "BKE_image.hh"
+#include "BLI_listbase.hh"
 #include "util/openimagedenoise.h"
 #include "util/path.h"
 #include "util/scoped_defer.h"
@@ -37,7 +39,9 @@
 #include "util/types.h"
 
 #include "GPU_state.hh"
+#include "IMB_imbuf_types.hh"
 #include "RE_lpe.hh"
+#include "RE_pipeline.h"
 #include "RNA_define.hh"
 
 #include "DNA_screen_types.h"
@@ -1254,6 +1258,47 @@ static PyObject *vcm_fallback_reason_func(PyObject * /*self*/, PyObject *arg)
   return PyUnicode_FromString(reason ? reason : "");
 }
 
+static PyObject *query_render_layer_func(PyObject *, PyObject *args)
+{
+  PyObject *scene_ptr, *image_ptr;
+  int index;
+  if (!PyArg_ParseTuple(args, "OOi", &scene_ptr, &image_ptr, &index)) {
+    return nullptr;
+  }
+  auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(scene_ptr));
+  auto *image = static_cast<blender::Image *>(PyLong_AsVoidPtr(image_ptr));
+  if (PyErr_Occurred()) {
+    return nullptr;
+  }
+  if (!scene || !image || index < 0) {
+    Py_RETURN_NONE;
+  }
+  blender::RenderResult *result = blender::BKE_image_acquire_renderresult(scene, image);
+  PyObject *name = nullptr;
+  if (result) {
+    /* The image editor prepends Composite or Sequence to the actual render layers. */
+    const blender::RenderView *view = result->views.first();
+    const bool combined = view && view->ibuf &&
+                          (view->ibuf->float_data() || view->ibuf->byte_data());
+    const blender::RenderLayer *layer = nullptr;
+    if (combined && index == 0) {
+      layer = result->layers.is_single() ? result->layers.first() : nullptr;
+    }
+    else {
+      layer = static_cast<const blender::RenderLayer *>(
+          blender::BLI_findlink(&result->layers, index - int(combined)));
+    }
+    if (layer) {
+      name = PyUnicode_FromString(layer->name);
+    }
+  }
+  blender::BKE_image_release_renderresult(scene, image, result);
+  if (!name && !PyErr_Occurred()) {
+    Py_RETURN_NONE;
+  }
+  return name;
+}
+
 /* The diagnostic process owns a single CPU render and reads back sparse rows after join. */
 static PyObject *query_begin_func(PyObject *, PyObject *args)
 {
@@ -1415,6 +1460,7 @@ static PyObject *query_gpu_poll(PyObject *, PyObject *args)
 }
 
 static PyMethodDef methods[] = {
+    {"query_render_layer", query_render_layer_func, METH_VARARGS, nullptr},
     {"query_gpu_ready", query_gpu_ready, METH_O, nullptr},
     {"photon_viewport_probe", photon_viewport_probe, METH_O, nullptr},
     {"query_gpu_submit", query_gpu_submit, METH_VARARGS, nullptr},

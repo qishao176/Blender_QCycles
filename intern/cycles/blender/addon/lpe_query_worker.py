@@ -193,11 +193,37 @@ def query_visibility(layer, hidden, lighting):
             collection.hide_viewport = True
 
 
+def free_view_optics(camera, source, view):
+    # A free view has its own framing. Keep the source's evaluated depth of field across
+    # the shutter without letting its action, NLA or drivers overwrite the view projection.
+    camera.animation_data_clear()
+    properties = [(prop, prop) for prop in (
+        'dof.use_dof', 'dof.focus_distance', 'dof.aperture_fstop', 'dof.aperture_blades',
+        'dof.aperture_rotation', 'dof.aperture_ratio', 'clip_start', 'clip_end')]
+    if view['type'] == 'PERSP':
+        properties += [('lens', 'lens'), ('sensor_width', 'lens')]
+    for target, origin in properties:
+        driver = camera.driver_add(target).driver
+        variable = driver.variables.new()
+        variable.name = 'value'
+        variable.targets[0].id_type = 'CAMERA'
+        variable.targets[0].id = source
+        variable.targets[0].data_path = origin
+        if target == 'sensor_width':
+            driver.expression = f'value * {36 / view["lens"]!r}'
+        else:
+            driver.type = 'AVERAGE'
+
+
 def run(job):
     scene = bpy.data.scenes[job['scene']]
     layer = scene.view_layers[job['layer']]
     bpy.context.window.scene = scene
     bpy.context.window.view_layer = layer
+    # Background rendering traverses every render-enabled layer, even with render(layer=...).
+    # This private copy must contribute samples and device ID mappings from exactly one layer.
+    for candidate in scene.view_layers:
+        candidate.use = candidate == layer
     scene.render.engine = 'CYCLES'
     c = scene.cycles
     c.device = 'CPU'
@@ -259,6 +285,8 @@ def run(job):
         cam.ortho_scale = v['scale']
         cam.shift_x, cam.shift_y = v['shift']
         cam.clip_start, cam.clip_end = near, far
+        if source and not v['camera_view'] and source.data.animation_data:
+            free_view_optics(cam, source.data, v)
         # Camera cuts in the private copy must not replace the user's query viewpoint.
         for marker in scene.timeline_markers:
             if marker.camera:

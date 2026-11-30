@@ -141,7 +141,8 @@ class Query:
         worker_job = dict(request)
         if request.get('visibility') == 'VIEWPORT':
             space = context.space_data if 'view' in request else None
-            worker_job['viewport_hidden'] = sorted(viewport_hidden(context.view_layer, space))
+            layer = context.scene.view_layers[request['layer']]
+            worker_job['viewport_hidden'] = sorted(viewport_hidden(layer, space))
         spec.write_text(json.dumps(worker_job), encoding='utf8')
         with (directory / 'worker.log').open('w', encoding='utf8') as log:
             self.process = subprocess.Popen(
@@ -228,13 +229,28 @@ class Query:
         redraw()
 
 
+def query_view_layer(context, area):
+    if not area or area.type != 'IMAGE_EDITOR':
+        return context.view_layer
+    import _cycles
+    space = area.spaces.active
+    if not space.image or space.image.type != 'RENDER_RESULT':
+        return None
+    name = _cycles.query_render_layer(context.scene.as_pointer(), space.image.as_pointer(),
+                                      space.image_user.multilayer_layer)
+    return context.scene.view_layers.get(name) if name else None
+
+
 def detected_gpu_ipr(context):
     from .engine import _query_viewports
-    if (context.scene.cycles.preview_pause or
-            (context.scene.render.use_motion_blur and context.view_layer.use_motion_blur)):
+    if not _query_viewports:
         return False
-    active = {(window, area): ready for (window, area, _), (_, uid, layer, ready) in _query_viewports.items()
-              if ready and uid == context.scene.session_uid and layer == context.view_layer.name}
+    layer = query_view_layer(context, context.area)
+    if (not layer or context.scene.cycles.preview_pause or
+            (context.scene.render.use_motion_blur and layer.use_motion_blur)):
+        return False
+    active = {(window, area): ready for (window, area, _), (_, uid, name, ready) in _query_viewports.items()
+              if ready and uid == context.scene.session_uid and name == layer.name}
     if not active:
         return 0
     return max((active.get((window.as_pointer(), area.as_pointer()), 0)
@@ -380,6 +396,8 @@ def modifiers_match_render(ob, render, dependencies):
             return False
         if not modifier.show_render:
             continue
+        if modifier.type == 'SCREW' and modifier.steps != modifier.render_steps:
+            return False
         if modifier.type in {'SUBSURF', 'MULTIRES'}:
             sculpt = modifier.type == 'MULTIRES' and ob.mode == 'SCULPT'
             preview = modifier.sculpt_levels if sculpt else modifier.levels
@@ -455,7 +473,8 @@ def viewport_clip(space, rv):
 def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
     from .engine import _query_viewports
     scene = ctx.scene
-    if scene.cycles.preview_pause or (scene.render.use_motion_blur and ctx.view_layer.use_motion_blur):
+    target_layer = scene.view_layers[job['layer']]
+    if scene.cycles.preview_pause or (scene.render.use_motion_blur and target_layer.use_motion_blur):
         return None
     mode = job.get('visibility', 'VIEWPORT' if 'view' in job else 'RENDER')
     entries = sorted(_query_viewports.items(), key=lambda entry: (not entry[1][3], entry[0] != _runtime.target))
@@ -468,7 +487,7 @@ def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
         if 'view' not in job and (not scene.camera or scene.cycles.use_overscan):
             continue
         for window in ctx.window_manager.windows:
-            if window.as_pointer() != key[0]:
+            if window.as_pointer() != key[0] or window.view_layer != target_layer:
                 continue
             area = next((a for a in window.screen.areas if a.as_pointer() == key[1]), None)
             if not area or not valid_source(area) or area.type != 'VIEW_3D':
@@ -480,13 +499,14 @@ def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
                 continue
             with ctx.temp_override(window=window, area=area, region=region):
                 rv = ctx.region_data or space.region_3d
+                depsgraph = ctx.evaluated_depsgraph_get()
             view = job.get('view')
             if view is None or 'clip' in view:
                 camera = viewport_camera(scene, space, rv)
                 if rv.view_perspective == 'CAMERA' and camera:
                     if camera.name_full != (view['camera'] if view else scene.camera.name_full):
                         continue
-                    camera = camera.evaluated_get(ctx.evaluated_depsgraph_get())
+                    camera = camera.evaluated_get(depsgraph)
                     native_clip = (camera.data.clip_start, camera.data.clip_end)
                 else:
                     native_clip = viewport_clip(space, rv)
@@ -506,7 +526,6 @@ def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
                 else:
                     if rv.view_perspective != 'CAMERA' or scene.camera.data.type not in {'PERSP', 'ORTHO'}:
                         continue
-                    depsgraph = ctx.evaluated_depsgraph_get()
                     camera = scene.camera.evaluated_get(depsgraph)
                     projection = camera.calc_matrix_camera(depsgraph, x=w, y=h,
                         scale_x=scene.render.pixel_aspect_x, scale_y=scene.render.pixel_aspect_y)
@@ -516,9 +535,9 @@ def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
                     continue
             if check_geometry:
                 if mode == 'RENDER':
-                    if not render_geometry_matches(ctx.view_layer, space):
+                    if not render_geometry_matches(target_layer, space):
                         continue
-                elif viewport_hidden(ctx.view_layer, space) != _runtime.visible_state:
+                elif viewport_hidden(target_layer, space) != _runtime.visible_state:
                     continue
             return owner
     return None
@@ -728,24 +747,27 @@ def build_request(context, area, region):
     rt.source_area_type = area.type
     visibility = controls.visibility
     view_space = space if area.type == 'VIEW_3D' else None
-    scope = (scene.session_uid, context.view_layer.name, visibility, controls.device,
+    layer = query_view_layer(context, area)
+    if layer is None:
+        return None
+    scope = (scene.session_uid, layer.name, visibility, controls.device,
              view_space.as_pointer() if view_space else 0,
              bool(view_space and view_space.local_view),
              bool(view_space and view_space.use_local_collections))
     if rt.visibility_dirty or rt.visibility_key != scope:
         if visibility == 'VIEWPORT':
-            state = viewport_hidden(context.view_layer, view_space)
+            state = viewport_hidden(layer, view_space)
         else:
-            state = frozenset(ob.name_full for ob in render_visible(context.view_layer))
+            state = frozenset(ob.name_full for ob in render_visible(layer))
             if controls.device == 'GPU':
                 # Changing only an eye can make a previously equivalent GPU scene
                 # diverge from final visibility without changing any render flag.
-                state = state, viewport_hidden(context.view_layer, view_space)
+                state = state, viewport_hidden(layer, view_space)
         if state != rt.visible_state or rt.visibility_key != scope:
             rt.visibility_revision += 1
             rt.snapshot = None
         rt.visible_state, rt.visibility_key, rt.visibility_dirty = state, scope, False
-    job = dict(scene=scene.name, layer=context.view_layer.name, samples=controls.samples,
+    job = dict(scene=scene.name, layer=layer.name, samples=controls.samples,
                limit=controls.limit, device=controls.device, total_light=controls.mode == 'TOTAL',
                visibility=visibility, visibility_revision=rt.visibility_revision)
     if view_space and visibility == 'VIEWPORT':
@@ -817,6 +839,14 @@ def tick():
                     if rt.stopped:
                         return .15
                     job = build_request(bpy.context, area, region)
+                    if job is None:
+                        message = 'Select a rendered view layer to query contributions'
+                        if rt.message != message:
+                            rt.restart()
+                            rt.signature, rt.extent, rt.pending = None, (0, 0), 0
+                            rt.backend = rt.reason = ''
+                            rt.message = message
+                        return .15
                     sig = (json.dumps(job), bpy.context.scene.frame_current_final, rt.scene_revision)
                     if sig != rt.signature:
                         scene_fields = {'visibility_revision', 'viewport_lighting'}
@@ -1150,7 +1180,8 @@ class CYCLES_OT_query_add(Operator):
 
     def execute(self, context):
         rt = _runtime
-        if (context.scene.name != rt.scene or context.view_layer.name != rt.layer or
+        layer = context.scene.view_layers.get(rt.layer)
+        if (context.scene.name != rt.scene or layer is None or
                 self.serial != rt.serial or not rt.meta or
                 (not self.route and (self.version != rt.meta.get('version') or
                                      not 0 <= self.index < len(rt.meta.get('rows', []))))):
@@ -1159,7 +1190,7 @@ class CYCLES_OT_query_add(Operator):
         try:
             # The rank and preview version can change between drawing the button and clicking it.
             row = json.loads(self.route) if self.route else rt.meta['rows'][self.index]
-            write_route(context.view_layer, row, self.material)
+            write_route(layer, row, self.material)
         except (KeyError, RuntimeError, ValueError) as error:
             self.report({'WARNING'}, str(error))
             return {'CANCELLED'}
@@ -1220,6 +1251,8 @@ class QueryPanel:
             col.label(text=tr(rt.message) + suffix, translate=False)
         if not rt.icons:
             return
+        if len(context.scene.view_layers) > 1:
+            col.label(text=rt.layer, icon='RENDERLAYERS', translate=False)
         col.label(text='Local Render')
         col.template_icon(icon_value=rt.icons[0], scale=6)
         for i, row in enumerate(rt.meta['rows']):
