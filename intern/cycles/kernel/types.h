@@ -984,6 +984,8 @@ enum ShaderRuntimeFlag {
 
   /* Set locally while evaluating a marked material on an emitted caustic photon. */
   SR_PHOTON_ZERO_ROUGHNESS = (1 << 14),
+  /* Retained through closure initialization during dedicated photon receiver shading. */
+  SR_PHOTON_RECEIVER_EVAL = (1 << 15),
 
   /* Flags that indicate the presence of closures. */
   SR_CLOSURE_FLAG = (SR_EMISSION | SR_BSDF | SR_BSDF_HAS_EVAL | SR_BSSRDF | SR_HOLDOUT |
@@ -993,6 +995,7 @@ enum ShaderRuntimeFlag {
 
 /* Shader flags that are set after compiling the shaders. */
 enum ShaderDataFlag {
+  SD_HAS_PHOTON_RECEIVER_EVAL = (1 << 7),
   SD_PHOTON_GEOMETRY_NORMAL = (1 << 8),
   SD_PHOTON_ZERO_ROUGHNESS = (1 << 9),
   /* Soften the light-side terminator of bumped glossy reflections. */
@@ -1545,6 +1548,7 @@ enum LPEStateFlag {
   LPE_EXCLUDE_CAUSTICS = 65536,
   LPE_EXACT_VERTEX = 131072,
   LPE_EXACT_CASTER = 262144,
+  LPE_INCLUDE_RECEIVER_EVALUATION = 524288,
 };
 struct KernelLPEState {
   uint64_t next;
@@ -1795,6 +1799,18 @@ struct KernelPhotonGuideStatistics {
 struct KernelPhotonCausticsCache {
   ccl_global KernelPhotonCaustic *photons;
   ccl_global uint *hash;
+  ccl_global KernelPhotonCaustic *detector_photons;
+  ccl_global uint *detector_path_indices;
+  ccl_global uint *detector_ordinals; /* Stable neighbor sampling within each emitted path. */
+  ccl_global float4 *detector_pilot_footprints;
+  ccl_global KernelPhotonReconstructionMetadata *detector_reconstruction_metadata;
+  ccl_global KernelPhotonBeamMetadata *detector_beam_metadata;
+  ccl_global uint2 *detector_cell_statistics;
+  ccl_global uint *detector_hash;
+  uint detector_capacity;
+  bool collect_detector_crossings;
+  bool dense_detector; /* Reconstruction view of the compact crossing array. */
+  uint emission_capacity; /* Independent of the number of crossings. */
   /* Optional light/domain query chains. The reconstruction map and photon identity are intact. */
   ccl_global uint *query_hash;
   ccl_global uint *query_next;

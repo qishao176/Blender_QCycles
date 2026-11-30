@@ -97,6 +97,8 @@ class PathTraceWorkGPU : public PathTraceWork {
   void alloc_integrator_sorting();
   void alloc_integrator_path_split();
   void alloc_photon_caustics();
+  void free_photon_detector_map();
+  bool resize_photon_detector_map(uint capacity);
   void alloc_gpu_guiding();
   void render_samples_batch(RenderStatistics &statistics, int start_sample,
                             int samples_num, int sample_offset);
@@ -205,6 +207,14 @@ class PathTraceWorkGPU : public PathTraceWork {
   /* Caustics prepass buffers, shared with camera shading for read-only gathers. */
   device_only_memory<KernelPhotonCaustic> photon_caustics_;
   device_only_memory<uint> photon_caustics_hash_;
+  device_only_memory<KernelPhotonCaustic> photon_detector_photons_;
+  device_only_memory<uint> photon_detector_path_indices_;
+  device_only_memory<uint> photon_detector_ordinals_;
+  device_only_memory<float4> photon_detector_pilot_footprints_;
+  device_only_memory<KernelPhotonReconstructionMetadata> photon_detector_reconstruction_metadata_;
+  device_only_memory<KernelPhotonBeamMetadata> photon_detector_beam_metadata_;
+  device_only_memory<uint2> photon_detector_cell_statistics_;
+  device_only_memory<uint> photon_detector_hash_;
   device_only_memory<uint> photon_caustics_query_hash_;
   device_only_memory<uint> photon_caustics_query_next_;
   device_vector<uint> photon_caustics_count_;

@@ -10,6 +10,7 @@
 #include <limits>
 #include <cstdlib>
 #include <new>
+#include <type_traits>
 
 #include "device/device.h"
 
@@ -128,6 +129,14 @@ PathTraceWorkGPU::PathTraceWorkGPU(Device *device,
       gpu_guiding_ready_cells_(device, "gpu_guiding_ready_cells", MEM_READ_WRITE),
       photon_caustics_(device, "photon_caustics"),
       photon_caustics_hash_(device, "photon_caustics_hash"),
+      photon_detector_photons_(device, "photon_detector_photons"),
+      photon_detector_path_indices_(device, "photon_detector_path_indices"),
+      photon_detector_ordinals_(device, "photon_detector_ordinals"),
+      photon_detector_pilot_footprints_(device, "photon_detector_pilot_footprints"),
+      photon_detector_reconstruction_metadata_(device, "photon_detector_reconstruction_metadata"),
+      photon_detector_beam_metadata_(device, "photon_detector_beam_metadata"),
+      photon_detector_cell_statistics_(device, "photon_detector_cell_statistics"),
+      photon_detector_hash_(device, "photon_detector_hash"),
       photon_caustics_query_hash_(device, "photon_caustics_query_hash"),
       photon_caustics_query_next_(device, "photon_caustics_query_next"),
       photon_caustics_count_(device, "photon_caustics_count", MEM_READ_WRITE),
@@ -375,6 +384,78 @@ void PathTraceWorkGPU::alloc_integrator_path_split()
   }
 }
 
+void PathTraceWorkGPU::free_photon_detector_map()
+{
+  photon_detector_photons_.free();
+  photon_detector_hash_.free();
+  photon_detector_path_indices_.free();
+  photon_detector_ordinals_.free();
+  photon_detector_pilot_footprints_.free();
+  photon_detector_reconstruction_metadata_.free();
+  photon_detector_beam_metadata_.free();
+  photon_detector_cell_statistics_.free();
+  integrator_state_gpu_.photon_detector_path_indices = nullptr;
+  integrator_state_gpu_.photon_detector_ordinals = nullptr;
+  integrator_state_gpu_.photon_detector_pilot_footprints = nullptr;
+  integrator_state_gpu_.photon_detector_reconstruction_metadata = nullptr;
+  integrator_state_gpu_.photon_detector_beam_metadata = nullptr;
+  integrator_state_gpu_.photon_detector_cell_statistics = nullptr;
+  integrator_state_gpu_.photon_detector_photons = nullptr;
+  integrator_state_gpu_.photon_detector_hash = nullptr;
+  integrator_state_gpu_.photon_detector_capacity = 0;
+}
+
+bool PathTraceWorkGPU::resize_photon_detector_map(const uint capacity)
+{
+  auto &gpu = integrator_state_gpu_;
+  const KernelIntegrator &integrator = device_scene_->data.integrator;
+  const bool sampled_ellipse = integrator.use_photon_adaptive_radius &&
+      integrator.photon_reconstruction_method == PHOTON_RECONSTRUCTION_ELLIPSE_COVERAGE &&
+      integrator.photon_neighbor_samples > 0;
+  /* Allocate auxiliary data under the same conditions as the physical map. Each crossing
+   * has a private reconstruction neighborhood, including re-entries of the same path. */
+  const auto bind = [](auto &memory, const size_t size, auto *&pointer) {
+    if (size != 0) {
+      memory.alloc_to_device(size);
+    }
+    else {
+      memory.free();
+    }
+    pointer = reinterpret_cast<std::remove_reference_t<decltype(pointer)>>(memory.device_pointer);
+    return (size == 0 || pointer != nullptr);
+  };
+  try {
+    if (bind(photon_detector_photons_, capacity, gpu.photon_detector_photons) &&
+        bind(photon_detector_hash_, gpu.photon_caustics_hash_size, gpu.photon_detector_hash) &&
+        bind(photon_detector_path_indices_, capacity, gpu.photon_detector_path_indices) &&
+        bind(photon_detector_ordinals_, sampled_ellipse ? capacity : 0, gpu.photon_detector_ordinals) &&
+        bind(photon_detector_pilot_footprints_,
+             gpu.photon_caustics_pilot_footprints ? capacity : 0,
+             gpu.photon_detector_pilot_footprints) &&
+        bind(photon_detector_reconstruction_metadata_,
+             gpu.photon_reconstruction_metadata &&
+                     device_scene_->data.integrator.use_photon_adaptive_radius ?
+                 capacity :
+                 0,
+             gpu.photon_detector_reconstruction_metadata) &&
+        bind(photon_detector_beam_metadata_,
+             gpu.photon_beam_metadata ? capacity : 0,
+             gpu.photon_detector_beam_metadata) &&
+        bind(photon_detector_cell_statistics_,
+             gpu.photon_cell_statistics ? gpu.photon_caustics_hash_size + 1u : 0,
+             gpu.photon_detector_cell_statistics) &&
+        !device_->have_error())
+    {
+      gpu.photon_detector_capacity = capacity;
+      return true;
+    }
+  }
+  catch (const std::bad_alloc &) {
+  }
+  device_->set_error("Unable to allocate photon receiver crossings and reconstruction data.");
+  return false;
+}
+
 void PathTraceWorkGPU::alloc_photon_caustics()
 {
   const KernelIntegrator &integrator = device_scene_->data.integrator;
@@ -384,6 +465,7 @@ void PathTraceWorkGPU::alloc_photon_caustics()
   {
     photon_caustics_.free();
     photon_caustics_hash_.free();
+    free_photon_detector_map();
     photon_caustics_query_hash_.free();
     photon_caustics_query_next_.free();
     photon_caustics_count_.free();
@@ -452,6 +534,11 @@ void PathTraceWorkGPU::alloc_photon_caustics()
   uint hash_size = 1;
   while (hash_size < 2u * capacity) {
     hash_size <<= 1;
+  }
+  if (photon_caustics_revision_ != device_scene_->photon_caustics_revision ||
+      integrator_state_gpu_.photon_caustics_hash_size != hash_size)
+  {
+    free_photon_detector_map();
   }
   if (integrator_state_gpu_.photon_caustics_capacity != capacity ||
       integrator_state_gpu_.photon_caustics_hash_size != hash_size ||
@@ -1374,6 +1461,8 @@ bool PathTraceWorkGPU::enqueue_photon_caustics(const int start_sample)
   const char *backend = device_->info.type == DEVICE_OPTIX ? "OptiX" : "CUDA";
   const int update_interval = max(integrator.photon_caustics_update_interval, 1);
   const uint round = uint(start_sample / update_interval);
+  const bool collect_detector_crossings = !integrator_state_gpu_.query_records &&
+                                          photon_receiver_pass_requested();
   if (photon_caustics_valid_ && !photon_guide_reset_ &&
       photon_caustics_revision_ == device_scene_->photon_caustics_revision &&
       photon_caustics_seed_ == photon_sampling_seed() &&
@@ -1381,7 +1470,8 @@ bool PathTraceWorkGPU::enqueue_photon_caustics(const int start_sample)
       photon_caustics_round_ == round && photon_caustics_update_interval_ == update_interval &&
       photon_caustics_capacity_ == integrator_state_gpu_.photon_caustics_capacity &&
       photon_caustics_radius_ == integrator_state_gpu_.photon_caustics_radius &&
-      photon_caustics_event_stride_ == integrator_state_gpu_.photon_caustics_event_stride)
+      photon_caustics_event_stride_ == integrator_state_gpu_.photon_caustics_event_stride &&
+      integrator_state_gpu_.collect_detector_crossings == collect_detector_crossings)
   {
     ++photon_caustics_reuse_count_;
     if ((photon_caustics_reuse_count_ & (photon_caustics_reuse_count_ - 1)) == 0) {
@@ -1473,6 +1563,10 @@ bool PathTraceWorkGPU::enqueue_photon_caustics(const int start_sample)
   const scoped_timer build_timer;
   /* The absolute sample range determines the round, independent of scheduler batch boundaries.
    * Power remains normalized per map; the camera film averages the independent map estimates. */
+  if (!collect_detector_crossings && integrator_state_gpu_.photon_detector_hash) {
+    free_photon_detector_map();
+  }
+  integrator_state_gpu_.collect_detector_crossings = collect_detector_crossings;
   integrator_state_gpu_.photon_caustics_iteration = hash_uint2(round, photon_sampling_seed());
   integrator_state_gpu_.photon_caustics_wavelength_random =
       getenv("CYCLES_PHOTON_WAVELENGTH_LEGACY") ?
@@ -1492,6 +1586,9 @@ bool PathTraceWorkGPU::enqueue_photon_caustics(const int start_sample)
     /* Only photons deposited in this attempt can reach the guiding feedback pass.
      * Their first-hit records are overwritten by emission; unused slots need no clear. */
     queue_->zero_to_device(photon_caustics_hash_);
+    if (integrator_state_gpu_.photon_detector_hash) {
+      queue_->zero_to_device(photon_detector_hash_);
+    }
     if (integrator_state_gpu_.photon_caustics_query_hash) {
       queue_->zero_to_device(photon_caustics_query_hash_);
     }
@@ -1525,6 +1622,23 @@ bool PathTraceWorkGPU::enqueue_photon_caustics(const int start_sample)
     }
 
     if (integrator_queue_counter_.data()->cache_miss == 0) {
+      const uint crossings = photon_caustics_count_.data()[PHOTON_DETECTOR_CROSSINGS];
+      const uint physical_records = photon_caustics_count_.data()[PHOTON_MAP_STORED];
+      if (photon_caustics_count_.data()[PHOTON_DETECTOR_OVERFLOW] ||
+          crossings > uint(std::numeric_limits<int>::max()) - physical_records)
+      {
+        device_->set_error("Photon receiver crossing count exceeds the map index limit.");
+        return false;
+      }
+      if (crossings > integrator_state_gpu_.photon_detector_capacity) {
+        if (!resize_photon_detector_map(photon_detector_allocation_size(crossings))) {
+          return false;
+        }
+        device_->const_copy_to(
+            "integrator_state", &integrator_state_gpu_, sizeof(integrator_state_gpu_));
+        --attempt; /* Sizing is independent of texture-residency retries. */
+        continue;
+      }
       const double emission_seconds = build_timer.get_time();
       if (integrator.use_photon_area_guiding &&
           !queue_->enqueue(DEVICE_KERNEL_INTEGRATOR_PHOTON_AREA_GUIDE_COMMIT,
@@ -1533,18 +1647,22 @@ bool PathTraceWorkGPU::enqueue_photon_caustics(const int start_sample)
       {
         return false;
       }
-      if (integrator_state_gpu_.photon_cell_statistics && photon_caustics_count_.data()[0] != 0) {
+      const int records = int(physical_records + crossings);
+      if (integrator_state_gpu_.photon_cell_statistics && records != 0) {
         queue_->zero_to_device(photon_cell_statistics_);
+        if (integrator_state_gpu_.photon_detector_cell_statistics) {
+          queue_->zero_to_device(photon_detector_cell_statistics_);
+        }
         if (!queue_->enqueue(DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_CELLS,
-                             int(photon_caustics_count_.data()[0]),
+                             records,
                              DeviceKernelArguments()))
         {
           return false;
         }
       }
-      if (integrator.use_photon_adaptive_radius && photon_caustics_count_.data()[0] != 0) {
+      if (integrator.use_photon_adaptive_radius && records != 0) {
         if (!queue_->enqueue(DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_RECONSTRUCT,
-                             int(photon_caustics_count_.data()[0]),
+                             records,
                              DeviceKernelArguments())) {
           return false;
         }
@@ -1581,6 +1699,7 @@ bool PathTraceWorkGPU::enqueue_photon_caustics(const int start_sample)
                 << ", guiding update seconds " << guide_seconds << ", round " << round
                 << ", sample interval " << update_interval << ", seed "
                 << integrator_state_gpu_.photon_caustics_iteration << ", attempts " << attempt + 1
+                << ", receiver crossing slots " << integrator_state_gpu_.photon_detector_capacity
                 << ", LPE event stride " << photon_caustics_event_stride_ << ", LPE cache bytes "
                 << photon_caustics_events_.memory_size() +
                        photon_caustics_path_indices_.memory_size()

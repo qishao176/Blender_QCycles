@@ -84,6 +84,8 @@ class PathTraceWorkCPU : public PathTraceWork {
   /* Reuse the current emission round, or build it before camera paths in the caller's TBB arena.
    */
   bool build_photon_caustics(int start_sample);
+  void free_photon_detector_map();
+  void bind_photon_detector_map(KernelPhotonCausticsCache &cache);
 
   /* Core path tracing routine. Renders given work time on the given queue. */
   void render_samples_full_pipeline(ThreadKernelGlobalsCPU *kernel_globals,
@@ -99,6 +101,14 @@ class PathTraceWorkCPU : public PathTraceWork {
 
   vector<KernelPhotonCaustic> photon_caustics_;
   vector<uint> photon_caustics_hash_;
+  vector<KernelPhotonCaustic> photon_detector_photons_;
+  vector<uint> photon_detector_path_indices_;
+  vector<uint> photon_detector_ordinals_;
+  vector<float4> photon_detector_pilot_footprints_;
+  vector<KernelPhotonReconstructionMetadata> photon_detector_reconstruction_metadata_;
+  vector<KernelPhotonBeamMetadata> photon_detector_beam_metadata_;
+  vector<uint2> photon_detector_cell_statistics_;
+  vector<uint> photon_detector_hash_;
   vector<uint> photon_caustics_query_hash_;
   vector<uint> photon_caustics_query_next_;
   vector<uint> photon_caustics_stored_indices_;

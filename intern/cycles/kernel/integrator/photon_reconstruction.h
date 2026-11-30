@@ -27,8 +27,10 @@ ccl_device_inline bool photon_reconstruction_history_compatible(
    * blur/displace dispersion. This filters statistics, never final light paths. */
   if (cache.wavelength_groups > 1 &&
       ((cache.photons[a].pad | cache.photons[b].pad) & PHOTON_CAUSTICS_SPECTRAL) &&
-      photon_wavelength_group(a, cache.iteration, cache.wavelength_groups) !=
-          photon_wavelength_group(b, cache.iteration, cache.wavelength_groups))
+      photon_wavelength_group(
+          photon_emission_index(cache, a), cache.iteration, cache.wavelength_groups) !=
+          photon_wavelength_group(
+              photon_emission_index(cache, b), cache.iteration, cache.wavelength_groups))
   {
     return false;
   }
@@ -58,8 +60,8 @@ ccl_device_inline bool photon_reconstruction_history_compatible(
       return false;
     }
     const uint length = photon_event_count(pa->pad);
-    if (length > cache.event_stride || cache.path_indices[a] >= cache.capacity ||
-        cache.path_indices[b] >= cache.capacity)
+    if (length > cache.event_stride || cache.path_indices[a] >= cache.emission_capacity ||
+        cache.path_indices[b] >= cache.emission_capacity)
     {
       return false;
     }
@@ -239,7 +241,10 @@ ccl_device void photon_reconstruct_overlap(KernelGlobals kg,
                                       float(kernel_data.integrator.photon_adaptive_neighbors));
   }
   const uint draws = kernel_data.integrator.photon_neighbor_samples;
-  const uint seed = hash_uint3(index, cache.iteration, 0x639d2ef1u);
+  const PhotonNeighborCrossings crossings = {cache.path_indices, cache.detector_ordinals};
+  const uint sample_id = (sampled && cache.dense_detector) ? crossings.sample_id(index) :
+                                                             photon_emission_index(cache, index);
+  const uint seed = hash_uint3(sample_id, cache.iteration, 0x639d2ef1u);
   PhotonNeighborPool pool = {};
   PhotonOverlapStatistics overlap = {};
   PhotonRadiusStatistics density = {};
@@ -294,7 +299,12 @@ ccl_device void photon_reconstruct_overlap(KernelGlobals kg,
               compatible_mass += weight * sqr(max(1.0f - len_squared(delta) / sqr(radius), 0.0f));
             }
             if (sampled && other_index != index) {
-              photon_neighbor_offer(&pool, other_index, seed);
+              if (cache.dense_detector) {
+                photon_neighbor_offer(&pool, other_index, seed, crossings);
+              }
+              else {
+                photon_neighbor_offer(&pool, other_index, seed);
+              }
             }
             else {
               photon_reconstruct_overlap_neighbor(kg,
@@ -332,7 +342,12 @@ ccl_device void photon_reconstruct_overlap(KernelGlobals kg,
     radius = refined;
   }
   if (sampled && pool.size) {
-    photon_neighbor_sort(&pool);
+    if (cache.dense_detector) {
+      photon_neighbor_sort(&pool, crossings);
+    }
+    else {
+      photon_neighbor_sort(&pool);
+    }
     float scores[PHOTON_NEIGHBOR_CANDIDATES];
     const bool exact = pool.count <= draws;
     if (!exact) {
@@ -386,7 +401,7 @@ ccl_device void photon_reconstruct_overlap(KernelGlobals kg,
                                            0.0f;
   /* A deterministic 1/32 sample of surface deposits. Use the compatible original
    * kernels already evaluated above. The probe never changes the radius or flux. */
-  if ((seed & 31u) == 0 && cache.count[PHOTON_PROBE_ENABLED]) {
+  if (!cache.dense_detector && (seed & 31u) == 0 && cache.count[PHOTON_PROBE_ENABLED]) {
     atomic_fetch_and_add_uint32(&cache.count[PHOTON_PROBE_SURFACES], 1);
     if (photon_overlap_effective_count(&overlap, 0) < 1.75f) {
       atomic_fetch_and_add_uint32(&cache.count[PHOTON_PROBE_ISOLATED], 1);
@@ -548,8 +563,8 @@ ccl_device void photon_reconstruct_map(KernelGlobals kg,
                                        const uint stored_index,
                                        const float cell_size)
 {
-  if (!kernel_data.integrator.use_photon_adaptive_radius || !cache.stored_indices ||
-      stored_index >= *cache.count)
+  if (!kernel_data.integrator.use_photon_adaptive_radius || stored_index >= *cache.count ||
+      (!cache.dense_detector && !cache.stored_indices))
   {
     return;
   }
@@ -558,23 +573,24 @@ ccl_device void photon_reconstruct_map(KernelGlobals kg,
   const float strength = kernel_data.integrator.use_photon_gradient_guard ?
                              kernel_data.integrator.photon_gradient_strength :
                              0.0f;
-  ccl_global KernelPhotonCaustic *photon = &cache.photons[cache.stored_indices[stored_index]];
+  const uint index = cache.dense_detector ? stored_index : cache.stored_indices[stored_index];
+  ccl_global KernelPhotonCaustic *photon = &cache.photons[index];
   const bool volume = photon->receiver_object < 0;
   if (!volume && kernel_data.integrator.photon_reconstruction_method ==
                      PHOTON_RECONSTRUCTION_ELLIPSE_COVERAGE)
   {
     if (kernel_data.integrator.photon_neighbor_samples > 0) {
-      photon_reconstruct_overlap<true>(kg, cache, cache.stored_indices[stored_index], cell_size);
+      photon_reconstruct_overlap<true>(kg, cache, index, cell_size);
     }
     else {
-      photon_reconstruct_overlap<false>(kg, cache, cache.stored_indices[stored_index], cell_size);
+      photon_reconstruct_overlap<false>(kg, cache, index, cell_size);
     }
     return;
   }
   if (!volume &&
       kernel_data.integrator.photon_reconstruction_method != PHOTON_RECONSTRUCTION_LEGACY)
   {
-    photon_reconstruct_region(kg, cache, cache.stored_indices[stored_index], cell_size);
+    photon_reconstruct_region(kg, cache, index, cell_size);
     return;
   }
   const float base_area = 2.0f * M_1_PI_F / fabsf(photon->footprint.w);
@@ -604,8 +620,7 @@ ccl_device void photon_reconstruct_map(KernelGlobals kg,
   PhotonEllipseStatistics ellipse_statistics = {};
   const PhotonEllipseFrame ellipse_frame =
       cache.pilot_footprints && !volume ?
-          photon_ellipse_frame(cache.pilot_footprints[cache.stored_indices[stored_index]],
-                               normal) :
+          photon_ellipse_frame(cache.pilot_footprints[index], normal) :
           PhotonEllipseFrame{};
   const int3 center = photon_caustics_cell(photon->P, cell_size);
   PhotonRadiusStatistics statistics = {};
@@ -645,7 +660,7 @@ ccl_device void photon_reconstruct_map(KernelGlobals kg,
             }
           }
           if (!photon_reconstruction_history_compatible(
-                  kg, cache, cache.stored_indices[stored_index], uint(other - cache.photons)))
+                  kg, cache, index, uint(other - cache.photons)))
           {
             continue;
           }

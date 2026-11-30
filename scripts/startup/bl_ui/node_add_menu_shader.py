@@ -144,6 +144,7 @@ class NODE_MT_shader_node_input_base(node_add_menu.NodeMenu):
                 "Volume Layers",
                 "Portal Depth",
                 "Is Camera Ray",
+                "Is Photon Receiver Evaluation",
             ],
         )
         self.node_operator(layout, "ShaderNodeLightEvaluation", poll=object_eevee_shader_nodes_poll(context))

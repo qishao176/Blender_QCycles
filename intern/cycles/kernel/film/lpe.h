@@ -282,11 +282,17 @@ ccl_device void film_write_lpe_masks(KernelGlobals kg,
 }
 
 ccl_device_inline bool lpe_contribution_matches(KernelGlobals kg,
-                                          const ccl_global KernelLPEState *state,
-                                          const int object,
-                                          const int shader,
-                                          const bool caustic)
+                                                const ccl_global KernelLPEState *state,
+                                                const int object,
+                                                const int shader,
+                                                const bool caustic,
+                                                const bool receiver_evaluation)
 {
+  /* Only paths explicitly requesting photons or caustics see the measurement.
+   * In particular, keep the source's Total Light bucket used for Beauty edits physical. */
+  if (receiver_evaluation && !(state->flags & LPE_INCLUDE_RECEIVER_EVALUATION)) {
+    return false;
+  }
   if (state->flags & (caustic ? LPE_EXCLUDE_CAUSTICS : LPE_REQUIRE_CAUSTICS)) {
     return false;
   }
@@ -318,7 +324,8 @@ ccl_device void film_write_lpe(KernelGlobals kg,
                                const uint deep_pixel = 0,
                                const float deep_anchor = -1.0f,
                                const uint deep_kind = 0,
-                               const bool caustic = photon)
+                               const bool caustic = photon,
+                               const bool receiver_evaluation = false)
 {
   for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
     if (!(active & (uint64_t(1) << i))) {
@@ -328,7 +335,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
                                                             kernel_data.film.lpe_state_offset + i);
     if ((s->flags & LPE_MASK_TARGET) || (!photon && (s->flags & LPE_PHOTON_SOURCE)) ||
         s->pass_offset == PASS_UNUSED || (active & s->required_counters) != s->required_counters ||
-        !lpe_contribution_matches(kg, s, light_object, light_shader, caustic))
+        !lpe_contribution_matches(kg, s, light_object, light_shader, caustic, receiver_evaluation))
     {
       continue;
     }
@@ -345,7 +352,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
         if (other->pass_offset != s->pass_offset || !(other->flags & LPE_UNION) ||
             (active & other->required_counters) != other->required_counters ||
             (!photon && (other->flags & LPE_PHOTON_SOURCE)) ||
-            !lpe_contribution_matches(kg, other, light_object, light_shader, caustic))
+            !lpe_contribution_matches(kg, other, light_object, light_shader, caustic, receiver_evaluation))
           continue;
         if (j < i) {
           already_written = true;

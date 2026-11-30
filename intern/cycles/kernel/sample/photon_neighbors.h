@@ -17,24 +17,51 @@ struct PhotonNeighborPool {
   uint count, size, worst;
 };
 
-ccl_device_inline bool photon_neighbor_less(const uint key_a,
-                                            const uint id_a,
-                                            const uint key_b,
-                                            const uint id_b)
-{
-  return key_a < key_b || (key_a == key_b && id_a < id_b);
-}
+/* The ordinary map is indexed by emission. Detector crossings occupy atomic
+ * append slots, so use their transport identities for sampling and ordering
+ * while keeping the pool's IDs usable as array indices. */
+struct PhotonNeighborSlots {
+  ccl_device_inline_method uint sample_id(const uint slot) const
+  {
+    return slot;
+  }
 
+  ccl_device_inline_method bool less(const uint a, const uint b) const
+  {
+    return a < b;
+  }
+};
+
+struct PhotonNeighborCrossings {
+  const ccl_global uint *emissions;
+  const ccl_global uint *ordinals;
+
+  ccl_device_inline_method uint sample_id(const uint slot) const
+  {
+    const uint emission = emissions[slot];
+    const uint ordinal = ordinals[slot];
+    return ordinal == 0 ? emission : hash_uint2(emission, ordinal);
+  }
+
+  ccl_device_inline_method bool less(const uint a, const uint b) const
+  {
+    return emissions[a] < emissions[b] ||
+           (emissions[a] == emissions[b] && ordinals[a] < ordinals[b]);
+  }
+};
+
+template<class Order = PhotonNeighborSlots>
 ccl_device_inline void photon_neighbor_offer(ccl_private PhotonNeighborPool *pool,
                                              const uint id,
-                                             const uint seed)
+                                             const uint seed,
+                                             const Order order = {})
 {
   ++pool->count;
-  const uint key = hash_uint2(id, seed);
+  const uint key = hash_uint2(order.sample_id(id), seed);
   uint slot = pool->size;
   if (slot == PHOTON_NEIGHBOR_CANDIDATES) {
     slot = pool->worst;
-    if (!photon_neighbor_less(key, id, pool->keys[slot], pool->ids[slot]))
+    if (key > pool->keys[slot] || (key == pool->keys[slot] && !order.less(id, pool->ids[slot])))
       return;
   }
   else
@@ -44,17 +71,20 @@ ccl_device_inline void photon_neighbor_offer(ccl_private PhotonNeighborPool *poo
   pool->worst = 0;
   for (uint i = 1; i < pool->size; ++i) {
     const uint w = pool->worst;
-    if (photon_neighbor_less(pool->keys[w], pool->ids[w], pool->keys[i], pool->ids[i]))
+    if (pool->keys[w] < pool->keys[i] ||
+        (pool->keys[w] == pool->keys[i] && order.less(pool->ids[w], pool->ids[i])))
       pool->worst = i;
   }
 }
 
-ccl_device_inline void photon_neighbor_sort(ccl_private PhotonNeighborPool *pool)
+template<class Order = PhotonNeighborSlots>
+ccl_device_inline void photon_neighbor_sort(ccl_private PhotonNeighborPool *pool,
+                                            const Order order = {})
 {
   for (uint i = 1; i < pool->size; ++i) {
     const uint id = pool->ids[i];
     uint j = i;
-    while (j && pool->ids[j - 1] > id) {
+    while (j && order.less(id, pool->ids[j - 1])) {
       pool->ids[j] = pool->ids[j - 1];
       --j;
     }

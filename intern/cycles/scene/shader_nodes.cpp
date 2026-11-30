@@ -4,6 +4,8 @@
 
 #include "shader_nodes.h"
 
+#include <iterator>
+
 #include "kernel/svm/node_types.h"
 #include "kernel/svm/types.h"
 #include "kernel/types.h"
@@ -4482,6 +4484,7 @@ NODE_DEFINE(PhotonPathNode)
   SOCKET_OUT_FLOAT(volume_depth, "Volume Depth");
   SOCKET_OUT_FLOAT(volume_layers, "Volume Layers");
   SOCKET_OUT_FLOAT(portal_depth, "Portal Depth");
+  SOCKET_OUT_FLOAT(is_photon_receiver_evaluation, "Is Photon Receiver Evaluation");
   return type;
 }
 
@@ -4513,8 +4516,9 @@ void PhotonPathNode::compile(SVMCompiler &compiler)
                          "Volume Length",
                          "Volume Depth",
                          "Volume Layers",
-                         "Portal Depth"};
-  for (uint i = 0; i < 16; ++i) {
+                         "Portal Depth",
+                         "Is Photon Receiver Evaluation"};
+  for (uint i = 0; i < std::size(names); ++i) {
     if (!output(names[i])->links.empty()) {
       compiler.add_node(this,
                         NODE_LIGHT_PATH,

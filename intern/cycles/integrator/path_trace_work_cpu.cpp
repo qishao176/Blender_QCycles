@@ -126,6 +126,42 @@ bool PathTraceWorkCPU::vcm_connect_batch(const VCMBatch &batch,
   return !is_cancel_requested() && !device_->have_error();
 }
 
+void PathTraceWorkCPU::free_photon_detector_map()
+{
+  photon_detector_photons_.free_memory();
+  photon_detector_hash_.free_memory();
+  photon_detector_path_indices_.free_memory();
+  photon_detector_ordinals_.free_memory();
+  photon_detector_pilot_footprints_.free_memory();
+  photon_detector_reconstruction_metadata_.free_memory();
+  photon_detector_beam_metadata_.free_memory();
+  photon_detector_cell_statistics_.free_memory();
+}
+
+void PathTraceWorkCPU::bind_photon_detector_map(KernelPhotonCausticsCache &cache)
+{
+  cache.detector_photons = photon_detector_photons_.empty() ? nullptr :
+                                                              photon_detector_photons_.data();
+  cache.detector_hash = photon_detector_hash_.empty() ? nullptr : photon_detector_hash_.data();
+  cache.detector_path_indices = photon_detector_path_indices_.empty() ?
+                                    nullptr :
+                                    photon_detector_path_indices_.data();
+  cache.detector_pilot_footprints = photon_detector_pilot_footprints_.empty() ?
+                                        nullptr :
+                                        photon_detector_pilot_footprints_.data();
+  cache.detector_reconstruction_metadata = photon_detector_reconstruction_metadata_.empty() ?
+                                               nullptr :
+                                               photon_detector_reconstruction_metadata_.data();
+  cache.detector_beam_metadata = photon_detector_beam_metadata_.empty() ?
+                                     nullptr :
+                                     photon_detector_beam_metadata_.data();
+  cache.detector_cell_statistics = photon_detector_cell_statistics_.empty() ?
+                                       nullptr :
+                                       photon_detector_cell_statistics_.data();
+  cache.detector_ordinals = photon_detector_ordinals_.empty() ? nullptr : photon_detector_ordinals_.data();
+  cache.detector_capacity = uint(photon_detector_photons_.size());
+}
+
 bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
 {
   if (is_cancel_requested() || device_->have_error()) {
@@ -141,6 +177,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
     photon_caustics_cache_ = {};
     photon_caustics_.free_memory();
     photon_caustics_hash_.free_memory();
+    free_photon_detector_map();
     photon_caustics_query_hash_.free_memory();
     photon_caustics_query_next_.free_memory();
     photon_caustics_stored_indices_.free_memory();
@@ -162,6 +199,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
 
   const uint capacity = uint(clamp(integrator.photon_caustics_count, 1024, 4 * 1024 * 1024));
   const bool query_index = integrator.use_photon_query_index;
+  const bool collect_detector_crossings = !lpe_query_active() && photon_receiver_pass_requested();
   const float radius = max(integrator.photon_caustics_radius, 1.0e-6f);
   const int update_interval = max(integrator.photon_caustics_update_interval, 1);
   const uint round = uint(start_sample / update_interval);
@@ -178,6 +216,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       photon_caustics_requested_count_ == integrator.photon_caustics_count &&
       photon_caustics_round_ == round && photon_caustics_update_interval_ == update_interval &&
       photon_caustics_cache_.capacity == capacity && photon_caustics_cache_.radius == radius &&
+      photon_caustics_cache_.collect_detector_crossings == collect_detector_crossings &&
       bool(photon_caustics_cache_.query_hash) == query_index &&
       photon_caustics_cache_.event_stride == event_stride)
   {
@@ -297,6 +336,12 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       photon_cell_statistics_.free_memory();
     }
     photon_caustics_hash_.resize(hash_size);
+    if (!collect_detector_crossings ||
+        photon_caustics_revision_ != device_scene_->photon_caustics_revision ||
+        photon_detector_hash_.size() != hash_size)
+    {
+      free_photon_detector_map();
+    }
     if (query_index) {
       photon_caustics_query_hash_.resize(hash_size);
       photon_caustics_query_next_.resize(capacity);
@@ -355,6 +400,9 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
   cache.cell_statistics = photon_cell_statistics_.empty() ? nullptr :
                                                             photon_cell_statistics_.data();
   cache.hash = photon_caustics_hash_.data();
+  bind_photon_detector_map(cache);
+  cache.emission_capacity = capacity;
+  cache.collect_detector_crossings = collect_detector_crossings;
   cache.query_hash = photon_caustics_query_hash_.empty() ? nullptr :
                                                         photon_caustics_query_hash_.data();
   cache.query_next = photon_caustics_query_next_.empty() ? nullptr :
@@ -409,6 +457,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       return false;
     }
     std::fill(photon_caustics_hash_.begin(), photon_caustics_hash_.end(), 0u);
+    std::fill(photon_detector_hash_.begin(), photon_detector_hash_.end(), 0u);
     std::fill(photon_caustics_query_hash_.begin(), photon_caustics_query_hash_.end(), 0u);
     std::fill(photon_area_guide_round_statistics_.begin(),
               photon_area_guide_round_statistics_.end(),
@@ -431,22 +480,72 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       return false;
     }
     if (photon_caustics_cache_miss_ == 0) {
+      const uint crossings = photon_caustics_count_[PHOTON_DETECTOR_CROSSINGS];
+      const uint physical_records = photon_caustics_count_[PHOTON_MAP_STORED];
+      if (photon_caustics_count_[PHOTON_DETECTOR_OVERFLOW] ||
+          crossings > uint(std::numeric_limits<int>::max()) - physical_records)
+      {
+        device_->set_error("Photon receiver crossing count exceeds the map index limit.");
+        return false;
+      }
+      if (crossings > cache.detector_capacity) {
+        /* Material evaluation determines where detectors exist. Count first, then replay this
+         * complete round with the same RNG and space for every crossing, including re-entry. */
+        try {
+          const uint slots = photon_detector_allocation_size(crossings);
+          photon_detector_photons_.resize(slots);
+          photon_detector_hash_.resize(hash_size);
+          photon_detector_path_indices_.resize(slots);
+          if (integrator.use_photon_adaptive_radius &&
+              integrator.photon_reconstruction_method == PHOTON_RECONSTRUCTION_ELLIPSE_COVERAGE &&
+              integrator.photon_neighbor_samples > 0)
+          {
+            photon_detector_ordinals_.resize(slots);
+          }
+          if (cache.pilot_footprints) {
+            photon_detector_pilot_footprints_.resize(slots);
+          }
+          if (cache.reconstruction_metadata && integrator.use_photon_adaptive_radius) {
+            photon_detector_reconstruction_metadata_.resize(slots);
+          }
+          if (cache.beam_metadata) {
+            photon_detector_beam_metadata_.resize(slots);
+          }
+          if (cache.cell_statistics) {
+            photon_detector_cell_statistics_.resize(hash_size + 1u);
+          }
+        }
+        catch (const std::bad_alloc &) {
+          device_->set_error("Unable to allocate photon receiver crossings.");
+          return false;
+        }
+        bind_photon_detector_map(cache);
+        for (ThreadKernelGlobalsCPU &kg : *kernel_thread_globals_) {
+          kg.photon_caustics = cache;
+        }
+        --attempt; /* Sizing is independent of texture-residency retries. */
+        continue;
+      }
       for (size_t i = 0; i < photon_area_guide_round_statistics_.size(); ++i) {
         photon_area_guide_statistics_[i].x += photon_area_guide_round_statistics_[i].x;
         photon_area_guide_statistics_[i].y += photon_area_guide_round_statistics_[i].y;
       }
       if (integrator.use_photon_adaptive_radius) {
+        const uint records = physical_records + crossings;
         if (cache.cell_statistics) {
+          std::fill(photon_detector_cell_statistics_.begin(),
+                    photon_detector_cell_statistics_.end(),
+                    make_uint2(0, 0));
           std::fill(
               photon_cell_statistics_.begin(), photon_cell_statistics_.end(), make_uint2(0, 0));
-          parallel_for(uint(0), photon_caustics_count_[PHOTON_MAP_STORED], [&](uint stored_index) {
+          parallel_for(uint(0), records, [&](uint stored_index) {
             if (!is_cancel_requested()) {
               ThreadKernelGlobalsCPU *kg = kernel_thread_globals_get(*kernel_thread_globals_);
               kernels_.integrator_photon_caustics_cells(kg, stored_index);
             }
           });
         }
-        parallel_for(uint(0), photon_caustics_count_[PHOTON_MAP_STORED], [&](uint stored_index) {
+        parallel_for(uint(0), records, [&](uint stored_index) {
           if (!is_cancel_requested()) {
             ThreadKernelGlobalsCPU *kg = kernel_thread_globals_get(*kernel_thread_globals_);
             kernels_.integrator_photon_caustics_reconstruct(kg, stored_index);
@@ -472,7 +571,8 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
                 << photon_caustics_build_count_ << ", scene revision " << photon_caustics_revision_
                 << ", round " << round << ", sample interval " << update_interval << ", seed "
                 << cache.iteration << ", build seconds " << build_seconds << ", attempts "
-                << attempt + 1 << ", LPE event stride " << event_stride << ", LPE cache bytes "
+                << attempt + 1 << ", receiver crossing slots " << cache.detector_capacity
+                << ", LPE event stride " << event_stride << ", LPE cache bytes "
                 << event_count * sizeof(KernelPhotonCausticsEvent) +
                        photon_caustics_path_indices_.size() * sizeof(uint)
                 << ", query index bytes " << (photon_caustics_query_hash_.size() +

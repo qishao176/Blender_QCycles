@@ -58,10 +58,16 @@ ccl_device_inline float3 photon_cell_fraction(const float3 P, const int3 base, c
                one_float3());
 }
 
+ccl_device_inline uint photon_emission_index(const KernelPhotonCausticsCache cache, const uint slot)
+{
+  return cache.dense_detector ? cache.path_indices[slot] : slot;
+}
+
 ccl_device_inline uint photon_cell_spectrum(const KernelPhotonCausticsCache cache, const uint i)
 {
   return (cache.photons[i].pad & PHOTON_CAUSTICS_SPECTRAL) ?
-             1 + photon_wavelength_group(i, cache.iteration, cache.wavelength_groups) :
+             1 + photon_wavelength_group(
+                     photon_emission_index(cache, i), cache.iteration, cache.wavelength_groups) :
              0;
 }
 
@@ -98,8 +104,8 @@ ccl_device_inline bool photon_cell_class_equal(KernelGlobals kg,
       return false;
     }
     const uint length = photon_event_count(pa->pad);
-    if (length > cache.event_stride || cache.path_indices[a] >= cache.capacity ||
-        cache.path_indices[b] >= cache.capacity)
+    if (length > cache.event_stride || cache.path_indices[a] >= cache.emission_capacity ||
+        cache.path_indices[b] >= cache.emission_capacity)
     {
       return false;
     }
@@ -161,7 +167,13 @@ ccl_device void photon_cell_build(KernelGlobals kg,
   if (!cache.cell_statistics || stored_index >= *cache.count) {
     return;
   }
-  const uint index = cache.stored_indices[stored_index];
+  const uint index = cache.dense_detector ? stored_index : cache.stored_indices[stored_index];
+  /* A cell key packs one of eight corners and reserves zero for empty. For very large
+   * crossing maps use the normal unaccelerated pilot instead of wrapping the key. */
+  if (index >= 0x1fffffffu) {
+    atomic_fetch_and_or_uint32(&cache.cell_statistics[cache.hash_size].x, 1u);
+    return;
+  }
   const ccl_global KernelPhotonCaustic *p = &cache.photons[index];
   if (p->receiver_object < 0) {
     return;

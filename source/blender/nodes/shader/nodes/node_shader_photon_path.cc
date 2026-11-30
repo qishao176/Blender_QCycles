@@ -25,6 +25,8 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Float>("Volume Layers"_ustr);
   b.add_output<decl::Float>("Portal Depth"_ustr);
   b.add_output<decl::Float>("Is Camera Ray"_ustr);
+  b.add_output<decl::Float>("Is Photon Receiver Evaluation"_ustr)
+      .description("True while evaluating the material response used to collect surface photons");
 }
 
 static int node_gpu(
@@ -49,7 +51,7 @@ void register_node_type_sh_photon_path()
   sh_node_type_base(&ntype, "ShaderNodePhotonPath"_ustr);
   ntype.ui_name = "Photon Path";
   ntype.ui_description =
-      "Read light-side photon path information and native camera-ray classification";
+      "Read light-side photon path information, surface receiver evaluation, and camera-ray classification";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = file_ns::node_declare;
   ntype.gpu_fn = file_ns::node_gpu;

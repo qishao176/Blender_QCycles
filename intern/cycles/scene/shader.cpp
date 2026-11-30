@@ -548,6 +548,28 @@ static void update_volume_usage(DeviceScene *dscene, Scene *scene)
   }
 }
 
+/* Group proxies and dead branches have been removed by ShaderGraph::finalize.
+ * Only the receiver output feeding Surface needs a second surface evaluation.
+ * A connection to a shader AOV, displacement or volume alone is insufficient. */
+static bool feeds_surface(const ShaderOutput *output,
+                          const ShaderInput *surface,
+                          ShaderNodeSet &visited)
+{
+  for (const ShaderInput *user : output->links) {
+    if (user == surface) {
+      return true;
+    }
+    if (visited.insert(user->parent).second) {
+      for (const ShaderOutput *next : user->parent->outputs) {
+        if (feeds_surface(next, surface, visited)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 void ShaderManager::device_update_pre(Device * /*device*/,
                                       DeviceScene *dscene,
                                       Scene *scene,
@@ -612,12 +634,20 @@ void ShaderManager::device_update_pre(Device * /*device*/,
 
       /* Determine both properties. */
       shader->has_light_path_node = false;
+      shader->has_surface_photon_receiver_eval = false;
       shader->has_aov_output_node = false;
       shader->has_time_dependency = false;
       for (ShaderNode *node : shader->graph->nodes) {
         if (node->special_type == SHADER_SPECIAL_TYPE_LIGHT_PATH) {
           /* TODO: check if the light path node is linked to the volume output. */
           shader->has_light_path_node = true;
+          if (!shader->has_surface_photon_receiver_eval &&
+              node->type == PhotonPathNode::get_node_type())
+          {
+            ShaderNodeSet visited;
+            shader->has_surface_photon_receiver_eval = feeds_surface(
+                node->output("Is Photon Receiver Evaluation"), output->input("Surface"), visited);
+          }
         }
         else if (node->special_type == SHADER_SPECIAL_TYPE_OUTPUT_AOV) {
           shader->has_aov_output_node = true;
@@ -784,6 +814,9 @@ void ShaderManager::device_update_common(Device * /*device*/,
     }
     if (shader->has_surface_raytrace) {
       flag |= SD_HAS_RAYTRACE;
+    }
+    if (shader->has_surface_photon_receiver_eval) {
+      flag |= SD_HAS_PHOTON_RECEIVER_EVAL;
     }
     if (shader->has_volume) {
       flag |= SD_HAS_VOLUME;

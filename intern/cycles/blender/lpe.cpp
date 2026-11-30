@@ -56,7 +56,8 @@ int event_for_socket(const blender::bNodeSocket &socket)
   if (name == "Glossy")
     return LPE_GLOSSY;
   if (name == "Caustics")
-    return LPE_GLOSSY | LPE_TRANSMISSION;
+    return STREQ(socket.owner_node().idname, "LPENodeTotalLighting") ? LPE_ALL :
+                                                                      LPE_GLOSSY | LPE_TRANSMISSION;
   if (name == "Transmission")
     return LPE_TRANSMISSION;
   if (name == "Transparent")
@@ -172,10 +173,26 @@ bool shadow_caustics(const blender::bNodeSocket &socket)
          (static_cast<const blender::NodeLPE *>(node.storage)->mode & 1);
 }
 
+bool requests_caustics(const std::vector<const blender::bNodeSocket *> &path)
+{
+  return std::any_of(path.begin(), path.end(), [](const auto *socket) {
+    const auto &node = socket->owner_node();
+    return STREQ(socket->identifier, "Caustics") || STREQ(socket->identifier, "Photon") ||
+           shadow_caustics(*socket) ||
+           (STREQ(node.idname, "LPENodeEvent") && node.custom1 == LPE_CAUSTICS && node.custom2 > 0);
+  });
+}
+
+bool is_caustics_caster(const blender::bNodeSocket &socket)
+{
+  return STREQ(socket.identifier, "Caustics") &&
+         !STREQ(socket.owner_node().idname, "LPENodeTotalLighting");
+}
+
 int caustics_caster_index(const std::vector<const blender::bNodeSocket *> &path)
 {
   for (size_t i = 0; i < path.size(); ++i) {
-    if (STREQ(path[i]->identifier, "Caustics")) {
+    if (is_caustics_caster(*path[i])) {
       return int(i);
     }
   }
@@ -185,7 +202,7 @@ int caustics_caster_index(const std::vector<const blender::bNodeSocket *> &path)
 int caustics_last_caster_index(const std::vector<const blender::bNodeSocket *> &path)
 {
   for (int i = int(path.size()) - 1; i >= 0; --i) {
-    if (STREQ(path[i]->identifier, "Caustics")) {
+    if (is_caustics_caster(*path[i])) {
       return i;
     }
   }
@@ -195,8 +212,7 @@ int caustics_last_caster_index(const std::vector<const blender::bNodeSocket *> &
 bool path_total_caustic_source(const std::vector<const blender::bNodeSocket *> &path)
 {
   return path.size() > 1 && caustics_caster_index(path) < 0 && !shadow_caustics(*path.back()) &&
-         (STREQ(path[0]->owner_node().idname, "LPENodeLight") ||
-          STREQ(path[0]->owner_node().idname, "LPENodeWorld")) &&
+         lpe_is_light_source(path[0]->owner_node()) &&
          (STREQ(path[0]->identifier, "Total Light") || STREQ(path[0]->identifier, "Photon")) &&
          STREQ(path[1]->identifier, "Total Light");
 }
@@ -239,9 +255,9 @@ vector<KernelLPEState> compile_selection_states(
     const blender::bNodeSocket &socket = **it;
     const blender::bNode &node = socket.owner_node();
     const int events = event_for_socket(socket);
-    const bool world = STREQ(node.idname, "LPENodeWorld");
+    const bool global = STREQ(node.idname, "LPENodeTotalLighting");
     const bool emission = STREQ(socket.identifier, "Emission");
-    if (world || STREQ(node.idname, "LPENodeLight") || emission) {
+    if (lpe_is_light_source(node) || emission) {
       if (caustics && path.size() == 2) {
         KernelLPEState caster = {};
         caster.events = LPE_GLOSSY | LPE_TRANSMISSION;
@@ -249,10 +265,13 @@ vector<KernelLPEState> compile_selection_states(
         caster.pass_offset = PASS_UNUSED;
         steps.push_back(caster);
       }
-      resolve(socket, terminal, true);
+      if (!global)
+        resolve(socket, terminal, true);
       if (node.is_muted())
         terminal.light_count = 0;
-      if (!steps.empty()) {
+      /* An explicit wildcard carries the same open-ended source connection as
+       * an unconnected path input. Only a lobe socket constrains its source-side vertex. */
+      if (!steps.empty() && (!global || events != LPE_ALL)) {
         steps.back().events &= events;
         if (!steps.back().events)
           error = "Source and receiving selection have incompatible event types";
@@ -278,6 +297,12 @@ vector<KernelLPEState> compile_selection_states(
       }
       if (STREQ(socket.identifier, "Photon")) {
         terminal.flags |= LPE_PHOTON_SOURCE;
+      }
+      if (global && emission) {
+        terminal.flags |= LPE_REQUIRE_EMISSION;
+      }
+      if (global && STREQ(socket.identifier, "Caustics")) {
+        terminal.flags |= LPE_REQUIRE_CAUSTICS;
       }
       weighted |= events != LPE_ALL;
       if (emission && STREQ(node.idname, "LPENodeMaterial"))
@@ -339,6 +364,9 @@ vector<KernelLPEState> compile_path_states(const std::vector<const blender::bNod
     }
   }
   auto steps = compile_selection_states(selection, resolve, photon, error);
+  if (!steps.empty() && requests_caustics(path)) {
+    steps.back().flags |= LPE_INCLUDE_RECEIVER_EVALUATION;
+  }
   if (counts.empty() || steps.empty()) {
     return steps;
   }
@@ -383,14 +411,13 @@ vector<KernelLPEState> compile_mask_states(
    * seed controls radiance, not opacity. Keep the seed in RGB paths, but allow
    * the same authored path to expose illumination-independent alpha. */
   std::vector<const blender::bNodeSocket *> path = full_path;
-  if (!path.empty() && (STREQ(path.front()->owner_node().idname, "LPENodeLight") ||
-                        STREQ(path.front()->owner_node().idname, "LPENodeWorld") ||
+  if (!path.empty() && (lpe_is_light_source(path.front()->owner_node()) ||
                         STREQ(path.front()->identifier, "Emission")))
   {
     path.erase(path.begin());
   }
   if (path.empty()) {
-    error = "Mask needs an Object or Material target after the Light/World source";
+    error = "Mask needs an Object or Material target after the lighting source";
     return {};
   }
   for (const blender::bNodeSocket *socket : path) {
@@ -510,8 +537,7 @@ UnionTerminalKey union_terminal_key(const std::vector<const blender::bNodeSocket
                                     const KernelLPEState &terminal)
 {
   const auto *first = path.front();
-  const bool has_source = STREQ(first->owner_node().idname, "LPENodeLight") ||
-                          STREQ(first->owner_node().idname, "LPENodeWorld") ||
+  const bool has_source = lpe_is_light_source(first->owner_node()) ||
                           STREQ(first->identifier, "Emission");
   /* A source-only terminal can match later bounces (LPE_LOOP). Its ordered
    * subset must stop at the next scattering vertex. Preserve both behaviors. */
@@ -894,15 +920,7 @@ bool lpe_independent_photon_budget(const blender::Scene &scene, const bool previ
 static bool lpe_path_in_phase(const std::vector<const blender::bNodeSocket *> &path,
                               const int phase)
 {
-  if (phase != 0) {
-    return true;
-  }
-  return std::none_of(path.begin(), path.end(), [](const auto *socket) {
-    const auto &node = socket->owner_node();
-    return STREQ(socket->identifier, "Caustics") || STREQ(socket->identifier, "Photon") ||
-           shadow_caustics(*socket) ||
-           (STREQ(node.idname, "LPENodeEvent") && node.custom1 == LPE_CAUSTICS && node.custom2 > 0);
-  });
+  return phase != 0 || !requests_caustics(path);
 }
 
 static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
@@ -1777,7 +1795,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       const bool material_receiver = STREQ(path.back()->owner_node().idname, "LPENodeMaterial");
       const auto [receiver_offset, receiver_count] = select_ids(
           path.back()->owner_node(), material_receiver, false);
-      int light_offset, light_count;
+      int light_offset = 0, light_count = -1;
       if (STREQ(path[0]->owner_node().idname, "LPENodeWorld")) {
         const blender::World *world = view_layer.world_override ? view_layer.world_override :
                                                                   b_scene->world;
@@ -1792,6 +1810,9 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
           }
         }
         light_count = int(film.lpe_selections.size()) - light_offset;
+      }
+      else if (STREQ(path[0]->owner_node().idname, "LPENodeTotalLighting")) {
+        light_count = path[0]->owner_node().is_muted() ? 0 : -1;
       }
       else {
         const auto selection = select_ids(path[0]->owner_node(), false, true);

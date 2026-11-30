@@ -168003,6 +168003,34 @@ msgstr "总灯光"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
+msgid "Total Lighting"
+msgstr "总光照"
+
+
+#. Native LPE interface.
+#: source/blender/nodes/intern/node_lpe.cc
+msgctxt "NodeTree"
+msgid "Total Lighting"
+msgstr "总光照"
+
+
+#: source/blender/nodes/intern/node_lpe.cc
+msgid "Select contributions from all lights, the world and emissive geometry"
+msgstr "选取全部灯光、世界环境和自发光几何体的光照贡献"
+
+
+#: source/blender/nodes/intern/node_lpe.cc
+msgid "Light emitted by geometry, including its indirect illumination"
+msgstr "几何体的自发光贡献，包含其间接照明"
+
+
+#: source/blender/nodes/intern/node_lpe.cc
+msgid "Caustic illumination from all sources"
+msgstr "来自所有发光源的焦散光照"
+
+
+#. Native LPE interface.
+#: source/blender/nodes/intern/node_lpe.cc
 msgid "SSS"
 msgstr "次表面散射"
 

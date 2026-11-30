@@ -33,6 +33,7 @@ class Camera;
 class Film;
 struct LPEGraph;
 struct LPEPreviewCache;
+bool lpe_is_light_source(const blender::bNode &node);
 std::shared_ptr<LPEPreviewCache> create_lpe_preview_cache();
 void register_lpe_session(BlenderSession &session);
 void unregister_lpe_session(BlenderSession &session);

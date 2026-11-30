@@ -6,8 +6,7 @@
 
 CCL_NAMESPACE_BEGIN
 
-/* The first word is the existing emission counter. The other words are used only
- * by the viewport probe on selected maps, sharing the normal map publication fence. */
+/* Emission and probe counters share the completed-map publication fence. */
 enum PhotonMapCounter {
   PHOTON_MAP_STORED,
   PHOTON_PROBE_ENABLED,
@@ -19,8 +18,16 @@ enum PhotonMapCounter {
   PHOTON_PROBE_SUBPIXEL_RADIUS_LIMITED,
   PHOTON_PROBE_PIXEL_SCALE_SUM,
   PHOTON_PROBE_VOLUME_STORED,
+  PHOTON_DETECTOR_CROSSINGS,
+  PHOTON_DETECTOR_OVERFLOW,
   PHOTON_MAP_COUNTERS
 };
+
+/* Headroom avoids retracing every round as the number of crossings varies. */
+ccl_device_inline uint photon_detector_allocation_size(const uint crossings)
+{
+  return crossings + min(0xffffffffu - crossings, crossings / 8u + 1u);
+}
 
 /* After the first four rounds, visit one round per block of 16. Across sixteen
  * blocks, visit every low-four-bit offset exactly once. A fixed offset aliases

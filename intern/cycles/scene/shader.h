@@ -117,6 +117,7 @@ class Shader : public Node {
   /* information about shader after compiling */
   bool has_surface;
   bool has_surface_transparent;
+  bool has_surface_photon_receiver_eval = false;
   bool has_surface_raytrace;
   bool has_volume;
   bool has_displacement;

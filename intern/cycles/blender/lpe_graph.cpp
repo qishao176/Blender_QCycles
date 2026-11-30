@@ -19,6 +19,12 @@
 
 CCL_NAMESPACE_BEGIN
 
+bool lpe_is_light_source(const blender::bNode &node)
+{
+  return STREQ(node.idname, "LPENodeLight") || STREQ(node.idname, "LPENodeWorld") ||
+         STREQ(node.idname, "LPENodeTotalLighting");
+}
+
 namespace {
 
 using Socket = blender::bNodeSocket;
@@ -239,7 +245,7 @@ class Compiler {
               return is_geometry_selection(socket->owner_node()) &&
                      STREQ(socket->identifier, "Shadow");
             })) {
-          error = "Merge shadow casters from the same Light or World output and use one shared receiver; "
+          error = "Merge shadow casters from the same lighting source and use one shared receiver; "
                   "do not mix shadow factors with lighting or edited paths";
           return {};
         }
@@ -582,7 +588,7 @@ class Compiler {
        * change only the edit plan rather than removing sampled requirements. */
       result = edit_scope(read(node.input_socket(0), context), 0, "", node.identifier);
     }
-    else if (type == "LPENodeLight" || type == "LPENodeWorld") {
+    else if (lpe_is_light_source(node)) {
       result = make_value();
       result->is_path = true;
       result->path = {&socket};
@@ -723,10 +729,12 @@ class Compiler {
       }
       int caster = -1, last_caster = -1;
       for (size_t i = 0; i < path.size(); ++i) {
-        if (STREQ(path[i]->identifier, "Caustics")) {
-          if (!is_geometry_selection(path[i]->owner_node()) ||
-              (last_caster >= 0 && int(i) != last_caster + 1))
-          {
+        if (value->mask && STREQ(path[i]->identifier, "Caustics")) {
+          error = "Caustics is a lighting contribution, not a coverage Mask";
+          return;
+        }
+        if (STREQ(path[i]->identifier, "Caustics") && is_geometry_selection(path[i]->owner_node())) {
+          if (last_caster >= 0 && int(i) != last_caster + 1) {
             error = "Connect consecutive Object or Material Caustics outputs before the receiving path";
             return;
           }
@@ -737,15 +745,10 @@ class Compiler {
         }
       }
       if (caster >= 0) {
-        if (value->mask) {
-          error = "Caustics is a lighting contribution, not a coverage Mask";
-          return;
-        }
         if (!is_geometry_selection(path[caster]->owner_node()) || caster > 1 ||
-            (caster == 1 && !STREQ(path[0]->owner_node().idname, "LPENodeLight") &&
-             !STREQ(path[0]->owner_node().idname, "LPENodeWorld")))
+            (caster == 1 && !lpe_is_light_source(path[0]->owner_node())))
         {
-          error = "Start with an optional Light/World, followed by an Object or Material Caustics output";
+          error = "Connect an optional lighting source before the Object or Material Caustics output";
           return;
         }
         if (last_caster + 1 < int(path.size())) {
@@ -772,10 +775,9 @@ class Compiler {
           return;
         }
         if (i + 1 != path.size() || (path.size() != 2 && path.size() != 3) ||
-            (!STREQ(path.front()->owner_node().idname, "LPENodeLight") &&
-             !STREQ(path.front()->owner_node().idname, "LPENodeWorld")))
+            !lpe_is_light_source(path.front()->owner_node()))
         {
-          error = "Shadow Caustics needs Light/World -> optional caster -> receiver, without an expanded Repeat";
+          error = "Shadow Caustics needs a lighting source -> optional caster -> receiver, without an expanded Repeat";
           return;
         }
         if (!STREQ(path[i]->identifier, "Total Light") && !STREQ(path[i]->identifier, "Diffuse") &&
@@ -799,10 +801,10 @@ class Compiler {
     const auto validate_emission = [&](const std::vector<const Socket *> &path) {
       for (size_t i = 0; i < path.size(); i++) {
         if (STREQ(path[i]->identifier, "Photon") && (i != 0 || value->mask)) {
-          error = "Photon is a Light/World source contribution, not a coverage Mask";
+          error = "Photon needs a lighting source and a color output";
         }
         if (STREQ(path[i]->identifier, "Emission") && i != 0)
-          error = "Emission is a source endpoint; start the path with Object or Material Emission";
+          error = "Emission is a source endpoint; start the path with Emission";
       }
     };
     validate_emission(value->path);
@@ -815,8 +817,7 @@ class Compiler {
     if (shadow) {
       const auto &path = value->path;
       if (path.size() < 3 ||
-          (!STREQ(path[0]->owner_node().idname, "LPENodeLight") &&
-           !STREQ(path[0]->owner_node().idname, "LPENodeWorld")) ||
+          !lpe_is_light_source(path[0]->owner_node()) ||
           !STREQ(path[0]->identifier, "Total Light") ||
           !std::all_of(path.begin() + 1, path.end() - 1, [](const Socket *socket) {
             return is_geometry_selection(socket->owner_node()) &&
@@ -825,7 +826,7 @@ class Compiler {
           !is_geometry_selection(path.back()->owner_node()) ||
           (!STREQ(path.back()->identifier, "Total Light") && !STREQ(path.back()->identifier, "Mask")) ||
           value->manager_node || !value->operation_nodes.empty()) {
-        error = "Shadow requires Light/World Total Light -> Object/Material Shadow caster(s) -> Object/Material Total Light (receiver), without edits or Repeat";
+        error = "Shadow requires a Total Light source -> Object/Material Shadow caster(s) -> Object/Material Total Light (receiver), without edits or Repeat";
         return 0;
       }
       const bool material_casters = STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
@@ -990,8 +991,7 @@ LPEGraph compile_lpe_graph(const blender::bNodeTree &tree, string &error, const 
       const string name = node == viewer ? "LPE Viewer" : "LPE_" + string(socket->name);
       if (!only_output.empty() && only_output != name) continue;
       if (vcm_sources_only &&
-          (!(STREQ(upstream->owner_node().idname, "LPENodeLight") ||
-             STREQ(upstream->owner_node().idname, "LPENodeWorld")) ||
+          (!lpe_is_light_source(upstream->owner_node()) ||
            !STREQ(upstream->identifier, "Total Light"))) {
         continue;
       }

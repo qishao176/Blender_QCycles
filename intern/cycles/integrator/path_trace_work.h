@@ -223,6 +223,7 @@ class PathTraceWork {
    * Note that it is an actual render device (and never is a multi-device). */
   Device *device_;
   bool begin_photon_probe(uint round, bool restart);
+  bool photon_receiver_pass_requested() const;
   void record_photon_probe(const uint *counts, uint capacity, uint max_emission);
 
   /* Each estimator owns its raw film, masks and count; display only reads merged output. */

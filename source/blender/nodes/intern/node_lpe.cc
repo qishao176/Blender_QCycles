@@ -645,6 +645,21 @@ void register_lpe_nodes()
   };
   bke::node_register_type(viewer_type);
 
+  static bke::bNodeType total_lighting_type;
+  lpe::node_type_base(total_lighting_type, "LPENodeTotalLighting"_ustr, N_("Total Lighting"));
+  total_lighting_type.nclass = NODE_CLASS_INPUT;
+  total_lighting_type.ui_description =
+      "Select contributions from all lights, the world and emissive geometry";
+  total_lighting_type.declare = [](NodeDeclarationBuilder &b) {
+    lpe::declare_path_outputs(b);
+    b.add_output<decl::Color>("Emission"_ustr)
+        .description("Light emitted by geometry, including its indirect illumination");
+    b.add_output<decl::Color>("Caustics"_ustr)
+        .description("Caustic illumination from all sources");
+    lpe::declare_photon_output(b);
+  };
+  bke::node_register_type(total_lighting_type);
+
   static bke::bNodeType world_type;
   lpe::node_type_base(world_type, "LPENodeWorld"_ustr, N_("World"));
   world_type.nclass = NODE_CLASS_INPUT;

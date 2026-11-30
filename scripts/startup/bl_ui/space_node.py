@@ -367,8 +367,8 @@ class NODE_MT_editor_menus(Menu):
 def draw_lpe_nodes(menu, layout, category=None):
     # Node types, storage and operators are registered natively in C++.
     categories = {
-        'INPUT': ("LPENodeLight", "LPENodeObject", "LPENodeMaterial", "LPENodeCollection",
-                  "LPENodeWorld", "ShaderNodeRGB", "ShaderNodeValue"),
+        'INPUT': ("LPENodeTotalLighting", "LPENodeLight", "LPENodeObject", "LPENodeMaterial",
+                  "LPENodeCollection", "LPENodeWorld", "ShaderNodeRGB", "ShaderNodeValue"),
         'OUTPUT': ("LPENodeSceneEdit", "LPENodeOutput", "LPENodeViewer"),
         'COLOR': ("LPENodeLightOffset", "LPENodeLightHSL", "LPENodeLightBrightnessContrast",
                   "LPENodeLightOverride"),

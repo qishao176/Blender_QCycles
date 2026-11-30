@@ -26,6 +26,7 @@ enum NodePhotonPath {
   NODE_PP_VOLUME_DEPTH,
   NODE_PP_VOLUME_LAYERS,
   NODE_PP_PORTAL_DEPTH,
+  NODE_PP_IS_RECEIVER_EVALUATION,
   NODE_PP_NUM_OUTPUTS,
 };
 
@@ -59,13 +60,15 @@ ccl_device_inline void photon_shader_path_advance(ccl_private PhotonShaderPath *
     p->volume_length += d;
 }
 
-ccl_device_inline float photon_shader_path_value(const ccl_private PhotonShaderPath *p,
-                                                 const float3 position,
+ccl_device_inline float photon_shader_path_value(const ccl_private ShaderData *sd,
                                                  const int output)
 {
+  if (output == NODE_PP_IS_RECEIVER_EVALUATION)
+    return (sd->runtime_flag & SR_PHOTON_RECEIVER_EVAL) != 0;
+  const ccl_private PhotonShaderPath *p = sd->photon_path;
   if (!p)
     return 0.0f;
-  const float d = p->emission ? 0.0f : distance(position, p->origin);
+  const float d = p->emission ? 0.0f : distance(sd->P, p->origin);
   switch (output) {
     case NODE_PP_IS_PHOTON:
       return 1.0f;

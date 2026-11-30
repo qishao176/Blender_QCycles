@@ -881,17 +881,14 @@ ccl_device_forceinline void integrate_surface_ao(KernelGlobals kg,
 #endif /* defined(__AO__) */
 
 template<uint64_t node_feature_mask>
-ccl_device int integrate_surface(KernelGlobals kg,
-                                 IntegratorState state,
-                                 ccl_global float *ccl_restrict render_buffer)
-
+ccl_device int integrate_surface_with_shader(KernelGlobals kg,
+                                             IntegratorState state,
+                                             ccl_global float *ccl_restrict render_buffer,
+                                             ccl_private ShaderData &sd,
+                                             const bool covered_boundary,
+                                             ccl_private ShaderData *receiver_sd)
 {
   PROFILING_INIT_FOR_SHADER(kg, PROFILING_SHADE_SURFACE_SETUP);
-
-  /* Setup shader data. */
-  ShaderData sd;
-  integrate_surface_shader_setup(kg, state, &sd);
-  const bool covered_boundary = dielectric_surface_setup<false>(kg, state, &sd);
   PROFILING_SHADER(sd.object, sd.shader);
 
   int continue_path_label = 0;
@@ -1057,7 +1054,12 @@ ccl_device int integrate_surface(KernelGlobals kg,
 
 #ifdef __PHOTON_CAUSTICS__
     /* World-space reconstruction is evaluated at indirect as well as primary vertices. */
-    integrator_photon_caustics_gather(kg, state, &sd, render_buffer);
+    if (receiver_sd && photon_caustics_detector_surface(&sd)) {
+      integrator_photon_caustics_gather<true>(kg, state, receiver_sd, render_buffer);
+    }
+    else {
+      integrator_photon_caustics_gather(kg, state, &sd, render_buffer);
+    }
 #endif
 
 #if defined(__AO__)
@@ -1094,6 +1096,58 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #endif
 
   return continue_path_label;
+}
+
+#if defined(__PHOTON_CAUSTICS__) && !(defined(__KERNEL_OPTIX__) && defined(__OSL__))
+/* OptiX photon emission uses SVM. Reserve a second closure array only for a
+ * shader that uses the receiver socket.
+ * Resolve its textures before ordinary lighting writes so cache misses are retryable. */
+template<uint64_t node_feature_mask>
+ccl_device_noinline int integrate_surface_with_photon_receiver(
+    KernelGlobals kg,
+    IntegratorState state,
+    ccl_global float *ccl_restrict render_buffer,
+    ccl_private ShaderData &sd)
+{
+  ShaderData receiver_sd;
+  integrate_surface_shader_setup(kg, state, &receiver_sd);
+  dielectric_surface_setup<false>(kg, state, &receiver_sd);
+  receiver_sd.runtime_flag |= SR_PHOTON_RECEIVER_EVAL;
+  const auto visibility = INTEGRATOR_STATE(state, path, visibility);
+  surface_shader_eval<node_feature_mask & ~KERNEL_FEATURE_NODE_AOV>(
+      kg, state, &receiver_sd, nullptr, visibility, INTEGRATOR_STATE(state, path, flag));
+  if (receiver_sd.runtime_flag & SR_CACHE_MISS) {
+    return LABEL_CACHE_MISS;
+  }
+  surface_shader_prepare_closures(kg, state, &receiver_sd, visibility);
+  return integrate_surface_with_shader<node_feature_mask>(
+      kg, state, render_buffer, sd, false, &receiver_sd);
+}
+#endif
+
+template<uint64_t node_feature_mask>
+ccl_device int integrate_surface(KernelGlobals kg,
+                                 IntegratorState state,
+                                 ccl_global float *ccl_restrict render_buffer)
+{
+  ShaderData sd;
+  integrate_surface_shader_setup(kg, state, &sd);
+  const bool covered_boundary = dielectric_surface_setup<false>(kg, state, &sd);
+#if defined(__PHOTON_CAUSTICS__) && !(defined(__KERNEL_OPTIX__) && defined(__OSL__))
+  /* The ray-tracing variant only shades SD_HAS_RAYTRACE materials, which the photon
+   * emitter cannot visit. Keep the second shader evaluation out of that device kernel. */
+  if (!(node_feature_mask & KERNEL_FEATURE_NODE_RAYTRACE) &&
+      (sd.shader_flag & SD_HAS_PHOTON_RECEIVER_EVAL) && !covered_boundary &&
+      kernel_data.integrator.use_photon_caustics && !lpe_query_enabled(kg) &&
+      (!(kernel_data.film.photon_segment_stride || kernel_data.film.photon_compact) ||
+       path_state_photon_only(kg, state)) &&
+      photon_caustics_cache(kg).detector_hash)
+  {
+    return integrate_surface_with_photon_receiver<node_feature_mask>(kg, state, render_buffer, sd);
+  }
+#endif
+  return integrate_surface_with_shader<node_feature_mask>(
+      kg, state, render_buffer, sd, covered_boundary, nullptr);
 }
 
 template<DeviceKernel current_kernel>

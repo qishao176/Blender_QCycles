@@ -25,7 +25,7 @@ ccl_device_noinline void svm_node_light_path(KernelGlobals kg,
     stack_store_float(
         stack,
         node.out_offset,
-        photon_shader_path_value(sd->photon_path, sd->P, node.path_type - NODE_LP_photon_begin));
+        photon_shader_path_value(sd, node.path_type - NODE_LP_photon_begin));
     return;
   }
   float info = 0.0f;

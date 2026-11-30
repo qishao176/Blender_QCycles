@@ -236,6 +236,16 @@ struct IntegratorStateGPU {
   /* Written by the photon prepass, read by camera surface shading. */
   ccl_global KernelPhotonCaustic *photon_caustics;
   ccl_global uint *photon_caustics_hash;
+  ccl_global KernelPhotonCaustic *photon_detector_photons;
+  ccl_global uint *photon_detector_path_indices;
+  ccl_global uint *photon_detector_ordinals;
+  ccl_global float4 *photon_detector_pilot_footprints;
+  ccl_global KernelPhotonReconstructionMetadata *photon_detector_reconstruction_metadata;
+  ccl_global KernelPhotonBeamMetadata *photon_detector_beam_metadata;
+  ccl_global uint2 *photon_detector_cell_statistics;
+  ccl_global uint *photon_detector_hash;
+  uint photon_detector_capacity;
+  bool collect_detector_crossings;
   ccl_global uint *photon_caustics_query_hash;
   ccl_global uint *photon_caustics_query_next;
   ccl_global uint *photon_caustics_count;

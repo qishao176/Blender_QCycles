@@ -11389,6 +11389,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("NodeInternal", "NodeStoreBundleItem");
 
   define("NodeInternal", "LPENodeLight", def_lpe_light);
+  define("NodeInternal", "LPENodeTotalLighting", nullptr);
   define("NodeInternal", "LPENodeWorld", def_lpe_world);
   define("NodeInternal", "LPENodeShadowCatcher", nullptr);
   define("NodeInternal", "LPENodeCollection", nullptr);

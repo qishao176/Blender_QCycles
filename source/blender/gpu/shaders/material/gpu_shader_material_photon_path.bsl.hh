@@ -23,7 +23,8 @@ void node_photon_path(const ShadingData &sd,
                       float &volume_depth,
                       float &volume_layers,
                       float &portal_depth,
-                      float &is_camera_ray)
+                      float &is_camera_ray,
+                      float &is_photon_receiver_evaluation)
 {
   /* EEVEE has no light-side photon tracing. */
   is_photon_ray = 0.0f;
@@ -43,4 +44,5 @@ void node_photon_path(const ShadingData &sd,
   volume_layers = 0.0f;
   portal_depth = 0.0f;
   is_camera_ray = float(sd.ray_type == RAY_TYPE_CAMERA);
+  is_photon_receiver_evaluation = 0.0f;
 }

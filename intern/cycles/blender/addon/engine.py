@@ -386,7 +386,7 @@ def vcm_lpe_outputs(layer):
         if (link.is_muted or node.mute or socket.type not in {'RGBA', 'VALUE'} or
                 (not viewer and node.bl_idname != 'LPENodeOutput')):
             continue
-        supported = (link.from_node.bl_idname in {'LPENodeLight', 'LPENodeWorld'} and
+        supported = (link.from_node.bl_idname in {'LPENodeTotalLighting', 'LPENodeLight', 'LPENodeWorld'} and
                      link.from_socket.identifier == 'Total Light')
         yield ("LPE Viewer" if viewer else "LPE_" + socket.name, socket.type, supported)
 
