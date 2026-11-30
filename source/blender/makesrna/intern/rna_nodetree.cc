@@ -9777,6 +9777,20 @@ static void rna_def_lpe_items(BlenderRNA *brna,
   RNA_def_property_update(prop, NC_NODE, nullptr);
 }
 
+static void def_lpe_merge(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  static const EnumPropertyItem modes[] = {
+      {0, "UNION", 0, "Path Union", "Count each matching contribution once across all input paths"},
+      {1, "ADD", 0, "Add Contributions", "Sum the inputs, counting overlapping contributions for each input"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  PropertyRNA *prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "custom1");
+  RNA_def_property_enum_items(prop, modes);
+  RNA_def_property_ui_text(prop, "Mode", "Combine light paths by union or add their contributions");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+}
+
 static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   static const EnumPropertyItem events[] = {
@@ -9825,13 +9839,37 @@ static void def_lpe_viewer(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
+static void def_lpe_route_match(StructRNA *srna, const bool allow_caster)
+{
+  static const EnumPropertyItem modes[] = {
+      {NODE_LPE_ROUTE_DEFAULT, "DEFAULT", 0, "Standard", "Use the socket's normal path matching"},
+      {NODE_LPE_ROUTE_EXACT, "EXACT", 0, "Exact", "Match the sampled event at this position in the path"},
+      {NODE_LPE_ROUTE_CASTER, "CASTER", 0, "Exact Caustic Caster", "Match one sampled light-side caustic interface"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  PropertyRNA *prop = RNA_def_property(srna, "route_match", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "custom2");
+  static const EnumPropertyItem source_modes[] = {modes[0], modes[1], {0, nullptr, 0, nullptr, nullptr}};
+  RNA_def_property_enum_items(prop, allow_caster ? modes : source_modes);
+  RNA_def_property_ui_text(prop, "Route Match", "How to match this vertex of a contribution query");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+}
+
+static void def_lpe_world(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  def_lpe_route_match(srna, false);
+}
+
 static void def_lpe_light(BlenderRNA *brna, StructRNA *srna)
 {
+  def_lpe_route_match(srna, false);
   rna_def_lpe_items(brna, srna, "LPELightItem", "LPELightItems", "nodes::LPELightItemsAccessor");
 }
 
 static void def_lpe_object(BlenderRNA *brna, StructRNA *srna)
 {
+  def_lpe_route_match(srna, true);
   rna_def_lpe_items(
       brna, srna, "LPEObjectItem", "LPEObjectItems", "nodes::LPEObjectItemsAccessor");
   PropertyRNA *prop = RNA_def_property(srna, "shadow_caustics", PROP_BOOLEAN, PROP_NONE);
@@ -9846,6 +9884,7 @@ static void def_lpe_object(BlenderRNA *brna, StructRNA *srna)
 
 static void def_lpe_material(BlenderRNA *brna, StructRNA *srna)
 {
+  def_lpe_route_match(srna, true);
   rna_def_lpe_items(
       brna, srna, "LPEMaterialItem", "LPEMaterialItems", "nodes::LPEMaterialItemsAccessor");
 }
@@ -11350,10 +11389,10 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("NodeInternal", "NodeStoreBundleItem");
 
   define("NodeInternal", "LPENodeLight", def_lpe_light);
-  define("NodeInternal", "LPENodeWorld", nullptr);
+  define("NodeInternal", "LPENodeWorld", def_lpe_world);
   define("NodeInternal", "LPENodeShadowCatcher", nullptr);
   define("NodeInternal", "LPENodeCollection", nullptr);
-  define("NodeInternal", "LPENodeMerge", nullptr);
+  define("NodeInternal", "LPENodeMerge", def_lpe_merge);
   define("NodeInternal", "LPENodeViewer", def_lpe_viewer);
   define("NodeInternal", "LPENodeMask", nullptr);
   define("NodeInternal", "LPENodeEvent", def_lpe_event);

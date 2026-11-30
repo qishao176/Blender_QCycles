@@ -3257,6 +3257,13 @@ struct NodeLPEItem {
   int operations_next_identifier = 0;
 };
 
+/** bNode.custom2 for LPE emitter and geometry selectors. */
+enum NodeLPERouteMatch {
+  NODE_LPE_ROUTE_DEFAULT = 0,
+  NODE_LPE_ROUTE_EXACT = 1,
+  NODE_LPE_ROUTE_CASTER = 2,
+};
+
 /** Authoring data only. Render evaluation is implemented separately. */
 struct NodeLPE {
   DNA_DEFINE_CXX_METHODS(NodeLPE)

@@ -269,7 +269,11 @@ vector<KernelLPEState> compile_selection_states(
       /* Total Light includes the implicit specular connection to its source.
        * Only the caustic replay may retain this terminal through extra vertices;
        * ordinary explicit path adjacency and caster edges keep their semantics. */
-      if (path_total_caustic_source(path)) {
+      if (node.custom2 == blender::NODE_LPE_ROUTE_EXACT) {
+        terminal.flags &= ~LPE_LOOP;
+        terminal.flags |= LPE_EXACT_VERTEX;
+      }
+      else if (path_total_caustic_source(path)) {
         terminal.flags |= LPE_CAUSTIC_SOURCE;
       }
       if (STREQ(socket.identifier, "Photon")) {
@@ -285,6 +289,12 @@ vector<KernelLPEState> compile_selection_states(
     step.events = events;
     step.selector = material ? 2 : 1;
     step.pass_offset = PASS_UNUSED;
+    if (node.custom2 != blender::NODE_LPE_ROUTE_DEFAULT) {
+      step.flags |= LPE_EXACT_VERTEX;
+      if (node.custom2 == blender::NODE_LPE_ROUTE_CASTER) {
+        step.flags |= LPE_EXACT_CASTER;
+      }
+    }
     if (caustics || caustics_caster >= 0) {
       const bool is_receiver = caustics ? steps.empty() : path_index == last_caster + 1;
       const bool is_caster = caustics ?
@@ -428,7 +438,8 @@ string sampling_key(const std::vector<const blender::bNodeSocket *> &path)
   for (const auto *socket : path) {
     const auto &node = socket->owner_node();
     key += std::to_string(node.identifier) + ":" + socket->identifier + ":" +
-           std::to_string(node.is_muted()) + ":" + std::to_string(shadow_caustics(*socket));
+           std::to_string(node.is_muted()) + ":" + std::to_string(shadow_caustics(*socket)) +
+           ":" + std::to_string(node.custom2);
     if (STREQ(node.idname, "LPENodeEvent")) {
       key += ":" + std::to_string(node.custom1) + ":" + std::to_string(node.custom2);
     }
@@ -479,7 +490,8 @@ bool coalesce_light_sources(const std::vector<std::vector<const blender::bNodeSo
 {
   if (paths.empty()) return false;
   for (const auto &path : paths) {
-    if (path.size() != 1 || !STREQ(path[0]->owner_node().idname, "LPENodeLight") ||
+    if (path.size() != 1 || path[0]->owner_node().custom2 != blender::NODE_LPE_ROUTE_DEFAULT ||
+        !STREQ(path[0]->owner_node().idname, "LPENodeLight") ||
         !STREQ(path[0]->identifier, paths[0][0]->identifier)) return false;
   }
   return true;
@@ -492,15 +504,18 @@ bool has_event_node(const std::vector<const blender::bNodeSocket *> &path)
   });
 }
 
-bool weighted_path(const std::vector<const blender::bNodeSocket *> &path)
+using UnionTerminalKey = std::pair<const blender::bNodeSocket *, int>;
+
+UnionTerminalKey union_terminal_key(const std::vector<const blender::bNodeSocket *> &path,
+                                    const KernelLPEState &terminal)
 {
-  for (const auto *socket : path) {
-    const int event = event_for_socket(*socket);
-    if (event != LPE_ALL && event != LPE_EMISSION && event != LPE_CAUSTICS) {
-      return true;
-    }
-  }
-  return false;
+  const auto *first = path.front();
+  const bool has_source = STREQ(first->owner_node().idname, "LPENodeLight") ||
+                          STREQ(first->owner_node().idname, "LPENodeWorld") ||
+                          STREQ(first->identifier, "Emission");
+  /* A source-only terminal can match later bounces (LPE_LOOP). Its ordered
+   * subset must stop at the next scattering vertex. Preserve both behaviors. */
+  return {has_source ? first : nullptr, terminal.flags};
 }
 
 void record_sampling_bindings(LPEGraph &graph)
@@ -612,6 +627,20 @@ bool lpe_can_reuse_sampling(const LPEGraph &graph, const std::set<string> &sampl
 bool lpe_paths_disjoint(const std::vector<const blender::bNodeSocket *> &a,
                         const std::vector<const blender::bNodeSocket *> &b)
 {
+  /* Exact-count predicates apply to the full path even across a Light Edit.
+   * Different counts of the same event cannot select the same contribution. */
+  for (const auto *left : a) {
+    const auto &node = left->owner_node();
+    if (!STREQ(node.idname, "LPENodeEvent")) continue;
+    for (const auto *right : b) {
+      const auto &other = right->owner_node();
+      if (STREQ(other.idname, "LPENodeEvent") && node.custom1 == other.custom1 &&
+          node.custom2 != other.custom2)
+      {
+        return true;
+      }
+    }
+  }
   if (a.empty() || b.empty() || !STREQ(a.front()->owner_node().idname, "LPENodeLight") ||
       !STREQ(b.front()->owner_node().idname, "LPENodeLight"))
     return false;
@@ -904,17 +933,13 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
       append(lighting, compile(group.front()));
       continue;
     }
-    std::set<std::tuple<const blender::bNodeSocket *, bool, bool>> sources;
+    std::set<UnionTerminalKey> sources;
     for (const auto &path : group) {
       if (!lpe_path_in_phase(path, phase))
         continue;
-      const auto *first = path.front();
-      const auto *source = STREQ(first->owner_node().idname, "LPENodeLight") ||
-                                   STREQ(first->owner_node().idname, "LPENodeWorld") ||
-                                   STREQ(first->identifier, "Emission") ? first : nullptr;
       auto states = compile(path);
       if (!states.empty() && !has_event_node(path) &&
-          !sources.emplace(source, weighted_path(path), path_total_caustic_source(path)).second)
+          !sources.insert(union_terminal_key(path, states.back())).second)
       {
         states.pop_back();
       }
@@ -1364,8 +1389,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   const auto add_path = [&](const std::vector<const blender::bNodeSocket *> &path,
                             const string &pass_name,
                             Object *light_filter = nullptr,
-                            const int shared_terminal = -1,
-                            const bool create_pass = true) -> int {
+                            std::map<UnionTerminalKey, int> *union_terminals = nullptr) -> int {
     auto steps = compile_path_states(path, [&](const blender::bNodeSocket &socket,
                                                KernelLPEState &state, const bool source) {
       const blender::bNode &node = socket.owner_node();
@@ -1441,9 +1465,14 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     }, scene->integrator->get_use_photon_caustics(), error);
     if (!error.empty() || steps.empty()) return -1;
     KernelLPEState terminal = steps.back();
-    const bool weighted = (terminal.flags & LPE_WEIGHTED) != 0;
     steps.pop_back();
     const size_t base = film.lpe_states.size();
+    int shared_terminal = -1;
+    if (union_terminals && !has_event_node(path)) {
+      auto [it, inserted] = union_terminals->try_emplace(union_terminal_key(path, terminal),
+                                                        int(base + steps.size()));
+      if (!inserted) shared_terminal = it->second;
+    }
     if (base + steps.size() + (shared_terminal < 0 ? 1 : 0) > LPE_MAX_STATES) {
       error = string("LPE ") + (matcher_phase == 1 ? "photon phase" : "native phase") +
               " exceeds the 64 matcher-state limit; reduce outputs or repeat iterations";
@@ -1476,10 +1505,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       film.lpe_states.push_back(terminal);
       film.lpe_pass_names.push_back(ustring(pass_name));
     }
-    else if (weighted) {
-      film.lpe_states[shared_terminal].flags |= LPE_WEIGHTED;
-    }
-    if (create_pass && !Pass::find(scene->passes, pass_name)) {
+    if (!Pass::find(scene->passes, pass_name)) {
       Pass *pass = scene->create_node<Pass>();
       pass->set_type(PASS_LPE);
       pass->set_name(ustring(pass_name));
@@ -1661,7 +1687,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       add_path(graph.paths[i], "__LPE_raw_" + std::to_string(i));
     }
     for (size_t i = 0; i < graph.unions.size() && error.empty(); i++) {
-      std::map<std::tuple<const blender::bNodeSocket *, bool, bool>, int> terminals;
+      std::map<UnionTerminalKey, int> terminals;
       const string name = "__LPE_union_" + std::to_string(i);
       if (coalesce_light_sources(graph.unions[i])) {
         if (!lpe_path_in_phase(graph.unions[i].front(), matcher_phase))
@@ -1688,28 +1714,10 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       for (const auto &path : graph.unions[i]) {
         if (!lpe_path_in_phase(path, matcher_phase))
           continue;
-        const auto *first = path.front();
-        const auto *source = STREQ(first->owner_node().idname, "LPENodeLight") ||
-                                     STREQ(first->owner_node().idname, "LPENodeWorld") ||
-                                     STREQ(first->identifier, "Emission") ?
-                                 first :
-                                 nullptr;
-        if (has_event_node(path)) {
-          const int terminal = add_path(path, name);
-          if (terminal < 0) {
-            break;
-          }
-          film.lpe_states[terminal].flags |= LPE_UNION;
-          continue;
-        }
-        auto [entry, inserted] = terminals.try_emplace(
-            std::make_tuple(source, weighted_path(path), path_total_caustic_source(path)), -1);
-        const bool create_pass = terminals.size() == 1 && inserted;
-        entry->second = add_path(path, name, nullptr, entry->second, create_pass);
-        if (entry->second >= 0)
-          film.lpe_states[entry->second].flags |= LPE_UNION;
-        if (!error.empty())
+        const int terminal = add_path(path, name, nullptr, &terminals);
+        if (terminal < 0)
           break;
+        film.lpe_states[terminal].flags |= LPE_UNION;
       }
     }
     for (const EditPath &edit : edit_paths) {

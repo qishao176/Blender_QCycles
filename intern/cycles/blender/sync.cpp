@@ -47,6 +47,7 @@
 
 #include "util/hash.h"
 #include "util/log.h"
+#include "util/lpe_query.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -55,7 +56,8 @@ static const char *cryptomatte_prefix = "Crypto";
 BlenderDeepOutputRequirements BlenderSync::get_deep_output_requirements(
     const blender::RenderEngine &engine, const blender::Depsgraph &depsgraph, const bool viewport)
 {
-  if (viewport) {
+  /* A diagnostic render owns no production outputs, including the direct Deep EXR writer. */
+  if (viewport || lpe_query_active()) {
     return {};
   }
 

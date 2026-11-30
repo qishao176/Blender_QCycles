@@ -139,8 +139,12 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
 #  endif
 
   /* AO rays do not carry illumination-path matcher state. */
-  if (kernel_data.film.lpe_state_count && !(shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME) &&
-      !(INTEGRATOR_STATE(state, shadow_path, flag) & PATH_RAY_SHADOW_FOR_AO))
+  const bool surface_event = !(shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME) &&
+                             !(INTEGRATOR_STATE(state, shadow_path, flag) & PATH_RAY_SHADOW_FOR_AO);
+  if (surface_event && lpe_query_enabled(kg)) {
+    query_shadow_transparent(kg, state, shadow_sd->object, shadow_sd->shader);
+  }
+  else if (surface_event && kernel_data.film.lpe_state_count)
   {
     INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_diffuse) = lpe_transition(
         kg,

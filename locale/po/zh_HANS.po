@@ -169701,3 +169701,36 @@ msgstr "光源为自发光材质时计一次"
 
 msgid "Count a caustic light path once, including paths crossing multiple interfaces"
 msgstr "每条焦散光路计一次，穿过多个界面也只计一次"
+
+msgid "Path Union"
+msgstr "光路合并"
+
+msgid "Add Contributions"
+msgstr "贡献累加"
+
+msgid "Count each matching contribution once across all input paths"
+msgstr "匹配多个输入光路的贡献只计算一次"
+
+msgid "Sum the inputs, counting overlapping contributions for each input"
+msgstr "将各输入相加，重叠贡献按每个输入分别计入"
+
+msgid "Combine light paths by union or add their contributions"
+msgstr "合并光路或累加各输入的贡献"
+
+msgid "Route Match"
+msgstr "光路匹配"
+
+msgid "Exact Caustic Caster"
+msgstr "精确焦散投射界面"
+
+msgid "Use the socket's normal path matching"
+msgstr "沿用该插口的光路匹配规则"
+
+msgid "Match the sampled event at this position in the path"
+msgstr "匹配光路中此位置实际采到的事件"
+
+msgid "Match one sampled light-side caustic interface"
+msgstr "匹配光源端采到的单个焦散投射界面"
+
+msgid "How to match this vertex of a contribution query"
+msgstr "指定贡献查询中该顶点的匹配方式"

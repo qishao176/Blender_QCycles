@@ -751,10 +751,10 @@ def resolve(data, name):
 def unique_output_name(tree, base):
     used = {socket.name for node in tree.nodes if node.bl_idname == 'LPENodeOutput'
             for socket in node.inputs if socket.identifier.startswith('Item_')}
-    # bNodeSocket.name stores 63 UTF-8 bytes plus its terminator.
+    # RenderPass.name also contains the four-byte public LPE_ prefix.
     for index in itertools.count():
         suffix = f'.{index:03d}' if index else ''
-        name = base.encode('utf8')[:63 - len(suffix)].decode('utf8', 'ignore') + suffix
+        name = base.encode('utf8')[:59 - len(suffix)].decode('utf8', 'ignore') + suffix
         if name not in used:
             return name
 
@@ -762,7 +762,6 @@ def unique_output_name(tree, base):
 def write_route(layer, row, material):
     specs = []
     for i, (kind, obj, mat, event, instance) in enumerate(row['path']):
-        caster = bool(event & 256)
         if i == 0 and kind == 'WORLD':
             specs.append(('LPENodeWorld', None, 'Photon' if row['photon'] else 'Total Light'))
         elif i == 0 and kind == 'LIGHT':
@@ -771,11 +770,8 @@ def write_route(layer, row, material):
         else:
             data = resolve(bpy.data.materials, mat) if material else resolve(bpy.data.objects, obj)
             output = ('Emission' if i == 0 else 'Total Light' if row.get('total_light') else
-                      'Caustics' if caster else EVENTS[event])
-            spec = ('LPENodeMaterial' if material else 'LPENodeObject', data, output)
-            # One Caustics selector accepts successive entry/exit interfaces of this caster.
-            if not (caster and specs and spec == specs[-1]):
-                specs.append(spec)
+                      EVENTS[event & 255])
+            specs.append(('LPENodeMaterial' if material else 'LPENodeObject', data, output))
     tree = layer.lpe_node_tree
     fresh = tree is None
     if fresh:
@@ -790,6 +786,8 @@ def write_route(layer, row, material):
         for i, (node_type, data, output) in enumerate(specs):
             node = tree.nodes.new(node_type)
             made.append(node)
+            if not row.get('total_light'):
+                node.route_match = 'CASTER' if row['path'][i][3] & 256 else 'EXACT'
             node.location = (i * 215, y)
             if data is not None:
                 item_socket(node).default_value = data
@@ -799,7 +797,15 @@ def write_route(layer, row, material):
         target = tree.nodes.new('LPENodeOutput')
         made.append(target)
         target.location = (len(specs) * 215, y)
-        base = target.name + ' ' + (specs[0][1].name if specs[0][1] else 'World')
+        source = specs[0][1]
+        if isinstance(source, bpy.types.Object) and source.type == 'LIGHT':
+            # Generate the channel only once. The stored channel survives save/reload,
+            # and the ID pointer resolves the artist-facing name even after a rename.
+            lamp = source.data
+            target["cycles_query_light"] = lamp
+            base = "Light_%d" % lamp.session_uid
+        else:
+            base = target.name + ' ' + (source.name if source else 'World')
         target.path_items[0].name = unique_output_name(tree, base)
         tree.links.new(socket, item_socket(target))
         if tree.state_error or (tree.state_count > tree.state_limit):
@@ -910,6 +916,10 @@ class QueryPanel:
                 for j, (kind, obj, mat, event, instance) in enumerate(row['path']):
                     name = obj if not use_material or kind in {'LIGHT', 'WORLD'} else mat
                     label = name or tr('Unknown')
+                    if kind == 'LIGHT':
+                        lamp_object = bpy.data.objects.get(obj)
+                        if lamp_object and lamp_object.type == 'LIGHT' and lamp_object.data.name != obj:
+                            label += ' (' + lamp_object.data.name + ')'
                     if props.detail == 'FULL' and event:
                         family = tr(EVENTS.get(event & 255, 'Unknown'))
                         if event & 256:

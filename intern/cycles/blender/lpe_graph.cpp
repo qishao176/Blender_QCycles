@@ -99,6 +99,7 @@ struct Symbol {
   std::shared_ptr<Symbol> frontier;
   std::shared_ptr<Symbol> history;
   std::vector<std::shared_ptr<Symbol>> alternatives;
+  bool add_contributions = false;
 };
 using Value = std::shared_ptr<Symbol>;
 
@@ -155,21 +156,29 @@ class Compiler {
            (value->is_path || !value->alternatives.empty()) ? value : Value();
   }
 
-  Value merge_paths(const std::vector<Value> &inputs)
+  Value merge_paths(const std::vector<Value> &inputs, const bool add_contributions = false)
   {
     std::vector<Value> paths;
     std::vector<Value> frontier;
     bool has_history = false;
+    std::set<const Symbol *> seen_groups;
     std::map<std::vector<std::pair<int, string>>, Value> seen;
     const auto append = [&](auto &&self, const Value &value) -> void {
       if (!value) return;
+      if (is_constant(value) && is_zero(value->expression.value))
+        return;
+      /* An additive input is one term, including an upstream union as a whole.
+       * A path union instead flattens groups and takes each selection once. */
+      if (add_contributions) {
+        paths.push_back(value);
+        return;
+      }
       if (!value->alternatives.empty()) {
+        if (!seen_groups.insert(value.get()).second) return;
         for (const Value &part : value->alternatives)
           self(self, part);
         return;
       }
-      if (is_constant(value) && is_zero(value->expression.value))
-        return;
       if (!value->is_path || value->path.empty()) {
         error = "Merge Paths requires path selections, not arbitrary image operations";
         return;
@@ -198,7 +207,14 @@ class Compiler {
       if (!has_history) return paths.front();
       Value result = make_value();
       *result = *paths.front();
-      result->frontier = frontier.empty() ? paths.front() : merge_paths(frontier);
+      result->frontier = frontier.empty() ? paths.front() : merge_paths(frontier, add_contributions);
+      return result;
+    }
+    if (add_contributions) {
+      Value result = make_value();
+      result->alternatives = std::move(paths);
+      result->add_contributions = true;
+      if (has_history && !frontier.empty()) result->frontier = merge_paths(frontier, true);
       return result;
     }
     const bool shadow = std::any_of(paths.begin(), paths.end(), [](const Value &part) {
@@ -322,13 +338,15 @@ class Compiler {
 
   Value extend(Value upstream, const Socket &socket)
   {
+    if (!error.empty())
+      return constant(make_float3(0.0f));
     if (upstream->history)
       upstream = upstream->frontier;
     if (!upstream->alternatives.empty()) {
       std::vector<Value> next;
       for (const Value &part : upstream->alternatives)
         next.push_back(extend(part, socket));
-      return merge_paths(next);
+      return merge_paths(next, upstream->add_contributions);
     }
     if (upstream->is_path) {
       Value result = make_value();
@@ -544,7 +562,7 @@ class Compiler {
           parts.push_back(evaluate(*link->fromsock, context));
       }
       result = node.is_muted() ? (parts.empty() ? constant(make_float3(0.0f)) : parts.front()) :
-                                merge_paths(parts);
+                                merge_paths(parts, node.custom1 != 0);
     }
     else if (type == "LPENodeSceneEdit") {
       const Socket *paired = input(node, socket.identifier);
@@ -842,10 +860,9 @@ class Compiler {
                                      [](const Value &part) {
                                        return part->manager_node || !part->operation_nodes.empty();
                                      });
-      if (edited) {
-        /* Disjoint paths form an exact union by addition. Lower the original
-         * edit scopes so their per-light buffers, Apply and native render
-         * overrides survive. The merge itself allocates no matcher states. */
+      if (value->add_contributions || edited) {
+        /* An explicit sum retains each input, including overlapping paths.
+         * Disjoint edited paths also use this lowering to preserve edit scopes. */
         LPEExpression one;
         one.value = one_float3();
         const int factor = int(graph.program->expressions.size());

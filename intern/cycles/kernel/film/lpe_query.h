@@ -68,18 +68,13 @@ ccl_device_inline void query_direct(KernelGlobals kg, ConstIntegratorShadowState
   const Spectrum wd = INTEGRATOR_STATE(state, shadow_path, lpe_diffuse_weight);
   const Spectrum wg = INTEGRATOR_STATE(state, shadow_path, lpe_glossy_weight);
   const Spectrum weights[] = {wd, wg, one_spectrum() - wd - wg};
-  const int events[] = {LPE_DIFFUSE, LPE_GLOSSY, LPE_TRANSMISSION};
-  const int event = int(INTEGRATOR_STATE(state, shadow_path, lpe_glossy));
+  const uint parents[] = {uint(INTEGRATOR_STATE(state, shadow_path, lpe_diffuse)),
+                          uint(INTEGRATOR_STATE(state, shadow_path, lpe_glossy)),
+                          uint(INTEGRATOR_STATE(state, shadow_path, lpe_transmission))};
   const bool total = query_total_light(kg);
   for (int i = 0; i < (total ? 1 : 3); ++i) {
     if (total || !is_zero(weights[i])) {
-      uint parent = uint(INTEGRATOR_STATE(state, shadow_path, lpe_diffuse));
-      if (event >= 0) {
-        parent = query_gpu_append(parent, INTEGRATOR_STATE(state, shadow_path, lpe_receiver_object),
-                                  INTEGRATOR_STATE(state, shadow_path, lpe_receiver_shader),
-                                  event ? event : events[i], -1, zero_spectrum());
-      }
-      query_gpu_append(parent, INTEGRATOR_STATE(state, shadow_path, lpe_light_object),
+      query_gpu_append(parents[i], INTEGRATOR_STATE(state, shadow_path, lpe_light_object),
                        INTEGRATOR_STATE(state, shadow_path, lpe_light_shader), 0,
                        INTEGRATOR_STATE(state, shadow_path, render_pixel_index),
                        value * (total ? one_spectrum() : weights[i]) * INTEGRATOR_STATE(state, shadow_path, lpe_weight));
@@ -141,4 +136,34 @@ ccl_device_inline void query_direct(KernelGlobals kg, ConstIntegratorShadowState
   }
 }
 #endif
+
+/* Shadow intersections are encountered from receiver to emitter, after any MNEE vertices. */
+ccl_device_inline void query_shadow_transparent(KernelGlobals kg,
+                                                IntegratorShadowState state,
+                                                const int object,
+                                                const int shader)
+{
+#ifdef __KERNEL_CUDA__
+  const Spectrum wd = INTEGRATOR_STATE(state, shadow_path, lpe_diffuse_weight);
+  const Spectrum wg = INTEGRATOR_STATE(state, shadow_path, lpe_glossy_weight);
+  const bool total = query_total_light(kg);
+  if (total || !is_zero(wd)) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_diffuse) = query_gpu_append(
+        uint(INTEGRATOR_STATE(state, shadow_path, lpe_diffuse)), object, shader, LPE_TRANSPARENT, -1, zero_spectrum());
+  }
+  if (!total && !is_zero(wg)) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_glossy) = query_gpu_append(
+        uint(INTEGRATOR_STATE(state, shadow_path, lpe_glossy)), object, shader, LPE_TRANSPARENT, -1, zero_spectrum());
+  }
+  if (!total && !is_zero(one_spectrum() - wd - wg)) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_transmission) = query_gpu_append(
+        uint(INTEGRATOR_STATE(state, shadow_path, lpe_transmission)), object, shader, LPE_TRANSPARENT, -1, zero_spectrum());
+  }
+#elif !defined(__KERNEL_GPU__)
+  if (kg->query->shadow_state == state) {
+    kg->query->manifold.push_back(query_vertex(object, shader, LPE_TRANSPARENT));
+  }
+#endif
+}
+
 CCL_NAMESPACE_END

@@ -121,10 +121,11 @@ struct RenderDisplayWindow {
   int data_offset_y = 0;
 };
 
-RenderDisplayWindow render_display_window_from_buffer_params(const BufferParams &buffer_params)
+RenderDisplayWindow render_display_window_from_buffer_params(const BufferParams &buffer_params,
+                                                            const bool retain_border = false)
 {
   RenderDisplayWindow display_window;
-  if (!buffer_params_has_overscan(buffer_params)) {
+  if (!retain_border && !buffer_params_has_overscan(buffer_params)) {
     return display_window;
   }
 
@@ -802,8 +803,12 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
         deep_driver->set_alpha_merge_threshold(alpha_merge_tolerance);
         deep_driver->set_compression(image_format.exr_codec);
         deep_driver->set_use_half_float(image_format.depth == blender::R_IMF_CHAN_DEPTH_16);
+        /* The direct writer runs before Blender expands a render region onto the full canvas.
+         * Express that canvas as the EXR display window and retain only the rendered samples. */
+        const bool retain_border = (b_render->mode & (blender::R_BORDER | blender::R_CROP)) ==
+                                   blender::R_BORDER;
         const RenderDisplayWindow display_window = render_display_window_from_buffer_params(
-            buffer_params);
+            buffer_params, retain_border);
         deep_driver->set_display_window(display_window.has_display_window,
                                         display_window.display_width,
                                         display_window.display_height,

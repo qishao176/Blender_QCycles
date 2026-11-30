@@ -204,7 +204,8 @@ ccl_device void shadow_linking_shade(KernelGlobals kg, IntegratorState state)
 #  elif defined(__KERNEL_CUDA__)
   if (lpe_query_enabled(kg)) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse) = INTEGRATOR_STATE(state, path, lpe_states);
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_glossy) = uint64_t(-1);
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_glossy) = 0;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_transmission) = 0;
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_light_object) = isect.object;
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_light_shader) = shader_id;
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse_weight) = one_spectrum();

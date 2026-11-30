@@ -163,6 +163,12 @@ def run(job):
     c.photon_caustics_sampling_budget = 'SHARED'
     layer.samples = 0
     scene.render.use_compositing = scene.render.use_sequencer = False
+    # Only the private preview packet is an output of a diagnostic render.
+    # The copied scene may still refer to the artist's absolute delivery path.
+    scene.render.image_settings.media_type = 'IMAGE'
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.use_render_cache = False
+    scene.render.filepath = str(Path(job['output']).with_suffix('.png'))
     scene.render.use_multiview = False
     scene.render.threads_mode = 'FIXED'
     scene.render.threads = job['threads']

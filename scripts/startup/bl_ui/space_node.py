@@ -939,6 +939,10 @@ class NODE_PT_active_node_generic(Panel):
         col = layout.column()
         col.prop(node, "name", placeholder="Name")
         col.prop(node, "label", placeholder="Custom Label")
+        if node.bl_idname == "LPENodeOutput":
+            source = node.get("cycles_query_light")
+            if isinstance(source, bpy.types.Light):
+                col.label(text=source.name_full, icon='LIGHT_DATA', translate=False)
 
         col = col.column(heading="Color")
         col.active = node.bl_idname != "NodeReroute"

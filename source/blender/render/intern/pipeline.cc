@@ -79,6 +79,7 @@
 #include "MOV_write.hh"
 
 #include "RE_compositor.hh"
+#include "RE_deep_data.hh"
 #include "RE_engine.h"
 #include "RE_lpe.hh"
 #include "RE_pipeline.h"
@@ -1077,6 +1078,25 @@ static void render_result_uncrop(Render *re)
       render_result_passes_allocated_ensure(rres);
 
       render_result_merge(rres, re->result);
+      /* Deep samples can keep their compact data window. Transfer them to the full-frame
+       * result before releasing the cropped one, including its named lighting passes. */
+      for (RenderLayer &layer : rres->layers) {
+        RenderLayer *cropped = RE_GetRenderLayer(re->result, layer.name);
+        if (!cropped || !cropped->deep_data) {
+          continue;
+        }
+        std::swap(layer.deep_data, cropped->deep_data);
+        std::swap(layer.deep_data_owned, cropped->deep_data_owned);
+        layer.deep_width = cropped->deep_width;
+        layer.deep_height = cropped->deep_height;
+        RenderDeepData &deep = *layer.deep_data;
+        deep.has_display_window = true;
+        deep.display_size[0] = rres->rectx;
+        deep.display_size[1] = rres->recty;
+        deep.display_offset[0] = deep.display_offset[1] = 0;
+        deep.data_offset[0] = orig_disprect.xmin;
+        deep.data_offset[1] = rres->recty - orig_disprect.ymax;
+      }
       render_result_free(re->result);
       re->result = rres;
 

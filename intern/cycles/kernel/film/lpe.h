@@ -60,8 +60,12 @@ ccl_device uint64_t lpe_transition(KernelGlobals kg,
       }
       continue;
     }
+    const bool exact = (s->flags & LPE_EXACT_VERTEX) != 0;
+    if (exact && caustic_caster != bool(s->flags & LPE_EXACT_CASTER)) {
+      continue;
+    }
     if ((s->flags & LPE_LOOP) || (caustic_caster && (s->flags & LPE_CAUSTIC_SOURCE)) ||
-        (event == LPE_TRANSPARENT && s->events != LPE_TRANSPARENT))
+        (!exact && event == LPE_TRANSPARENT && s->events != LPE_TRANSPARENT))
     {
       result |= bit;
     }
@@ -184,8 +188,19 @@ ccl_device_inline void lpe_shadow_init(KernelGlobals kg,
 #endif
 #ifdef __KERNEL_CUDA__
   if (lpe_query_enabled(kg)) {
-    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_diffuse) = active;
-    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_glossy) = skip ? uint64_t(-1) : uint64_t(event);
+    const bool total = query_total_light(kg);
+    /* Keep one record chain for each contributing receiver lobe. Transparent shadow
+     * intersections extend these chains before the final source record is written. */
+    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_diffuse) =
+        skip ? active : (total || event || !is_zero(diffuse)) ?
+                            query_gpu_append(uint(active), sd->object, sd->shader,
+                                             event ? event : LPE_DIFFUSE, -1, zero_spectrum()) : 0;
+    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_glossy) =
+        !skip && !total && !event && !is_zero(glossy) ?
+            query_gpu_append(uint(active), sd->object, sd->shader, LPE_GLOSSY, -1, zero_spectrum()) : 0;
+    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_transmission) =
+        !skip && !total && !event && !is_zero(one_spectrum() - diffuse - glossy) ?
+            query_gpu_append(uint(active), sd->object, sd->shader, LPE_TRANSMISSION, -1, zero_spectrum()) : 0;
   }
   else
 #endif

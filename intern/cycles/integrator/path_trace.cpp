@@ -1382,8 +1382,9 @@ void PathTrace::sync_deep_output_buffers()
     const BufferParams &params = path_trace_work->get_effective_buffer_params();
     DeepOutputDriver::SliceParams slice;
     slice.device = path_trace_work->get_device();
-    slice.full_x = params.full_x;
-    slice.full_y = params.full_y;
+    /* Deep pixels and tile offsets are local to the rendered data window. */
+    slice.full_x = params.full_x - full_params_.full_x;
+    slice.full_y = params.full_y - full_params_.full_y;
     slice.width = params.width;
     slice.height = params.height;
     slice.window_x = params.window_x;

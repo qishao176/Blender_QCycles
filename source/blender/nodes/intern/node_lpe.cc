@@ -297,6 +297,11 @@ static void draw_settings(ui::Layout &layout, bContext *C, PointerRNA *ptr)
       layout.label(message + " (near-zero channel)", ICON_INFO);
     }
   }
+  if constexpr (std::is_same_v<Accessor, LPEObjectItemsAccessor> ||
+                std::is_same_v<Accessor, LPEMaterialItemsAccessor> ||
+                std::is_same_v<Accessor, LPELightItemsAccessor>) {
+    layout.prop(ptr, "route_match", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  }
   if constexpr (std::is_same_v<Accessor, LPEOutputItemsAccessor>) {
     layout.prop(ptr, "output_mode", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
@@ -597,13 +602,16 @@ void register_lpe_nodes()
   static bke::bNodeType merge_type;
   lpe::node_type_base(merge_type, "LPENodeMerge"_ustr, N_("Merge Paths"));
   merge_type.nclass = NODE_CLASS_CONVERTER;
-  merge_type.ui_description = "Union light paths without adding overlapping contributions twice";
+  merge_type.ui_description = "Combine light paths by union or add their contributions";
   merge_type.declare = [](NodeDeclarationBuilder &b) {
     b.add_input<decl::Color>("Paths"_ustr)
         .translation_context(BLT_I18NCONTEXT_ID_NODETREE)
         .multi_input()
         .hide_value();
     b.add_output<decl::Color>("Light Path"_ustr).translation_context(BLT_I18NCONTEXT_ID_NODETREE);
+  };
+  merge_type.draw_buttons = [](ui::Layout &layout, bContext *, PointerRNA *ptr) {
+    layout.prop(ptr, "mode", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   };
   bke::node_register_type(merge_type);
 
@@ -646,6 +654,9 @@ void register_lpe_nodes()
   world_type.declare = [](NodeDeclarationBuilder &b) {
     lpe::declare_path_outputs(b);
     lpe::declare_photon_output(b);
+  };
+  world_type.draw_buttons = [](ui::Layout &layout, bContext *, PointerRNA *ptr) {
+    layout.prop(ptr, "route_match", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   };
   bke::node_register_type(world_type);
 

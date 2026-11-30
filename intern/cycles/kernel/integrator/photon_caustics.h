@@ -1257,6 +1257,23 @@ ccl_device_noinline bool photon_caustics_portal_media_init(KernelGlobals kg,
 }
 #  endif
 
+/* Record the sampled emitter power with the same connection distance used by transport. */
+ccl_device_inline void photon_caustics_record_source_power(const KernelPhotonCausticsCache cache,
+                                                           const int light,
+                                                           const uint source_cell,
+                                                           const Spectrum emitted_power)
+{
+  if (cache.area_guide_round_statistics && source_cell < PHOTON_AREA_GUIDE_CELLS) {
+    const float weight = average(spectrum_to_rgb(emitted_power)) * float(cache.capacity);
+    if (weight > 0.0f && isfinite_safe(weight)) {
+      ccl_global float2 *s =
+          &cache.area_guide_round_statistics[light * PHOTON_AREA_GUIDE_CELLS + source_cell];
+      atomic_add_and_fetch_float(&s->x, weight);
+      atomic_add_and_fetch_float(&s->y, 1.0f);
+    }
+  }
+}
+
 ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
                                                 IntegratorState state,
                                                 const uint photon_index,
@@ -1409,9 +1426,8 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
               kg, klight, light_motion ? transform_direction(&motion_center, ray.D) : ray.D));
     }
   }
-  /* Trace the first segment once. Light Falloff needs its length while light textures
-   * still need to be evaluated at the sampled point on the emitter. Shadow visibility
-   * would allow the software BVH to return an unordered hit. */
+  /* Reuse the first intersection for transport. Shadow visibility would allow the software
+   * BVH to return an unordered hit. */
   const uint visibility = PATH_RAY_VISIBILITY_ALL & ~PATH_RAY_VISIBILITY_SHADOW;
   Intersection isect = {};
   const bool first_hit = scene_intersect(kg, &ray, visibility, &isect);
@@ -1423,8 +1439,14 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
   PhotonShaderPath photon_path = {};
   photon_path.origin = ray.P;
   photon_path.emission = true;
+  const float3 emitter_P = ray.P;
+  const float3 emitter_D = ray.D;
+  bool pending_emission = first_hit && klight->type != LIGHT_BACKGROUND &&
+                          klight->type != LIGHT_SUN &&
+                          !(kernel_data_fetch(shaders, klight->shader_id & SHADER_MASK).flags &
+                            SD_HAS_CONSTANT_EMISSION);
   Spectrum emission;
-  ShaderEvalResult emission_result;
+  ShaderEvalResult emission_result = SHADER_EVAL_OK;
   if (klight->type == LIGHT_BACKGROUND) {
     ShaderDataTinyStorage storage;
     ccl_private ShaderData *sd = AS_SHADER_DATA(&storage);
@@ -1436,29 +1458,8 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
         klight->strength[0], klight->strength[1], klight->strength[2]));
     emission_result = sd->runtime_flag & SR_CACHE_MISS ? SHADER_EVAL_CACHE_MISS : SHADER_EVAL_OK;
   }
-  else {
-    float distance = klight->type != LIGHT_SUN && first_hit ? isect.t : FLT_MAX;
-#  ifdef __VOLUME__
-    if (distance != FLT_MAX && kernel_data.integrator.use_volumes &&
-        !(kernel_data_fetch(shaders, klight->shader_id & SHADER_MASK).flags & SD_HAS_CONSTANT_EMISSION))
-    {
-      /* Volume bounds split the traversal, but do not end the light connection.
-       * Keep the first intersection for the actual volume transport below. */
-      Ray probe = ray;
-      Intersection next = isect;
-      for (int i = 0; i < VOLUME_BOUNDS_MAX &&
-                      (intersection_get_shader_flags(kg, next.prim, next.type) & SD_HAS_ONLY_VOLUME);
-           i++)
-      {
-        probe.tmin = intersection_t_offset(next.t);
-        if (!scene_intersect(kg, &probe, visibility, &next)) {
-          distance = FLT_MAX;
-          break;
-        }
-        distance = next.t;
-      }
-    }
-#  endif
+  else if (!pending_emission) {
+    const float distance = klight->type != LIGHT_SUN && first_hit ? isect.t : FLT_MAX;
     emission_result = light_sample_shader_eval_forward(kg,
                                                        state,
                                                        light,
@@ -1479,22 +1480,19 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     return;
   }
   photon_path.emission = false;
-  power *= emission * (klight->photon_strength * float(num_lights) / float(cache.capacity));
+  power *= klight->photon_strength * float(num_lights) / float(cache.capacity);
   /* Sample subtractive lights by their magnitude, including free flights in volumes.
    * Restore the sign when depositing the photon. */
   const float3 light_strength = make_float3(
       klight->strength[0], klight->strength[1], klight->strength[2]);
   const bool subtractive = reduce_max(light_strength) <= 0.0f && reduce_min(light_strength) < 0.0f;
   const float power_sign = subtractive ? -1.0f : 1.0f;
-  power = max(power_sign * power, zero_spectrum());
-  if (cache.area_guide_round_statistics && source_cell < PHOTON_AREA_GUIDE_CELLS) {
-    const float weight = average(spectrum_to_rgb(power)) * float(cache.capacity);
-    if (weight > 0.0f && isfinite_safe(weight)) {
-      ccl_global float2 *s =
-          &cache.area_guide_round_statistics[light * PHOTON_AREA_GUIDE_CELLS + source_cell];
-      atomic_add_and_fetch_float(&s->x, weight);
-      atomic_add_and_fetch_float(&s->y, 1.0f);
-    }
+  /* Keep the straight prefix transmittance independent of the emitter until the first
+   * sampled direction-changing closure fixes the distance. */
+  const Spectrum source_weight = power;
+  if (!pending_emission) {
+    power = max(power * (power_sign * emission), zero_spectrum());
+    photon_caustics_record_source_power(cache, light, source_cell, power);
   }
   if (is_zero(power) || !isfinite_safe(power)) {
     return;
@@ -1665,8 +1663,58 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     {
       return;
     }
+    const bool receiver = depth > 0 && photon_caustics_receiver(&sd);
+    if (!receiver && !splat && !photon_caustics_caster(&sd)) {
+      return;
+    }
+    const uint event_index = depth + INTEGRATOR_STATE(state, path, transparent_bounce);
+    float3 rand_bsdf = zero_float3();
+    const ccl_private ShaderClosure *sc = nullptr;
+    if (!receiver) {
+      /* Sample the closure once, using the same Owen-scrambled sequence for the emitter
+       * distance and the outgoing direction. */
+      rand_bsdf = sobol_burley_sample_3D(
+          photon_index, PRNG_SURFACE_BSDF + event_index * PRNG_BOUNCE_NUM, iteration, 0xffffffffu);
+      sc = surface_shader_bsdf_bssrdf_pick(&sd, &rand_bsdf);
+      if (splat && !CLOSURE_IS_BSDF_TRANSPARENT(sc->type)) {
+        return;
+      }
+    }
+    if (pending_emission && sc && !CLOSURE_IS_BSDF_TRANSPARENT(sc->type)) {
+      /* In a mixed transparent/specular shader only the sampled closure decides where the
+       * light connection ends. Evaluate at the light with its original path-node context. */
+      PhotonShaderPath source_path = {};
+      source_path.origin = emitter_P;
+      source_path.emission = true;
+      const int transparent = INTEGRATOR_STATE(state, path, transparent_bounce);
+      INTEGRATOR_STATE_WRITE(state, path, transparent_bounce) = 0;
+      const bool has_portal = kernel_data.kernel_features & KERNEL_FEATURE_NODE_PORTAL;
+      const int portal = has_portal ? INTEGRATOR_STATE(state, path, portal_bounce) : 0;
+      if (has_portal) {
+        INTEGRATOR_STATE_WRITE(state, path, portal_bounce) = 0;
+      }
+      const ShaderEvalResult result = light_sample_shader_eval_forward(
+          kg, state, light, emitter_P, -emitter_D, 0.0f, ray.time, emission, &source_path,
+          distance(emitter_P, sd.P));
+      INTEGRATOR_STATE_WRITE(state, path, transparent_bounce) = transparent;
+      if (has_portal) {
+        INTEGRATOR_STATE_WRITE(state, path, portal_bounce) = portal;
+      }
+      if (result == SHADER_EVAL_CACHE_MISS) {
+        atomic_fetch_and_or_uint32(cache.cache_miss, 1);
+        return;
+      }
+      const Spectrum signed_emission = power_sign * emission;
+      photon_caustics_record_source_power(
+          cache, light, source_cell, max(source_weight * signed_emission, zero_spectrum()));
+      power = max(power * signed_emission, zero_spectrum());
+      if (is_zero(power) || !isfinite_safe(power)) {
+        return;
+      }
+      pending_emission = false;
+    }
 #  ifdef __SPECTRAL__
-    if ((sd.runtime_flag & SR_BSDF_HAS_DISPERSION) &&
+    if (!pending_emission && (sd.runtime_flag & SR_BSDF_HAS_DISPERSION) &&
         !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SPECTRAL))
     {
       if (subtractive) {
@@ -1711,7 +1759,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       first_surface = false;
       photon_differential_transfer(&beam, ray.D, sd.Ng, isect.t);
     }
-    if (depth > 0 && photon_caustics_receiver(&sd)) {
+    if (receiver) {
       photon_caustics_store(kg,
                             state,
                             cache,
@@ -1729,9 +1777,6 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
                             INTEGRATOR_STATE(state, path, transparent_bounce));
       return;
     }
-    if (!splat && !photon_caustics_caster(&sd)) {
-      return;
-    }
     if (first_caster_surface && cache.guide_hits &&
         (photon_guide_light_supported(klight) ||
          (cache.area_guide_statistics && klight->type == LIGHT_AREA)))
@@ -1740,16 +1785,6 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       if (cache.area_guide_statistics && source_cell < PHOTON_AREA_GUIDE_CELLS) {
         ((ccl_global uint *)&cache.guide_hits[photon_index].w)[0] = (source_cell + 1u) << 1;
       }
-    }
-    /* Same Owen-scrambled sequence construction as Cycles' first-sample blue
-     * noise, indexed by photon rather than camera pixel. Rounds/devices have
-     * independent seeds. No claim of blue-noise spacing on arbitrary geometry. */
-    const uint event_index = depth + INTEGRATOR_STATE(state, path, transparent_bounce);
-    float3 rand_bsdf = sobol_burley_sample_3D(
-        photon_index, PRNG_SURFACE_BSDF + event_index * PRNG_BOUNCE_NUM, iteration, 0xffffffffu);
-    const ccl_private ShaderClosure *sc = surface_shader_bsdf_bssrdf_pick(&sd, &rand_bsdf);
-    if (splat && !CLOSURE_IS_BSDF_TRANSPARENT(sc->type)) {
-      return;
     }
     /* A straight transparent crossing preserves the receiver of light linking. Portals
      * redirect the light path and count as a transmission event. */
