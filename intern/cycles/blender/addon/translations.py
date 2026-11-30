@@ -466,6 +466,9 @@ for _text, _translation in {'Deep Content': 'Deep 内容', 'Occlusion Deep': '�
 for _text, _translation in {
     "IPR detected. GPU sampling is available in this viewport.": "已检测到 IPR，可在该视口使用 GPU 采样",
     "Query Mode": "查询方式", "Detailed Paths": "详细光路", "Total Light": "总灯光",
+    "Query Visibility": "查询可见性",
+    "Use viewport object and collection visibility, including local view": "使用视口内物体与集合的可见性，包括局部视图",
+    "Use final render object and collection visibility": "使用最终渲染的物体与集合可见性",
     "Group all events on the same ordered object and material route": "合计按相同顺序经过物体和材质的全部事件",
     "Rank each scattering event sequence separately": "按每条散射事件序列分别排名",
     "Contribution Query": "贡献查询", "Sampling Region": "采样区域", "Sampling Results": "采样结果",

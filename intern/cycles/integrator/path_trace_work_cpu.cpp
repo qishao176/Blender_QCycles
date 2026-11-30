@@ -130,6 +130,7 @@ void PathTraceWorkCPU::free_photon_detector_map()
 {
   photon_detector_photons_.free_memory();
   photon_detector_hash_.free_memory();
+  photon_detector_query_next_.free_memory();
   photon_detector_path_indices_.free_memory();
   photon_detector_ordinals_.free_memory();
   photon_detector_pilot_footprints_.free_memory();
@@ -143,6 +144,8 @@ void PathTraceWorkCPU::bind_photon_detector_map(KernelPhotonCausticsCache &cache
   cache.detector_photons = photon_detector_photons_.empty() ? nullptr :
                                                               photon_detector_photons_.data();
   cache.detector_hash = photon_detector_hash_.empty() ? nullptr : photon_detector_hash_.data();
+  cache.detector_query_next = photon_detector_query_next_.empty() ?
+                                  nullptr : photon_detector_query_next_.data();
   cache.detector_path_indices = photon_detector_path_indices_.empty() ?
                                     nullptr :
                                     photon_detector_path_indices_.data();
@@ -199,6 +202,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
 
   const uint capacity = uint(clamp(integrator.photon_caustics_count, 1024, 4 * 1024 * 1024));
   const bool query_index = integrator.use_photon_query_index;
+  const bool detector_query_index = query_index && integrator.num_lights > 1;
   const bool collect_detector_crossings = !lpe_query_active() && photon_receiver_pass_requested();
   const float radius = max(integrator.photon_caustics_radius, 1.0e-6f);
   const int update_interval = max(integrator.photon_caustics_update_interval, 1);
@@ -338,7 +342,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
     photon_caustics_hash_.resize(hash_size);
     if (!collect_detector_crossings ||
         photon_caustics_revision_ != device_scene_->photon_caustics_revision ||
-        photon_detector_hash_.size() != hash_size)
+        photon_detector_hash_.size() != (detector_query_index ? 2u : 1u) * hash_size)
     {
       free_photon_detector_map();
     }
@@ -494,7 +498,10 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
         try {
           const uint slots = photon_detector_allocation_size(crossings);
           photon_detector_photons_.resize(slots);
-          photon_detector_hash_.resize(hash_size);
+          photon_detector_hash_.resize((detector_query_index ? 2u : 1u) * hash_size);
+          if (detector_query_index) {
+            photon_detector_query_next_.resize(slots);
+          }
           photon_detector_path_indices_.resize(slots);
           if (integrator.use_photon_adaptive_radius &&
               integrator.photon_reconstruction_method == PHOTON_RECONSTRUCTION_ELLIPSE_COVERAGE &&

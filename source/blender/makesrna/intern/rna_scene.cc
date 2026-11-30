@@ -1646,19 +1646,9 @@ static void rna_ImageFormatSettings_media_type_set(PointerRNA *ptr, int value)
 static void rna_ImageFormatSettings_file_format_set(PointerRNA *ptr, int value)
 {
   ImageFormatData *imf = static_cast<ImageFormatData *>(ptr->data);
-  const char prev_imtype = imf->imtype;
   BKE_image_format_set(imf, ptr->owner_id, value);
 #ifdef WITH_IMAGE_OPENEXR
   if (imf->imtype == R_IMF_IMTYPE_DEEP_EXR) {
-    if (prev_imtype != R_IMF_IMTYPE_DEEP_EXR) {
-      constexpr float default_deep_merge_tolerance = 0.01f;
-      if (imf->deep_merge_tolerance == 0.0f) {
-        imf->deep_merge_tolerance = default_deep_merge_tolerance;
-      }
-      if (imf->deep_alpha_merge_tolerance == 0.0f) {
-        imf->deep_alpha_merge_tolerance = default_deep_merge_tolerance;
-      }
-    }
     const int codec = imf->exr_codec;
     if (!ELEM(codec, R_IMF_EXR_CODEC_NONE, R_IMF_EXR_CODEC_RLE, R_IMF_EXR_CODEC_ZIPS)) {
       imf->exr_codec = R_IMF_EXR_CODEC_ZIPS;

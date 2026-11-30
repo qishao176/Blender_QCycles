@@ -215,6 +215,7 @@ class PathTraceWorkGPU : public PathTraceWork {
   device_only_memory<KernelPhotonBeamMetadata> photon_detector_beam_metadata_;
   device_only_memory<uint2> photon_detector_cell_statistics_;
   device_only_memory<uint> photon_detector_hash_;
+  device_only_memory<uint> photon_detector_query_next_;
   device_only_memory<uint> photon_caustics_query_hash_;
   device_only_memory<uint> photon_caustics_query_next_;
   device_vector<uint> photon_caustics_count_;

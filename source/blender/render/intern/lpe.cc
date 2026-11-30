@@ -60,7 +60,9 @@ void RE_lpe_graph_evaluator_set(render::LPEGraphEvaluator evaluator)
   graph_evaluator = evaluator;
 }
 
-render::LPEGraphStatus RE_lpe_graph_status(const bNodeTree &tree, const Scene *scene)
+render::LPEGraphStatus RE_lpe_graph_status(const bNodeTree &tree,
+                                          const Scene *scene,
+                                          const ViewLayer *layer)
 {
   const std::lock_guard lock(graph_status_mutex);
   if (!graph_evaluator || tree.type != NTREE_LPE) {
@@ -68,7 +70,7 @@ render::LPEGraphStatus RE_lpe_graph_status(const bNodeTree &tree, const Scene *s
   }
   /* Compile the current graph on demand. RNA edits, collection membership and
    * instance changes must not depend on a viewport/depsgraph redraw revision. */
-  return graph_evaluator(tree, scene);
+  return graph_evaluator(tree, scene, layer);
 }
 
 bool RE_lpe_update_viewport(bNodeTree &tree)

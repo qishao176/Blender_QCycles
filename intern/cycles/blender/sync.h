@@ -17,6 +17,8 @@
 #include "util/map.h"
 #include "util/set.h"
 
+#include <optional>
+
 namespace blender {
 struct DEGObjectIterData;
 struct MeshSequenceCacheModifier;
@@ -64,6 +66,15 @@ class BlenderSync {
   void reset(blender::Main &b_data, blender::Scene &b_scene);
 
   void tag_update();
+
+  /* Owned by a private background query. Its offline camera uses the selected IPR lighting. */
+  std::optional<BlenderViewportParameters> query_lighting;
+  BlenderViewportParameters lighting_parameters(blender::bScreen *screen,
+                                                blender::View3D *view) const
+  {
+    return query_lighting ? *query_lighting :
+                            BlenderViewportParameters(screen, view, use_developer_ui);
+  }
 
   static BlenderDeepOutputRequirements get_deep_output_requirements(
       const blender::RenderEngine &engine, const blender::Depsgraph &depsgraph, bool viewport);

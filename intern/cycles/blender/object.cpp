@@ -643,8 +643,7 @@ void BlenderSync::sync_objects(blender::Depsgraph &b_depsgraph,
 
   /* object loop */
   bool cancel = false;
-  const bool show_lights =
-      BlenderViewportParameters(b_screen, b_v3d, use_developer_ui).use_scene_lights;
+  const bool show_lights = lighting_parameters(b_screen, b_v3d).use_scene_lights;
 
   blender::ViewLayer &b_view_layer = *DEG_get_evaluated_view_layer(&b_depsgraph);
 

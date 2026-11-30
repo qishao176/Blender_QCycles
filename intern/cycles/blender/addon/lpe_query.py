@@ -42,6 +42,11 @@ class Query:
         self.snapshot = None
         self.scene_uid = None
         self.scene_revision = 0
+        self.source_area_type = None
+        self.visibility_dirty = True
+        self.visibility_key = None
+        self.visible_state = None
+        self.visibility_revision = 0
         self.meta = {}
         self.icons = []
         self.message = ''
@@ -80,6 +85,7 @@ class Query:
             self.read_preview()
         self.stop()
         self.target = self.rect = self.drag = self.signature = None
+        self.visibility_key = self.visible_state = self.source_area_type = None
         self.pending = 0
         self.selecting = self.paused = self.stopped = False
         if self.folder:
@@ -132,7 +138,11 @@ class Query:
         output = directory / ('preview-%d.npz' % self.serial)
         spec = directory / 'query.json'
         request['output'] = str(output)
-        spec.write_text(json.dumps(request), encoding='utf8')
+        worker_job = dict(request)
+        if request.get('visibility') == 'VIEWPORT':
+            space = context.space_data if 'view' in request else None
+            worker_job['viewport_hidden'] = sorted(viewport_hidden(context.view_layer, space))
+        spec.write_text(json.dumps(worker_job), encoding='utf8')
         with (directory / 'worker.log').open('w', encoding='utf8') as log:
             self.process = subprocess.Popen(
                 [bpy.app.binary_path, '-b', str(self.snapshot), '-t', str(request['threads']),
@@ -161,8 +171,9 @@ class Query:
         self.backend, self.message, self.pending = 'GPU', 'Sampling', 0
         redraw()
 
-    def advance_gpu(self, context, job):
-        reason = self.gpu.step(self, context, job)
+    def advance_gpu(self, context, job, reason=None):
+        if reason is None:
+            reason = self.gpu.step(self, context, job)
         if reason:
             started = self.gpu.revision is not None
             self.stop()
@@ -230,20 +241,172 @@ def detected_gpu_ipr(context):
                 if area.type == 'VIEW_3D' and valid_source(area)), default=0)
 
 
-def compatible_viewport(ctx, job, check_geometry=True):
+def viewport_hidden(layer, space):
+    options = dict(view_layer=layer)
+    if space is not None:
+        options['viewport'] = space
+    return frozenset(ob.name_full for ob in layer.objects if not ob.visible_get(**options))
+
+
+def viewport_lighting(space):
+    shading = space.shading if space else None
+    if not shading or shading.use_scene_world_render:
+        return (shading.use_scene_lights_render if shading else True, True, '', 0.0, 1.0, 1.0)
+    return (shading.use_scene_lights_render, False, shading.selected_studio_light.path,
+            shading.studiolight_rotate_z, shading.studiolight_intensity, shading.studiolight_background_alpha)
+
+
+def render_visible(layer):
+    # Objects linked in multiple collections render if any included path enables them.
+    visible = set()
+    pending = [layer.layer_collection]
+    while pending:
+        entry = pending.pop()
+        if entry.exclude or entry.collection.hide_render:
+            continue
+        visible.update(ob for ob in entry.collection.objects if not ob.hide_render)
+        pending.extend(entry.children)
+    return visible
+
+
+def geometry_depends_on_viewport(modifier):
+    tree = modifier.node_group
+    if not tree:
+        return False
+    # Follow only the actual modifier output and exported attribute fields. At group
+    # boundaries the interface identifier selects the individual input or output.
+    def active_output(group):
+        return next((n for n in group.nodes if n.type == 'GROUP_OUTPUT' and n.is_active_output), None)
+
+    output = active_output(tree)
+    if not output:
+        return False
+    links = {}
+    def sources(socket):
+        group = socket.id_data
+        if group not in links:
+            inputs = {}
+            for link in group.links:
+                if (link.is_valid and not link.is_muted and link.to_socket.enabled and
+                        not link.to_socket.is_unavailable and not link.from_socket.is_unavailable):
+                    inputs.setdefault(link.to_socket, []).append(link.from_socket)
+            links[group] = inputs
+        return links[group].get(socket, ())
+
+    geometry = next((s for s in output.inputs if s.type == 'GEOMETRY'), None)
+    attributes = getattr(modifier.properties, 'outputs', None)
+    pending = []
+    for socket in output.inputs:
+        exported = getattr(attributes, socket.identifier, None)
+        if socket == geometry or getattr(exported, 'attribute_name', ''):
+            pending.extend((src, ()) for src in sources(socket))
+    visited = set()
+    while pending:
+        source, parents = pending.pop()
+        if (source, parents) in visited:
+            continue
+        visited.add((source, parents))
+        node = source.node
+        if node.mute:
+            inputs = [link.from_socket for link in node.internal_links if link.to_socket == source]
+        elif node.bl_idname == 'GeometryNodeIsViewport':
+            return True
+        elif node.type == 'GROUP':
+            inner = active_output(node.node_tree) if node.node_tree else None
+            inputs = [s for s in inner.inputs if s.identifier == source.identifier] if inner else []
+            parents += (node,)
+        elif node.type == 'GROUP_INPUT':
+            inputs = [s for s in parents[-1].inputs if s.identifier == source.identifier] if parents else []
+            parents = parents[:-1]
+        elif node.bl_idname == 'GeometryNodeSwitch':
+            condition, off, on = (node.inputs[name] for name in ('Switch', 'False', 'True'))
+            if not sources(condition):
+                inputs = [on if condition.default_value else off]
+            elif (sources(on) == sources(off) and
+                  (sources(on) or getattr(on, 'default_value', None) == getattr(off, 'default_value', None))):
+                inputs = [on]
+            else:
+                inputs = node.inputs
+        else:
+            inputs = node.inputs
+        pending.extend((src, parents) for socket in inputs for src in sources(socket))
+    return False
+
+
+def modifiers_match_render(ob, render):
+    for modifier in ob.modifiers:
+        if modifier.show_viewport != modifier.show_render:
+            return False
+        if not modifier.show_render:
+            continue
+        if modifier.type in {'SUBSURF', 'MULTIRES'}:
+            sculpt = modifier.type == 'MULTIRES' and ob.mode == 'SCULPT'
+            preview = modifier.sculpt_levels if sculpt else modifier.levels
+            final = modifier.render_levels
+            if render.use_simplify:
+                if not sculpt:
+                    preview = min(preview, render.simplify_subdivision)
+                final = min(final, render.simplify_subdivision_render)
+            if preview != final:
+                return False
+        if modifier.type == 'NODES' and geometry_depends_on_viewport(modifier):
+            return False
+    return True
+
+
+def render_geometry_matches(layer, space):
+    visible = render_visible(layer)
+    for ob in layer.objects:
+        if ob.visible_get(view_layer=layer, viewport=space) != (ob in visible):
+            return False
+    # Instance sources can belong to an unlinked collection: checking only layer
+    # bases misses their viewport/render switches and their geometry modifiers.
+    pending = list(visible)
+    seen = set()
+    collections = set()
+    while pending:
+        ob = pending.pop()
+        if ob in seen:
+            continue
+        seen.add(ob)
+        if (ob.show_instancer_for_viewport != ob.show_instancer_for_render or
+                not modifiers_match_render(ob, layer.id_data.render)):
+            return False
+        instanced = [ob.instance_collection] if ob.instance_type == 'COLLECTION' and ob.instance_collection else []
+        while instanced:
+            collection = instanced.pop()
+            if collection in collections:
+                continue
+            collections.add(collection)
+            if collection.hide_render != collection.hide_viewport:
+                return False
+            if collection.hide_render:
+                continue
+            instanced.extend(collection.children)
+            for child in collection.objects:
+                if child.hide_render != child.hide_viewport:
+                    return False
+                if not child.hide_render:
+                    pending.append(child)
+    return True
+
+
+def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
     from .engine import _query_viewports
     scene = ctx.scene
     if scene.cycles.preview_pause:
         return None
-    for key, (owner, uid, layer, _) in tuple(_query_viewports.items()):
-        if uid != scene.session_uid or layer != job['layer']:
+    mode = job.get('visibility', 'VIEWPORT' if 'view' in job else 'RENDER')
+    entries = sorted(_query_viewports.items(), key=lambda entry: (not entry[1][3], entry[0] != _runtime.target))
+    for key, (owner, uid, layer, _) in entries:
+        if uid != scene.session_uid or layer != job['layer'] or (owner_only and owner != owner_only):
             continue
-        if 'view' in job:
-            if key == _runtime.target:
-                return owner
+        source_view = 'view' in job and key == _runtime.target
+        if source_view and mode == 'VIEWPORT':
+            return owner
+        if 'view' in job and not source_view and not job['view'].get('projection'):
             continue
-        # Render Result may borrow only a viewport showing the same camera and projection.
-        if not scene.camera or scene.render.use_motion_blur or scene.cycles.use_overscan:
+        if 'view' not in job and (not scene.camera or scene.render.use_motion_blur or scene.cycles.use_overscan):
             continue
         for window in ctx.window_manager.windows:
             if window.as_pointer() != key[0]:
@@ -252,31 +415,36 @@ def compatible_viewport(ctx, job, check_geometry=True):
             if not area or not valid_source(area) or area.type != 'VIEW_3D':
                 continue
             space = area.spaces.active
-            if space.local_view or space.use_local_collections or not (
-                    space.shading.use_scene_world_render and space.shading.use_scene_lights_render):
-                continue
-            rv = space.region_3d
-            if rv.view_perspective != 'CAMERA' or scene.camera.data.type not in {'PERSP', 'ORTHO'}:
+            if viewport_lighting(space) != tuple(job.get('viewport_lighting', viewport_lighting(None))):
                 continue
             w, h = job['frame_size']
             region = next((r for r in area.regions if r.as_pointer() == key[2]), None)
             if region is None or viewport_resolution(ctx, region) != (w, h):
                 continue
-            depsgraph = ctx.evaluated_depsgraph_get()
-            camera = scene.camera.evaluated_get(depsgraph)
-            projection = camera.calc_matrix_camera(depsgraph, x=w, y=h,
-                scale_x=scene.render.pixel_aspect_x, scale_y=scene.render.pixel_aspect_y)
-            transform = camera.matrix_world.normalized().inverted()
-            if (max(abs(rv.view_matrix[i][j] - transform[i][j]) for i in range(4) for j in range(4)) < 1e-5 and
-                max(abs(rv.window_matrix[i][j] - projection[i][j]) for i in (0, 1, 3) for j in range(4)) < 1e-5):
-                if check_geometry and any(
-                        ob.hide_viewport != ob.hide_render or ob.hide_get(view_layer=ctx.view_layer) or
-                        any(mod.show_viewport != mod.show_render or
-                            (mod.type == 'SUBSURF' and mod.levels != mod.render_levels)
-                            for mod in ob.modifiers)
-                        for ob in ctx.view_layer.objects):
+            if not source_view:
+                rv = space.region_3d
+                if 'view' in job:
+                    from mathutils import Matrix
+                    transform = Matrix(job['view']['matrix']).inverted()
+                    projection = job['view']['projection']
+                else:
+                    if rv.view_perspective != 'CAMERA' or scene.camera.data.type not in {'PERSP', 'ORTHO'}:
+                        continue
+                    depsgraph = ctx.evaluated_depsgraph_get()
+                    camera = scene.camera.evaluated_get(depsgraph)
+                    projection = camera.calc_matrix_camera(depsgraph, x=w, y=h,
+                        scale_x=scene.render.pixel_aspect_x, scale_y=scene.render.pixel_aspect_y)
+                    transform = camera.matrix_world.normalized().inverted()
+                if (max(abs(rv.view_matrix[i][j] - transform[i][j]) for i in range(4) for j in range(4)) >= 1e-5 or
+                    max(abs(rv.window_matrix[i][j] - projection[i][j]) for i in (0, 1, 3) for j in range(4)) >= 1e-5):
                     continue
-                return owner
+            if check_geometry:
+                if mode == 'RENDER':
+                    if not render_geometry_matches(ctx.view_layer, space):
+                        continue
+                elif viewport_hidden(ctx.view_layer, space) != _runtime.visible_state:
+                    continue
+            return owner
     return None
 
 
@@ -361,7 +529,10 @@ class LiveGPUQuery:
 
     def step(self, rt, context, job):
         import _cycles
-        if compatible_viewport(context, job, check_geometry=False) != self.owner:
+        if compatible_viewport(context, job, check_geometry=False, owner_only=self.owner) != self.owner:
+            from .engine import _query_viewports
+            if self.revision is None and any(entry[0] == self.owner for entry in _query_viewports.values()):
+                return 'Scene or projection requires the CPU query'
             return 'Viewport session closed'
         if self.fold is not None:
             if not self.fold.done():
@@ -400,6 +571,10 @@ class LiveGPUQuery:
                 return None
         if error or (self.revision is not None and self.revision != revision):
             return error or 'Viewport scene changed'
+        # The scene may have changed after selection and before its first completed
+        # batch. Check evaluated visibility once before accepting this GPU sequence.
+        if self.revision is None and compatible_viewport(context, job, owner_only=self.owner) != self.owner:
+            return 'Scene or projection requires the CPU query'
         self.revision = revision
         self.batch = self.retry.pop() if self.retry else next(self.batches, None)
         done = self.batch is None
@@ -473,8 +648,32 @@ def build_request(context, area, region):
     scene = context.scene
     space = area.spaces.active
     controls = settings(context)
+    rt = _runtime
+    rt.source_area_type = area.type
+    visibility = controls.visibility
+    view_space = space if area.type == 'VIEW_3D' else None
+    scope = (scene.session_uid, context.view_layer.name, visibility, controls.device,
+             view_space.as_pointer() if view_space else 0,
+             bool(view_space and view_space.local_view),
+             bool(view_space and view_space.use_local_collections))
+    if rt.visibility_dirty or rt.visibility_key != scope:
+        if visibility == 'VIEWPORT':
+            state = viewport_hidden(context.view_layer, view_space)
+        else:
+            state = frozenset(ob.name_full for ob in render_visible(context.view_layer))
+            if controls.device == 'GPU':
+                # Changing only an eye can make a previously equivalent GPU scene
+                # diverge from final visibility without changing any render flag.
+                state = state, viewport_hidden(context.view_layer, view_space)
+        if state != rt.visible_state or rt.visibility_key != scope:
+            rt.visibility_revision += 1
+            rt.snapshot = None
+        rt.visible_state, rt.visibility_key, rt.visibility_dirty = state, scope, False
     job = dict(scene=scene.name, layer=context.view_layer.name, samples=controls.samples,
-               limit=controls.limit, device=controls.device, total_light=controls.mode == 'TOTAL')
+               limit=controls.limit, device=controls.device, total_light=controls.mode == 'TOTAL',
+               visibility=visibility, visibility_revision=rt.visibility_revision)
+    if view_space and visibility == 'VIEWPORT':
+        job['viewport_lighting'] = viewport_lighting(view_space)
     if scene.cycles.caustics_method == 'PHOTON':
         job['photon_interval'] = max(1, scene.cycles.photon_caustics_update_interval)
     threads = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
@@ -487,9 +686,11 @@ def build_request(context, area, region):
         width = max(1, r.resolution_x * r.resolution_percentage // 100)
         height = max(1, r.resolution_y * r.resolution_percentage // 100)
         if r.use_border and r.use_crop_to_border:
-            bx, by = int(r.border_min_x * width), int(r.border_min_y * height)
-            w = int(r.border_max_x * width) - bx
-            h = int(r.border_max_y * height) - by
+            import numpy as np
+            # Blender multiplies the RNA border by the frame extent in single precision.
+            bx, by = int(np.float32(r.border_min_x * width)), int(np.float32(r.border_min_y * height))
+            w = int(np.float32(r.border_max_x * width)) - bx
+            h = int(np.float32(r.border_max_y * height)) - by
             x1, x2 = (bx + x1 * w) / width, (bx + x2 * w) / width
             y1, y2 = (by + y1 * h) / height, (by + y2 * h) / height
     else:
@@ -499,6 +700,7 @@ def build_request(context, area, region):
         aspect = region.height / region.width
         persp = rv.is_perspective
         job['view'] = dict(matrix=[list(row) for row in rv.view_matrix.inverted()],
+                           projection=[list(row) for row in matrix],
                            type='PERSP' if persp else 'ORTHO', lens=18 * matrix[0][0],
                            scale=2 / matrix[0][0],
                            shift=(.5 * matrix[0][2], .5 * matrix[1][2] * aspect) if persp else
@@ -530,7 +732,18 @@ def tick():
                     job = build_request(bpy.context, area, region)
                     sig = (json.dumps(job), bpy.context.scene.frame_current_final, rt.scene_revision)
                     if sig != rt.signature:
-                        if rt.gpu and compatible_viewport(bpy.context, job, check_geometry=False) != rt.gpu.owner:
+                        scene_fields = {'visibility_revision', 'viewport_lighting'}
+                        if (rt.gpu and rt.gpu.revision is not None and rt.signature and
+                                rt.signature[1] == sig[1] and
+                                any(rt.request.get(k) != job.get(k) for k in scene_fields) and
+                                all(rt.request.get(k) == v for k, v in job.items() if k not in scene_fields)):
+                            rt.advance_gpu(bpy.context, job, 'Viewport scene changed')
+                            return .15
+                        changed_mode = any(rt.request.get(key) != job.get(key)
+                                           for key in ('device', 'visibility', 'visibility_revision'))
+                        if (rt.gpu and not changed_mode and
+                                compatible_viewport(bpy.context, job, check_geometry=False,
+                                                    owner_only=rt.gpu.owner) != rt.gpu.owner):
                             rt.advance_gpu(bpy.context, job)
                             return .15
                         if rt.signature and (sig[1] != rt.signature[1] or job['scene'] != rt.scene):
@@ -565,6 +778,17 @@ def tick():
 
 
 class CYCLES_PG_contribution_query(PropertyGroup):
+    def get_visibility(self):
+        # Follow the selected editor until the artist explicitly pins one of the two modes.
+        return self.get('visibility', int(not _runtime or _runtime.source_area_type != 'VIEW_3D'))
+
+    def set_visibility(self, value):
+        self['visibility'] = value
+
+    visibility: EnumProperty(name='Query Visibility', items=(
+        ('VIEWPORT', 'Viewport', 'Use viewport object and collection visibility, including local view', 0),
+        ('RENDER', 'Render', 'Use final render object and collection visibility', 1)),
+        get=get_visibility, set=set_visibility)
     device: EnumProperty(name='Query Device', items=(('CPU', 'CPU', ''), ('GPU', 'GPU', 'Use a compatible NVIDIA viewport, otherwise use CPU')), default='CPU')
     samples: IntProperty(name='Query Samples', min=1, soft_max=4096, default=256)
     limit: IntProperty(name='Sampling Results', min=1, max=10, default=6)
@@ -808,8 +1032,10 @@ def write_route(layer, row, material):
             base = target.name + ' ' + (source.name if source else 'World')
         target.path_items[0].name = unique_output_name(tree, base)
         tree.links.new(socket, item_socket(target))
-        if tree.state_error or (tree.state_count > tree.state_limit):
-            raise ValueError(tree.state_error or tr('LPE state budget exceeded'))
+        import _cycles
+        budget = _cycles.lpe_state_budget(tree.as_pointer(), layer.id_data.as_pointer(), layer.as_pointer())
+        if budget['error'] or budget['exceeded']:
+            raise ValueError(budget['error'] or tr('LPE state budget exceeded'))
     except Exception:
         if fresh:
             layer.lpe_node_tree = None
@@ -867,6 +1093,7 @@ class QueryPanel:
         else:
             col.operator('cycles.query_play', text='Start', icon='PLAY')
         col.row(align=True).prop(props, 'device', expand=True)
+        col.prop(props, 'visibility', expand=True)
         gpu_status = detected_gpu_ipr(context)
         if gpu_status:
             col.label(text='IPR detected. GPU sampling is available in this viewport.', icon='INFO')
@@ -960,6 +1187,7 @@ def invalidate_query_scene(scene, depsgraph):
     if (rt is None or not rt.target or scene.original.session_uid != rt.scene_uid or
             depsgraph.mode != 'VIEWPORT'):
         return
+    rt.visibility_dirty = True
     # Selection alone tags the scene without any transform, geometry or shading change.
     # Read the evaluated graph here; saving/stopping/restarting stays on the debounced timer.
     if any(u.is_updated_transform or u.is_updated_geometry or u.is_updated_shading

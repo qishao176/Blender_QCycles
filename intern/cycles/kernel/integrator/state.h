@@ -244,6 +244,7 @@ struct IntegratorStateGPU {
   ccl_global KernelPhotonBeamMetadata *photon_detector_beam_metadata;
   ccl_global uint2 *photon_detector_cell_statistics;
   ccl_global uint *photon_detector_hash;
+  ccl_global uint *photon_detector_query_next;
   uint photon_detector_capacity;
   bool collect_detector_crossings;
   ccl_global uint *photon_caustics_query_hash;

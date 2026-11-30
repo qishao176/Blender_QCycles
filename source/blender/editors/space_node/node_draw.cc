@@ -4804,11 +4804,20 @@ static void draw_tree_path(const bContext &C, ARegion &region)
 
 static void draw_lpe_state_budget(const bContext &C, ARegion &region, const bNodeTree &tree)
 {
-  const render::LPEGraphStatus status = RE_lpe_graph_status(tree, CTX_data_scene(&C));
+  const render::LPEGraphStatus status = RE_lpe_graph_status(
+      tree, CTX_data_scene(&C), CTX_data_view_layer(&C));
   const bool invalid = !status.error.empty();
-  const bool exceeded = status.independent_photon ?
-                            std::max(status.native_states, status.photon_states) > status.limit :
-                            status.states() > status.limit;
+  const bool exceeded = status.render_budget_exceeded() ||
+                        status.viewport_budget.minimum > status.limit;
+  const auto count_text = [](const render::LPEStateBudget &budget) {
+    if (budget.dynamic_edits) {
+      return fmt::format("{}+", budget.minimum);
+    }
+    if (budget.unbound_shadows) {
+      return fmt::format("{}–{}", budget.minimum, budget.minimum + budget.unbound_shadows);
+    }
+    return std::to_string(budget.minimum);
+  };
   std::string text;
   if (!status.available) {
     text = IFACE_("LPE: Cycles unavailable");
@@ -4819,23 +4828,23 @@ static void draw_lpe_state_budget(const bContext &C, ARegion &region, const bNod
   else if (status.independent_photon) {
     text = fmt::format("{} {} / {}   {} {} / {}   {} {} / {}",
                        IFACE_("LPE Render:"),
-                       status.native_states,
+                       count_text(status.render_budget),
                        status.limit,
                        IFACE_("Photon:"),
-                       status.photon_states,
+                       count_text(status.photon_budget),
                        status.limit,
                        IFACE_("IPR:"),
-                       status.viewport_states(),
+                       count_text(status.viewport_budget),
                        status.limit);
   }
   else {
     /* Counts come from each mode's compiled matcher, including shared edit buckets. */
     text = fmt::format("{} {} / {}   {} {} / {}",
                        IFACE_("LPE Render:"),
-                       status.states(),
+                       count_text(status.render_budget),
                        status.limit,
                        IFACE_("IPR:"),
-                       status.viewport_states(),
+                       count_text(status.viewport_budget),
                        status.limit);
   }
 
@@ -4858,6 +4867,10 @@ static void draw_lpe_state_budget(const bContext &C, ARegion &region, const bNod
   layout.alignment_set(ui::LayoutAlign::Right);
   layout.red_alert_set(invalid || exceeded);
   layout.label(text, invalid || exceeded ? ICON_ERROR : ICON_NONE);
+  if (!invalid && (status.render_budget.unbound_shadows || status.viewport_budget.unbound_shadows))
+  {
+    layout.label(IFACE_("Shadow selections need binding"), ICON_INFO);
+  }
   if (status.has_dynamic_edits && !invalid) {
     layout.label(IFACE_("+ Light edit instances pending"), ICON_INFO);
   }

@@ -793,14 +793,8 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
                                      std::move(divisors), std::move(exposure));
         const auto &image_format = evaluated_scene ? evaluated_scene->r.im_format :
                                                      b_render->im_format;
-        constexpr float default_deep_merge_tolerance = 0.01f;
-        float depth_merge_tolerance = image_format.deep_merge_tolerance;
-        const float alpha_merge_tolerance = image_format.deep_alpha_merge_tolerance;
-        if (depth_merge_tolerance <= 0.0f && alpha_merge_tolerance > 0.0f) {
-          depth_merge_tolerance = default_deep_merge_tolerance;
-        }
-        deep_driver->set_merge_threshold(depth_merge_tolerance);
-        deep_driver->set_alpha_merge_threshold(alpha_merge_tolerance);
+        deep_driver->set_merge_threshold(image_format.deep_merge_tolerance);
+        deep_driver->set_alpha_merge_threshold(image_format.deep_alpha_merge_tolerance);
         deep_driver->set_compression(image_format.exr_codec);
         deep_driver->set_use_half_float(image_format.depth == blender::R_IMF_CHAN_DEPTH_16);
         /* The direct writer runs before Blender expands a render region onto the full canvas.

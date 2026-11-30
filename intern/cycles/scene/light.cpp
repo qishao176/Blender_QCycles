@@ -608,6 +608,10 @@ void LightManager::test_enabled_lights(Scene *scene)
       if (!(state.flags & LPE_SHADOW)) {
         continue;
       }
+      if (state.light_count < 0) {
+        lpe_world_shadow = true;
+        break;
+      }
       for (int i = 0; i < state.light_count; i++) {
         const Object *object = scene->film->lpe_selections[state.light_offset + i].object;
         lpe_world_shadow |=

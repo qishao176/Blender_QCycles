@@ -1806,7 +1806,9 @@ struct KernelPhotonCausticsCache {
   ccl_global KernelPhotonReconstructionMetadata *detector_reconstruction_metadata;
   ccl_global KernelPhotonBeamMetadata *detector_beam_metadata;
   ccl_global uint2 *detector_cell_statistics;
+  /* When the optional light index is active, the second hash_size heads are keyed by light. */
   ccl_global uint *detector_hash;
+  ccl_global uint *detector_query_next;
   uint detector_capacity;
   bool collect_detector_crossings;
   bool dense_detector; /* Reconstruction view of the compact crossing array. */

@@ -79,6 +79,10 @@ def create(engine, data, region=None, v3d=None, rv3d=None, preview_osl=False):
 
 
 _query_viewports = {}
+# The isolated CPU query can render the native viewport dependency graph through the
+# regular offline engine, retaining viewport geometry, particles and collection instances.
+_query_view_layer = None
+_query_view_lighting = None
 _photon_probes = {}
 
 
@@ -126,6 +130,8 @@ def free(engine):
 def render(engine, depsgraph):
     import _cycles
     if hasattr(engine, "session"):
+        if _query_view_layer is not None:
+            depsgraph = _query_view_layer.depsgraph
         evaluated = depsgraph.scene_eval
         if use_vcm(evaluated) and not engine.is_preview:
             excluded = [name for name, _, supported in vcm_lpe_outputs(depsgraph.view_layer_eval)
@@ -140,7 +146,10 @@ def render(engine, depsgraph):
             layer = depsgraph.view_layer_eval
             for name, channels, _ in list_render_passes(evaluated, layer):
                 engine.add_pass(name, len(channels), channels, layer=layer.name)
-        _cycles.render(engine.session, depsgraph.as_pointer())
+        if _query_view_lighting is None:
+            _cycles.render(engine.session, depsgraph.as_pointer())
+        else:
+            _cycles.render(engine.session, depsgraph.as_pointer(), _query_view_lighting)
 
 
 def render_frame_finish(engine):
@@ -180,6 +189,8 @@ def reset(engine, data, depsgraph):
     else:
         _cycles.debug_flags_reset()
 
+    if _query_view_layer is not None:
+        depsgraph = _query_view_layer.depsgraph
     data = data.as_pointer()
     depsgraph = depsgraph.as_pointer()
     _cycles.reset(engine.session, data, depsgraph)

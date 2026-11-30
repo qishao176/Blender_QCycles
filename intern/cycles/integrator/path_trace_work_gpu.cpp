@@ -137,6 +137,7 @@ PathTraceWorkGPU::PathTraceWorkGPU(Device *device,
       photon_detector_beam_metadata_(device, "photon_detector_beam_metadata"),
       photon_detector_cell_statistics_(device, "photon_detector_cell_statistics"),
       photon_detector_hash_(device, "photon_detector_hash"),
+      photon_detector_query_next_(device, "photon_detector_query_next"),
       photon_caustics_query_hash_(device, "photon_caustics_query_hash"),
       photon_caustics_query_next_(device, "photon_caustics_query_next"),
       photon_caustics_count_(device, "photon_caustics_count", MEM_READ_WRITE),
@@ -388,6 +389,7 @@ void PathTraceWorkGPU::free_photon_detector_map()
 {
   photon_detector_photons_.free();
   photon_detector_hash_.free();
+  photon_detector_query_next_.free();
   photon_detector_path_indices_.free();
   photon_detector_ordinals_.free();
   photon_detector_pilot_footprints_.free();
@@ -402,6 +404,7 @@ void PathTraceWorkGPU::free_photon_detector_map()
   integrator_state_gpu_.photon_detector_cell_statistics = nullptr;
   integrator_state_gpu_.photon_detector_photons = nullptr;
   integrator_state_gpu_.photon_detector_hash = nullptr;
+  integrator_state_gpu_.photon_detector_query_next = nullptr;
   integrator_state_gpu_.photon_detector_capacity = 0;
 }
 
@@ -409,6 +412,7 @@ bool PathTraceWorkGPU::resize_photon_detector_map(const uint capacity)
 {
   auto &gpu = integrator_state_gpu_;
   const KernelIntegrator &integrator = device_scene_->data.integrator;
+  const bool query_index = integrator.use_photon_query_index && integrator.num_lights > 1;
   const bool sampled_ellipse = integrator.use_photon_adaptive_radius &&
       integrator.photon_reconstruction_method == PHOTON_RECONSTRUCTION_ELLIPSE_COVERAGE &&
       integrator.photon_neighbor_samples > 0;
@@ -426,7 +430,10 @@ bool PathTraceWorkGPU::resize_photon_detector_map(const uint capacity)
   };
   try {
     if (bind(photon_detector_photons_, capacity, gpu.photon_detector_photons) &&
-        bind(photon_detector_hash_, gpu.photon_caustics_hash_size, gpu.photon_detector_hash) &&
+        bind(photon_detector_hash_,
+             (query_index ? 2u : 1u) * gpu.photon_caustics_hash_size,
+             gpu.photon_detector_hash) &&
+        bind(photon_detector_query_next_, query_index ? capacity : 0, gpu.photon_detector_query_next) &&
         bind(photon_detector_path_indices_, capacity, gpu.photon_detector_path_indices) &&
         bind(photon_detector_ordinals_, sampled_ellipse ? capacity : 0, gpu.photon_detector_ordinals) &&
         bind(photon_detector_pilot_footprints_,
@@ -536,7 +543,10 @@ void PathTraceWorkGPU::alloc_photon_caustics()
     hash_size <<= 1;
   }
   if (photon_caustics_revision_ != device_scene_->photon_caustics_revision ||
-      integrator_state_gpu_.photon_caustics_hash_size != hash_size)
+      integrator_state_gpu_.photon_caustics_hash_size != hash_size ||
+      (integrator_state_gpu_.photon_detector_capacity &&
+       bool(integrator_state_gpu_.photon_detector_query_next) !=
+           (query_index && integrator.num_lights > 1)))
   {
     free_photon_detector_map();
   }

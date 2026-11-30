@@ -478,6 +478,12 @@ def photon_render_order_set(self, value):
     self['photon_cache_order'] = 1 if self.use_auto_tile and value == 2 else value
 
 
+def caustics_participation_update(self, context):
+    # Persistent Data must reevaluate the owner's Cycles properties before the next render.
+    owner = self.id_data
+    owner.update_tag(refresh={'OBJECT'} if isinstance(owner, bpy.types.Object) else set())
+
+
 class CyclesRenderSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
@@ -854,6 +860,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         translation_context=photon_caustics_context,
         description="Group photon queries by light and surface or volume",
         default=True,
+        update=caustics_participation_update,
     )
     photon_reconstruction_pilot_scale: FloatProperty(
         name="Statistical Radius Multiplier",
@@ -1689,13 +1696,6 @@ class CyclesCustomCameraSettings(bpy.types.PropertyGroup):
     @classmethod
     def unregister(cls):
         del bpy.types.Camera.cycles_custom
-
-
-def caustics_participation_update(self, context):
-    # Custom Cycles flags must invalidate the evaluated ID retained by Persistent Data.
-    # Otherwise the next render can still read the old caster/light participation.
-    owner = self.id_data
-    owner.update_tag(refresh={'OBJECT'} if isinstance(owner, bpy.types.Object) else set())
 
 
 class CyclesMaterialSettings(bpy.types.PropertyGroup):

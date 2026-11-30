@@ -157,7 +157,7 @@ void BlenderSync::sync_background_light(blender::bScreen *b_screen, blender::Vie
 
   world_map = b_world;
   world_recalc = false;
-  viewport_parameters = BlenderViewportParameters(b_screen, b_v3d, use_developer_ui);
+  viewport_parameters = lighting_parameters(b_screen, b_v3d);
 }
 
 CCL_NAMESPACE_END

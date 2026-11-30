@@ -294,36 +294,49 @@ class NODE_PT_lpe_state_budget(Panel):
     def draw(self, context):
         tree = context.space_data.edit_tree
         layout = self.layout
-        count, limit = tree.state_count, tree.state_limit
-        if tree.state_error:
+        if not bpy.app.build_options.cycles:
+            layout.label(text="Cycles compiler unavailable", icon='INFO')
+            return
+        import _cycles
+        budget = _cycles.lpe_state_budget(tree.as_pointer(), context.scene.as_pointer(),
+                                          context.view_layer.as_pointer())
+        if not budget['available']:
+            layout.label(text="Cycles compiler unavailable", icon='INFO')
+            return
+        if budget['error']:
             import textwrap
             column = layout.column()
             column.alert = True
             column.label(text="Invalid LPE Graph", icon='ERROR')
-            for line in textwrap.wrap(tree.state_error, width=42):
+            for line in textwrap.wrap(budget['error'], width=42):
                 column.label(text=line, translate=False)
-        elif count < 0:
-            layout.label(text="Cycles compiler unavailable", icon='INFO')
         else:
-            row = layout.row()
-            row.alert = count > limit
-            suffix = "" if tree.state_count_is_exact else "+"
-            row.label(text=iface_("Render: {:d}{:s} / {:d}").format(count, suffix, limit), translate=False)
-            viewport = tree.state_count_viewport
-            if viewport >= 0:
-                sub = layout.row()
-                sub.alert = viewport > limit
-                sub.label(text=iface_("IPR: {:d} / {:d}").format(viewport, limit), translate=False)
-            if max(count, viewport) > limit:
+            phases = [('render', iface_("Render"))]
+            if budget['independent_photon']:
+                phases.append(('photon', iface_("Photon")))
+            phases.append(('viewport', iface_("IPR")))
+            for phase, label in phases:
+                minimum, shadows, dynamic = budget[phase]
+                count = str(minimum)
+                if dynamic:
+                    count += "+"
+                elif shadows:
+                    count += "–" + str(minimum + shadows)
+                row = layout.row()
+                row.alert = minimum > budget['limit']
+                row.label(text=f"{label}: {count} / {budget['limit']}", translate=False)
+            if budget['exceeded'] or budget['viewport'][0] > budget['limit']:
                 layout.label(text="Reduce iterations or outputs", icon='ERROR')
-            if tree.state_weak_lights:
+            if any(budget[phase][1] for phase, _ in phases):
+                layout.label(text="Shadow selections need binding", icon='INFO')
+            if budget['weak_lights']:
                 # Plain label: Blender has no yellow text, and alert would paint
                 # it like an error. The INFO icon reads as a warning.
                 column = layout.column()
                 column.label(text="有灯光的颜色通道低于 0.2", icon='INFO')
                 column.label(text="缓存预览无法重建该通道")
                 column.label(text="请修改灯光颜色或重新渲染")
-            if not tree.state_count_is_exact:
+            if any(budget[phase][2] for phase, _ in phases):
                 layout.label(text="Light edit instances pending", icon='INFO')
                 layout.label(text="Exact total checked before sampling")
 

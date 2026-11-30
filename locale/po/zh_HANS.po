@@ -168007,6 +168007,12 @@ msgid "Total Lighting"
 msgstr "总光照"
 
 
+#: source/blender/editors/space_node/node_draw.cc
+#: scripts/startup/bl_ui/space_node.py
+msgid "Shadow selections need binding"
+msgstr "阴影选择需在场景同步时绑定"
+
+
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
 msgctxt "NodeTree"

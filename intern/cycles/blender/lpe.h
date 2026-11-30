@@ -90,7 +90,8 @@ std::vector<std::pair<string, bool>> lpe_viewport_catalog(const blender::bNodeTr
 /* The current device matcher stores its active states in a uint64_t. */
 constexpr size_t LPE_MAX_STATES = 64;
 blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
-                                                 const blender::Scene *scene = nullptr);
+                                                 const blender::Scene *scene = nullptr,
+                                                 const blender::ViewLayer *layer = nullptr);
 bool lpe_independent_photon_budget(const blender::Scene &scene, bool preview, bool deep_output);
 bool validate_lpe_state_budget(const LPEGraph &graph,
                                const char *view_layer_name,

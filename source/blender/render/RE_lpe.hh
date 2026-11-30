@@ -25,6 +25,12 @@ struct Render;
 
 namespace render {
 
+struct LPEStateBudget {
+  int minimum = 0;
+  int unbound_shadows = 0;
+  bool dynamic_edits = false;
+};
+
 struct LPEGraphStatus {
   int lighting_states = 0;
   int mask_states = 0;
@@ -35,8 +41,9 @@ struct LPEGraphStatus {
   /* Same totals minus the chains that only feed render-only outputs. */
   int viewport_lighting_states = 0;
   int viewport_mask_states = 0;
-  int native_states = 0;
-  int photon_states = 0;
+  LPEStateBudget render_budget;
+  LPEStateBudget photon_budget;
+  LPEStateBudget viewport_budget;
   bool independent_photon = false;
   int limit = 64;
   bool available = false;
@@ -52,9 +59,15 @@ struct LPEGraphStatus {
 
   int states() const { return lighting_states + mask_states + render_edit_states; }
   int viewport_states() const { return viewport_lighting_states + viewport_mask_states + viewport_edit_states; }
+  bool render_budget_exceeded() const
+  {
+    return render_budget.minimum > limit || (independent_photon && photon_budget.minimum > limit);
+  }
 };
 
-using LPEGraphEvaluator = LPEGraphStatus (*)(const bNodeTree &tree, const Scene *scene);
+using LPEGraphEvaluator = LPEGraphStatus (*)(const bNodeTree &tree,
+                                            const Scene *scene,
+                                            const ViewLayer *layer);
 /* -1 needs dependency sync, 0 has no sessions, 1 fully rebound every session,
  * 2 preserved sampling but some managed requirements still need new data. */
 using LPETreeUpdater = int (*)(bNodeTree &tree);
@@ -111,5 +124,7 @@ bool RE_lpe_has_readonly_lights(const bNodeTree &tree, const render::LPEApplySco
 std::string RE_lpe_weak_light_message(const bNodeTree &tree, const render::LPEApplyScope &scope);
 bool RE_lpe_has_weak_light_channel(const bNodeTree &tree, const render::LPEApplyScope &scope);
 void RE_lpe_graph_evaluator_set(render::LPEGraphEvaluator evaluator);
-render::LPEGraphStatus RE_lpe_graph_status(const bNodeTree &tree, const Scene *scene = nullptr);
+render::LPEGraphStatus RE_lpe_graph_status(const bNodeTree &tree,
+                                          const Scene *scene = nullptr,
+                                          const ViewLayer *layer = nullptr);
 }  // namespace blender

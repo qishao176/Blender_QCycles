@@ -31,6 +31,7 @@
 #include "BKE_global.hh"
 #include "util/openimagedenoise.h"
 #include "util/path.h"
+#include "util/scoped_defer.h"
 #include "util/string.h"
 #include "util/task.h"
 #include "util/types.h"
@@ -259,12 +260,15 @@ static PyObject *render_func(PyObject * /*self*/, PyObject *args)
 {
   PyObject *pysession;
   PyObject *pydepsgraph;
+  PyObject *pylighting = Py_None;
 
   if (!PyArg_ParseTuple(args,
                         "O" /* `session` */
-                        "O" /* `depsgraph` */,
+                        "O" /* `depsgraph` */
+                        "|O" /* private viewport lighting */,
                         &pysession,
-                        &pydepsgraph))
+                        &pydepsgraph,
+                        &pylighting))
   {
     return nullptr;
   }
@@ -272,6 +276,30 @@ static PyObject *render_func(PyObject * /*self*/, PyObject *args)
   BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
   blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
       PyLong_AsVoidPtr(pydepsgraph));
+
+  if (pylighting != Py_None) {
+    if (!session->sync || !session->background || !lpe_query_active()) {
+      PyErr_SetString(PyExc_RuntimeError, "Viewport lighting requires a private CPU query");
+      return nullptr;
+    }
+    BlenderViewportParameters lighting;
+    int scene_lights, scene_world;
+    const char *path;
+    if (!PyArg_ParseTuple(pylighting, "ppsfff", &scene_lights, &scene_world, &path,
+                          &lighting.studiolight_rotate_z, &lighting.studiolight_intensity,
+                          &lighting.studiolight_background_alpha)) {
+      return nullptr;
+    }
+    lighting.use_scene_lights = scene_lights;
+    lighting.use_scene_world = scene_world;
+    lighting.studiolight_path = ustring(path);
+    session->sync->query_lighting = std::move(lighting);
+    session->sync->tag_update();
+  }
+  SCOPED_DEFER(if (pylighting != Py_None && session->sync) {
+    session->sync->query_lighting.reset();
+    session->sync->tag_update();
+  });
 
   /* Allow Blender to execute other Python scripts. */
   Py_BEGIN_ALLOW_THREADS;
@@ -1002,6 +1030,39 @@ static PyObject *lpe_viewport_outputs_func(PyObject *, PyObject *arg)
   return result;
 }
 
+static PyObject *lpe_state_budget_func(PyObject *, PyObject *args)
+{
+  PyObject *py_tree, *py_scene, *py_layer;
+  if (!PyArg_ParseTuple(args, "OOO", &py_tree, &py_scene, &py_layer)) {
+    return nullptr;
+  }
+  const auto *tree = static_cast<blender::bNodeTree *>(PyLong_AsVoidPtr(py_tree));
+  const auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(py_scene));
+  const auto *layer = static_cast<blender::ViewLayer *>(PyLong_AsVoidPtr(py_layer));
+  if (PyErr_Occurred()) {
+    return nullptr;
+  }
+  if (!tree || !scene || !layer) {
+    PyErr_SetString(PyExc_ValueError, "Expected an LPE tree, scene and view layer");
+    return nullptr;
+  }
+  const auto status = blender::RE_lpe_graph_status(*tree, scene, layer);
+  const auto budget_tuple = [](const blender::render::LPEStateBudget &budget) {
+    return Py_BuildValue("(iiO)", budget.minimum, budget.unbound_shadows,
+                         budget.dynamic_edits ? Py_True : Py_False);
+  };
+  return Py_BuildValue("{s:s,s:i,s:O,s:O,s:O,s:O,s:N,s:N,s:N}",
+                       "error", status.error.c_str(),
+                       "limit", status.limit,
+                       "available", status.available ? Py_True : Py_False,
+                       "exceeded", status.render_budget_exceeded() ? Py_True : Py_False,
+                       "independent_photon", status.independent_photon ? Py_True : Py_False,
+                       "weak_lights", status.weak_light_entries.empty() ? Py_False : Py_True,
+                       "render", budget_tuple(status.render_budget),
+                       "photon", budget_tuple(status.photon_budget),
+                       "viewport", budget_tuple(status.viewport_budget));
+}
+
 static PyObject *lpe_viewport_catalog_func(PyObject *, PyObject *arg)
 {
   auto *tree = static_cast<blender::bNodeTree *>(PyLong_AsVoidPtr(arg));
@@ -1367,6 +1428,7 @@ static PyMethodDef methods[] = {
     {"viewport_debug_display", viewport_debug_display_func, METH_VARARGS, ""},
     {"viewport_debug_state", viewport_debug_state_func, METH_O, ""},
     {"lpe_viewport_catalog", lpe_viewport_catalog_func, METH_O, ""},
+    {"lpe_state_budget", lpe_state_budget_func, METH_VARARGS, ""},
     {"lpe_viewport_select", lpe_viewport_select_func, METH_VARARGS, ""},
     {"lpe_viewport_outputs", lpe_viewport_outputs_func, METH_O, ""},
     {"configure_lpe_controls", configure_lpe_controls_func, METH_O, ""},

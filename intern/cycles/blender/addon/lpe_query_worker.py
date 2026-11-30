@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Private background CPU renderer for the contribution-query panels."""
 from collections import defaultdict
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -145,6 +146,53 @@ class QueryFilm:
                 time.sleep(.02 * (attempt + 1))
 
 
+def pixel_border(edge, extent):
+    # RNA stores this as a float and the render pipeline truncates border * extent.
+    # The nearest float can land just below the selected integer pixel.
+    value = np.float32(edge / extent)
+    if float(value) * extent < edge:
+        value = np.nextafter(value, np.float32(1.0))
+    return float(value)
+
+
+@contextmanager
+def query_visibility(layer, hidden, lighting):
+    if hidden is None:
+        yield
+        return
+    from cycles import engine
+    # The private file's space-local isolation may not survive a save/load. Transfer
+    # its effective visibility to view-layer bases, leaving instance source data intact.
+    hidden = set(hidden)
+    collection_eyes = []
+    object_eyes = []
+    try:
+        collections = [layer.layer_collection]
+        while collections:
+            collection = collections.pop()
+            collections.extend(collection.children)
+            if collection.hide_viewport:
+                collection_eyes.append(collection)
+                collection.hide_viewport = False
+        for ob in layer.objects:
+            was_hidden = ob.hide_get(view_layer=layer)
+            is_hidden = ob.name_full in hidden
+            if was_hidden != is_hidden:
+                object_eyes.append((ob, was_hidden))
+                ob.hide_set(is_hidden, view_layer=layer)
+        layer.update()
+        engine._query_view_layer = layer
+        engine._query_view_lighting = tuple(lighting) if lighting is not None else None
+        yield
+    finally:
+        engine._query_view_layer = None
+        engine._query_view_lighting = None
+        for ob, was_hidden in object_eyes:
+            ob.hide_set(was_hidden, view_layer=layer)
+        for collection in collection_eyes:
+            collection.hide_viewport = True
+
+
 def run(job):
     scene = bpy.data.scenes[job['scene']]
     layer = scene.view_layers[job['layer']]
@@ -199,8 +247,8 @@ def run(job):
         scene.render.use_motion_blur = False  # Cycles preview synchronization uses a static shutter.
     x, y, w, h = job['rect']
     scene.render.use_border = scene.render.use_crop_to_border = True
-    scene.render.border_min_x, scene.render.border_max_x = x / width, (x + w) / width
-    scene.render.border_min_y, scene.render.border_max_y = y / height, (y + h) / height
+    scene.render.border_min_x, scene.render.border_max_x = pixel_border(x, width), pixel_border(x + w, width)
+    scene.render.border_min_y, scene.render.border_max_y = pixel_border(y, height), pixel_border(y + h, height)
     # Different shutter corrections can require two BVH states for a final-camera query.
     # Alternate short sample subsets in that case. A static IPR uses one joint camera path.
     split_motion = (scene.render.use_motion_blur and c.caustics_method == 'PHOTON' and
@@ -235,26 +283,27 @@ def run(job):
         finally:
             _cycles.query_pause(False)
 
-    _cycles.query_begin(job.get('total_light', False))
-    publisher = threading.Thread(target=publish_batches)
-    publisher.start()
-    try:
-        start = 0
-        while start < c.samples:
-            count = min(1 if start == 0 else 8, c.samples - start) if split_motion else c.samples
-            if split_motion:
-                c.sample_offset, c.sample_subset_length = start, count
-            status = bpy.ops.render.render(scene=scene.name, layer=layer.name)
-            if 'FINISHED' not in status:
-                raise RuntimeError('CPU contribution render was cancelled')
-            start += count
-            if split_motion and start < c.samples:
-                screen.add(_cycles.query_take(False))
-                screen.publish()
-    finally:
-        stop.set()
-        publisher.join()
-        screen.add(_cycles.query_take(True))
+    with query_visibility(layer, job.get('viewport_hidden'), job.get('viewport_lighting')):
+        _cycles.query_begin(job.get('total_light', False))
+        publisher = threading.Thread(target=publish_batches)
+        publisher.start()
+        try:
+            start = 0
+            while start < c.samples:
+                count = min(1 if start == 0 else 8, c.samples - start) if split_motion else c.samples
+                if split_motion:
+                    c.sample_offset, c.sample_subset_length = start, count
+                status = bpy.ops.render.render(scene=scene.name, layer=layer.name)
+                if 'FINISHED' not in status:
+                    raise RuntimeError('CPU contribution render was cancelled')
+                start += count
+                if split_motion and start < c.samples:
+                    screen.add(_cycles.query_take(False))
+                    screen.publish()
+        finally:
+            stop.set()
+            publisher.join()
+            screen.add(_cycles.query_take(True))
     if errors:
         raise errors[0]
     if not screen.counts.any():

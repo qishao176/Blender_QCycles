@@ -38,6 +38,7 @@ ccl_device_inline KernelPhotonCausticsCache photon_caustics_cache(KernelGlobals 
   cache.hash = kernel_integrator_state.photon_caustics_hash;
   cache.detector_photons = kernel_integrator_state.photon_detector_photons;
   cache.detector_hash = kernel_integrator_state.photon_detector_hash;
+  cache.detector_query_next = kernel_integrator_state.photon_detector_query_next;
   cache.detector_path_indices = kernel_integrator_state.photon_detector_path_indices;
   cache.detector_ordinals = kernel_integrator_state.photon_detector_ordinals;
   cache.detector_pilot_footprints = kernel_integrator_state.photon_detector_pilot_footprints;
@@ -106,13 +107,17 @@ ccl_device_inline uint photon_query_bucket(const KernelPhotonCausticsCache cache
                     uint(light), uint(volume)) & (cache.hash_size - 1u);
 }
 
+template<bool detector = false>
 ccl_device_inline uint photon_query_head(const KernelPhotonCausticsCache cache,
                                          const int3 cell,
                                          const int light,
                                          const bool volume)
 {
-  return cache.query_hash ? cache.query_hash[photon_query_bucket(cache, cell, light, volume)] :
-                            cache.hash[photon_caustics_hash(cache, cell)];
+  const ccl_global uint *spatial = detector ? cache.detector_hash : cache.hash;
+  const ccl_global uint *query = detector ?
+      (cache.detector_query_next ? spatial + cache.hash_size : nullptr) : cache.query_hash;
+  return query ? query[photon_query_bucket(cache, cell, light, volume)] :
+                 spatial[photon_caustics_hash(cache, cell)];
 }
 #endif
 
@@ -881,8 +886,8 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
   photon->light = light;
   photon->pad = photon_bounce_pack(glossy, transmission, passthrough) |
                 (spectral ? PHOTON_CAUSTICS_SPECTRAL : 0u);
-  const uint bucket = photon_caustics_hash(
-      cache, photon_caustics_cell(sd->P, photon_caustics_cell_size(kg, cache)));
+  const int3 cell = photon_caustics_cell(sd->P, photon_caustics_cell_size(kg, cache));
+  const uint bucket = photon_caustics_hash(cache, cell);
   const uint record_index = detector ? crossing_index : index;
   ccl_global float4 *pilot_footprints = detector ? cache.detector_pilot_footprints : cache.pilot_footprints;
   if (pilot_footprints) {
@@ -914,6 +919,11 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
       cache.detector_beam_metadata[crossing_index] = cache.beam_metadata[path_index];
     }
     photon->next = photon_caustics_atomic_exchange(&cache.detector_hash[bucket], crossing_index + 1u);
+    if (cache.detector_query_next) {
+      const uint query_bucket = photon_query_bucket(cache, cell, light, false);
+      cache.detector_query_next[crossing_index] = photon_caustics_atomic_exchange(
+          &cache.detector_hash[cache.hash_size + query_bucket], crossing_index + 1u);
+    }
     return;
   }
   if (cache.reconstruction_metadata) {
@@ -925,7 +935,6 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
   /* Zero is empty; readers run only after all emission tasks/threads finish. */
   photon->next = photon_caustics_atomic_exchange(&cache.hash[bucket], index + 1u);
   if (cache.query_hash) {
-    const int3 cell = photon_caustics_cell(sd->P, photon_caustics_cell_size(kg, cache));
     const uint query_bucket = photon_query_bucket(cache, cell, light, volume);
     cache.query_next[index] = photon_caustics_atomic_exchange(&cache.query_hash[query_bucket],
                                                               index + 1u);
@@ -2535,6 +2544,8 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
   const KernelPhotonCausticsCache cache = photon_caustics_cache(kg);
   const uint capacity = receiver_evaluation ? cache.detector_capacity : cache.capacity;
   const ccl_global uint *hash = receiver_evaluation ? cache.detector_hash : cache.hash;
+  const ccl_global uint *query_next = receiver_evaluation ? cache.detector_query_next :
+                                                            cache.query_next;
   const int camera_group = photon_caustics_camera_group(kg, state, cache);
   const auto camera_response = photon_caustics_camera_spectrum(kg, state, cache, camera_group);
   const float radius = cache.radius;
@@ -2611,8 +2622,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
       for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
           const int3 cell = make_int3(center.x + x, center.y + y, center.z + z);
-          uint entry = receiver_evaluation ? hash[photon_caustics_hash(cache, cell)] :
-                                             photon_query_head(cache, cell, light, false);
+          uint entry = photon_query_head<receiver_evaluation>(cache, cell, light, false);
           while (entry != 0) {
             if (entry > capacity) {
               break;
@@ -2622,7 +2632,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
                 cache.detector_path_indices[slot] : slot;
             const ccl_global KernelPhotonCaustic *photon = receiver_evaluation ?
                 &cache.detector_photons[slot] : &cache.photons[slot];
-            entry = (!receiver_evaluation && cache.query_next) ? cache.query_next[slot] : photon->next;
+            entry = query_next ? query_next[slot] : photon->next;
             if (photon->light != light) {
               continue;
             }

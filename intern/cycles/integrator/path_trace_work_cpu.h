@@ -109,6 +109,7 @@ class PathTraceWorkCPU : public PathTraceWork {
   vector<KernelPhotonBeamMetadata> photon_detector_beam_metadata_;
   vector<uint2> photon_detector_cell_statistics_;
   vector<uint> photon_detector_hash_;
+  vector<uint> photon_detector_query_next_;
   vector<uint> photon_caustics_query_hash_;
   vector<uint> photon_caustics_query_next_;
   vector<uint> photon_caustics_stored_indices_;

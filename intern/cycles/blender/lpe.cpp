@@ -924,7 +924,8 @@ static bool lpe_path_in_phase(const std::vector<const blender::bNodeSocket *> &p
 }
 
 static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
-                                                          const int phase = -1)
+                                                          const int phase = -1,
+                                                          const bool include_unbound_shadows = true)
 {
   blender::render::LPEGraphStatus status;
   status.available = true;
@@ -964,10 +965,15 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
       append(lighting, states);
     }
   }
-  for (size_t i = 0; phase != 1 && i < graph.shadows.size(); i++) {
-    KernelLPEState rule = {};
-    rule.flags = LPE_SHADOW;
-    lighting.push_back(rule);
+  if (phase != 1 && include_unbound_shadows) {
+    for (const auto &path : graph.shadows) {
+      if (!path.front()->owner_node().is_muted()) {
+        status.render_budget.unbound_shadows++;
+        KernelLPEState rule = {};
+        rule.flags = LPE_SHADOW;
+        lighting.push_back(rule);
+      }
+    }
   }
   for (const auto &[path, expression] : graph.masks) {
     if (phase == 1)
@@ -979,12 +985,17 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
    * Offline light overrides also retain per-instance edit passes. */
   std::set<std::pair<string, string>> buckets;
   std::set<string> global_buckets;
+  int unbound_edit_states = 0;
   for (const auto &request : graph.edits) {
     if (request.path.empty() ||
         !STREQ(request.path.front()->owner_node().idname, "LPENodeLight")) continue;
     const auto &source = request.path.front()->owner_node();
     const string path_key = sampling_key(request.path);
-    for (const string &instance : budget_light_instances(source, status.has_dynamic_edits)) {
+    bool dynamic_instances = false;
+    const auto instances = budget_light_instances(source, dynamic_instances);
+    status.has_dynamic_edits |= dynamic_instances;
+    const size_t first_edit = edits.size();
+    for (const string &instance : instances) {
       if (buckets.emplace(path_key, instance).second) {
         append(edits, compile(request.path));
       }
@@ -993,10 +1004,16 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
         append(edits, compile({&source.output_socket(0)}));
       }
     }
+    if (dynamic_instances) {
+      unbound_edit_states += int(edits.size() - first_edit);
+    }
   }
   status.lighting_states = int(lighting.size());
   status.mask_states = int(masks.size());
   status.render_edit_states = int(edits.size());
+  status.render_budget.minimum = status.states() - status.render_budget.unbound_shadows -
+                                 unbound_edit_states;
+  status.render_budget.dynamic_edits = status.has_dynamic_edits;
   status.viewport_lighting_states = status.lighting_states;
   status.viewport_mask_states = status.mask_states;
   status.viewport_edit_states = status.render_edit_states;
@@ -1004,7 +1021,8 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
 }
 
 blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
-                                                 const blender::Scene *scene)
+                                                 const blender::Scene *scene,
+                                                 const blender::ViewLayer *active_layer)
 {
   tree.ensure_topology_cache();
   string error;
@@ -1014,7 +1032,8 @@ blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
     const blender::Scene *source = DEG_get_original(scene);
     bool deep_output = scene->r.im_format.imtype == blender::R_IMF_IMTYPE_DEEP_EXR;
     for (const blender::ViewLayer &layer : source->view_layers) {
-      if (layer.lpe_node_tree == DEG_get_original(&tree) &&
+      if ((!active_layer || STREQ(active_layer->name, layer.name)) &&
+          layer.lpe_node_tree == DEG_get_original(&tree) &&
           !blender::RE_scene_deep_exr_passes(*source, *source, layer).empty()) {
         deep_output = true;
         break;
@@ -1022,13 +1041,14 @@ blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
     }
     status.independent_photon = lpe_independent_photon_budget(*scene, false, deep_output);
   }
-  const auto native = graph_state_counts(graph, 0);
-  const auto photon = graph_state_counts(graph, 1);
-  status.native_states = native.states();
-  status.photon_states = photon.states();
+  if (status.independent_photon) {
+    status.render_budget = graph_state_counts(graph, 0).render_budget;
+    status.photon_budget = graph_state_counts(graph, 1).render_budget;
+  }
   string viewport_error;
   const LPEGraph viewport_graph = compile_lpe_graph(tree, viewport_error, true);
   const auto viewport_counts = graph_state_counts(viewport_graph);
+  status.viewport_budget = viewport_counts.render_budget;
   status.viewport_lighting_states = viewport_counts.lighting_states;
   status.viewport_mask_states = viewport_counts.mask_states;
   if (error.empty()) error = status.error;
@@ -1106,17 +1126,18 @@ bool validate_lpe_state_budget(const LPEGraph &graph,
                                const size_t edit_states,
                                const bool independent_photon)
 {
-  /* Each sampling phase has its own 64-bit active-state mask in the kernel. */
+  /* A shadow route occupies a state only when its source, caster and receiver all
+   * resolve in the evaluated scene. sync_lpe checks the budget when installing it. */
   if (independent_photon) {
     for (const int phase : {0, 1}) {
-      const auto counts = graph_state_counts(graph, phase);
+      const auto counts = graph_state_counts(graph, phase, false);
       if (!counts.error.empty()) {
         error = counts.error;
         return false;
       }
-      if (counts.states() > int(LPE_MAX_STATES)) {
+      if (counts.render_budget.minimum > int(LPE_MAX_STATES)) {
         error = "View Layer \"" + string(view_layer_name) + "\" " + (phase ? "photon" : "native") +
-                " phase requires " + std::to_string(counts.states()) +
+                " phase requires " + std::to_string(counts.render_budget.minimum) +
                 " matcher states; limit is 64 per phase. "
                 "Reduce Repeat iterations or connected outputs.";
         return false;
@@ -1125,7 +1146,7 @@ bool validate_lpe_state_budget(const LPEGraph &graph,
     return true;
   }
   /* edit_states already covers every connected edit path; do not count them again. */
-  const auto counts = graph_state_counts(graph);
+  const auto counts = graph_state_counts(graph, -1, false);
   if (!counts.error.empty()) {
     error = counts.error;
     return false;
@@ -1745,7 +1766,81 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         add_path(edit.path, edit.name, edit.light);
     }
 
-    if (matcher_phase != 1 && !graph.shadows.empty()) {
+    bool has_active_shadow = false;
+    for (size_t i = 0; matcher_phase != 1 && i < graph.shadows.size() && error.empty(); i++) {
+      const auto &path = graph.shadows[i];
+      KernelLPEState rule = {};
+      rule.flags = LPE_SHADOW;
+      rule.pass_offset = 0;
+      const int caster_offset = int(film.lpe_selections.size());
+      const bool material_casters = STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
+      std::set<std::pair<Object *, Shader *>> casters;
+      for (size_t j = 1; j + 1 < path.size(); j++) {
+        const auto [offset, count] = select_ids(path[j]->owner_node(), material_casters, false);
+        for (int k = offset; k < offset + count; k++)
+          casters.emplace(film.lpe_selections[k].object, film.lpe_selections[k].shader);
+      }
+      film.lpe_selections.resize(caster_offset);
+      for (const auto &[object, shader] : casters)
+        film.lpe_selections.push_back({object, shader});
+      const int caster_count = int(casters.size());
+      const bool material_receiver = STREQ(path.back()->owner_node().idname, "LPENodeMaterial");
+      const auto [receiver_offset, receiver_count] = select_ids(
+          path.back()->owner_node(), material_receiver, false);
+      const blender::bNode &source = path.front()->owner_node();
+      int light_offset = 0, light_count = 0;
+      if (STREQ(source.idname, "LPENodeLight")) {
+        /* The object map contains only occurrences visible to this render or viewport. */
+        const auto selection = select_ids(source, false, true);
+        light_offset = selection.first;
+        light_count = selection.second;
+      }
+      else if (STREQ(source.idname, "LPENodeWorld")) {
+        const blender::World *world = view_layer.world_override ? view_layer.world_override :
+                                                                 b_scene->world;
+        light_offset = int(film.lpe_selections.size());
+        for (const auto &[key, object] : object_map.key_to_scene_data()) {
+          if (world && original_id(key.ob) == original_id(world)) {
+            const auto *background = dynamic_cast<const BackgroundLight *>(object->get_geometry());
+            if (background && background->get_use_mis()) {
+              film.lpe_selections.push_back({object, nullptr});
+            }
+          }
+        }
+        light_count = int(film.lpe_selections.size()) - light_offset;
+      }
+      else if (STREQ(source.idname, "LPENodeTotalLighting")) {
+        light_count = -1;
+      }
+      rule.selection_offset = caster_offset;
+      rule.selection_count = caster_count;
+      rule.selector = material_casters ? 2 : 1;
+      if (material_receiver)
+        rule.flags |= LPE_SHADOW_RECEIVER_MATERIAL;
+      rule.pad[0] = receiver_offset;
+      rule.pad[1] = receiver_count;
+      rule.light_offset = light_offset;
+      rule.light_count = light_count;
+      const string base = "__LPE_shadow_" + std::to_string(i);
+      /* Empty reference and blocked passes evaluate to neutral visibility. A disabled
+       * rule needs neither a shadow probe nor the active estimator's scene restrictions. */
+      if (!source.is_muted() && light_count != 0 && caster_count != 0 && receiver_count != 0) {
+        if (film.lpe_states.size() >= LPE_MAX_STATES) {
+          error = "Selected caster shadows exceed the 64 LPE state budget";
+          break;
+        }
+        has_active_shadow = true;
+        film.lpe_states.push_back(rule);
+        film.lpe_pass_names.push_back(ustring(base + "_blocked"));
+      }
+      for (const char *suffix : {"_reference", "_blocked"}) {
+        Pass *pass = scene->create_node<Pass>();
+        pass->set_type(PASS_LPE);
+        pass->set_name(ustring(base + suffix));
+        pass->set_mode(PassMode::NOISY);
+      }
+    }
+    if (has_active_shadow && error.empty()) {
       if (volume_media)
         error = "Selected caster shadows currently require a scene without participating media";
       for (const Object *object : scene->objects) {
@@ -1773,73 +1868,6 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
           if (shader->has_surface_bssrdf)
             error = "Selected caster shadows do not yet support subsurface receivers";
         }
-      }
-    }
-    for (size_t i = 0; matcher_phase != 1 && i < graph.shadows.size() && error.empty(); i++) {
-      const auto &path = graph.shadows[i];
-      KernelLPEState rule = {};
-      rule.flags = LPE_SHADOW;
-      rule.pass_offset = 0;
-      const int caster_offset = int(film.lpe_selections.size());
-      const bool material_casters = STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
-      std::set<std::pair<Object *, Shader *>> casters;
-      for (size_t j = 1; j + 1 < path.size(); j++) {
-        const auto [offset, count] = select_ids(path[j]->owner_node(), material_casters, false);
-        for (int k = offset; k < offset + count; k++)
-          casters.emplace(film.lpe_selections[k].object, film.lpe_selections[k].shader);
-      }
-      film.lpe_selections.resize(caster_offset);
-      for (const auto &[object, shader] : casters)
-        film.lpe_selections.push_back({object, shader});
-      const int caster_count = int(casters.size());
-      const bool material_receiver = STREQ(path.back()->owner_node().idname, "LPENodeMaterial");
-      const auto [receiver_offset, receiver_count] = select_ids(
-          path.back()->owner_node(), material_receiver, false);
-      int light_offset = 0, light_count = -1;
-      if (STREQ(path[0]->owner_node().idname, "LPENodeWorld")) {
-        const blender::World *world = view_layer.world_override ? view_layer.world_override :
-                                                                  b_scene->world;
-        light_offset = int(film.lpe_selections.size());
-        for (const auto &[key, object] : object_map.key_to_scene_data()) {
-          if (world && original_id(key.ob) == original_id(world)) {
-            const auto *background = dynamic_cast<const BackgroundLight *>(object->get_geometry());
-            if (background && !background->get_use_mis()) {
-              error = "World shadow selection requires Automatic or Manual World sampling";
-            }
-            film.lpe_selections.push_back({object, nullptr});
-          }
-        }
-        light_count = int(film.lpe_selections.size()) - light_offset;
-      }
-      else if (STREQ(path[0]->owner_node().idname, "LPENodeTotalLighting")) {
-        light_count = path[0]->owner_node().is_muted() ? 0 : -1;
-      }
-      else {
-        const auto selection = select_ids(path[0]->owner_node(), false, true);
-        light_offset = selection.first;
-        light_count = selection.second;
-      }
-      rule.selection_offset = caster_offset;
-      rule.selection_count = caster_count;
-      rule.selector = material_casters ? 2 : 1;
-      if (material_receiver)
-        rule.flags |= LPE_SHADOW_RECEIVER_MATERIAL;
-      rule.pad[0] = receiver_offset;
-      rule.pad[1] = receiver_count;
-      rule.light_offset = light_offset;
-      rule.light_count = light_count;
-      if (film.lpe_states.size() >= LPE_MAX_STATES) {
-        error = "Selected caster shadows exceed the 64 LPE state budget";
-        break;
-      }
-      film.lpe_states.push_back(rule);
-      const string base = "__LPE_shadow_" + std::to_string(i);
-      film.lpe_pass_names.push_back(ustring(base + "_blocked"));
-      for (const char *suffix : {"_reference", "_blocked"}) {
-        Pass *pass = scene->create_node<Pass>();
-        pass->set_type(PASS_LPE);
-        pass->set_name(ustring(base + suffix));
-        pass->set_mode(PassMode::NOISY);
       }
     }
     for (const auto &[full_path, expression_index] : graph.masks) {

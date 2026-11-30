@@ -1833,7 +1833,7 @@ void BlenderSync::sync_world(blender::Depsgraph &b_depsgraph,
 
   blender::World *b_world = view_layer.world_override ? view_layer.world_override : b_scene->world;
 
-  const BlenderViewportParameters new_viewport_parameters(b_screen, b_v3d, use_developer_ui);
+  const BlenderViewportParameters new_viewport_parameters = lighting_parameters(b_screen, b_v3d);
 
   Shader *shader = scene->default_background;
 
@@ -1977,7 +1977,7 @@ void BlenderSync::sync_world(blender::Depsgraph &b_depsgraph,
   }
 
   background->set_use_shader(view_layer.use_background_shader ||
-                             viewport_parameters.use_custom_shader());
+                             new_viewport_parameters.use_custom_shader());
 
   background->set_lightgroup(
       ustring((b_world && b_world->lightgroup) ? b_world->lightgroup->name : ""));
