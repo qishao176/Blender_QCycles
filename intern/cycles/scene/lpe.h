@@ -5,6 +5,8 @@
 #pragma once
 
 #include <map>
+#include <memory>
+#include <set>
 #include <vector>
 #include <functional>
 
@@ -24,6 +26,7 @@ struct LPELightParameters {
   float exposure = 0.0f;
   float temperature = 6500.0f;
   bool use_temperature = false;
+  bool operator==(const LPELightParameters &) const = default;
 };
 
 /* An edit is evaluated against the sampling-time source, never against the
@@ -46,6 +49,7 @@ struct LPEEditTerm {
   std::vector<int> scene_operation_nodes;
   int output_node = 0;
   string output_item;
+  bool operator==(const LPEEditTerm &) const = default;
 };
 
 struct LPEExpression {
@@ -58,17 +62,36 @@ struct LPEExpression {
   bool scalar = false;
   string pass;
   std::vector<LPEEditTerm> edit_terms;
+  bool operator==(const LPEExpression &) const = default;
 };
 
 struct LPEOutput {
   string name;
   int expression = -1;
   int channels = 3;
+  bool operator==(const LPEOutput &) const = default;
+};
+
+/* Display-only graph rebinds share the validation result of their sampled shadow passes. */
+struct LPEShadowPreview {
+  std::set<string> active_references;
+  std::set<string> over_budget_references;
+  std::shared_ptr<const string> scene_error;
+
+  const char *error_for(const string &reference, const string *scene_message) const
+  {
+    if (over_budget_references.contains(reference)) {
+      return "LPE: Selected caster shadows exceed the 64 LPE state budget";
+    }
+    return scene_message && active_references.contains(reference) ? scene_message->c_str() : nullptr;
+  }
 };
 
 struct LPEProgram {
   /* Which output roots were compiled; independent of snapshot engine lifetime. */
   bool viewport = false;
+  string shadow_link_error;
+  std::shared_ptr<LPEShadowPreview> shadow_preview;
   bool viewer_denoising = false;
   /* Edits transform the sampled contribution. With sample clamping this is
    * post-clamp grading, not a prediction of a newly clamped physical render. */
@@ -88,6 +111,27 @@ struct LPEProgram {
    * the immutable program so its evaluator and expressions change together. */
   std::function<bool(const LPEProgram &, int, const OutputDriver::Tile &,
                      std::vector<float> &)> display_evaluate;
+
+  string shadow_preview_error() const
+  {
+    if (!shadow_link_error.empty()) {
+      return "LPE: " + shadow_link_error;
+    }
+    if (shadow_preview) {
+      const auto scene_error = std::atomic_load(&shadow_preview->scene_error);
+      if (scene_error || !shadow_preview->over_budget_references.empty()) {
+        for (const LPEExpression &expr : expressions) {
+          if (expr.operation == LPEOperation::SHADOW_RATIO) {
+            const string &reference = expressions[expr.inputs[0]].pass;
+            if (const char *error = shadow_preview->error_for(reference, scene_error.get())) {
+              return error;
+            }
+          }
+        }
+      }
+    }
+    return {};
+  }
 
   const LPEOutput *find_display_output(const string &name) const
   {

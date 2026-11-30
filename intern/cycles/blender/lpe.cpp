@@ -8,7 +8,9 @@
 #include "scene/background.h"
 #include "scene/object.h"
 #include "scene/light.h"
+#include "scene/mesh.h"
 #include "scene/shader.h"
+#include "scene/shader_graph.h"
 
 #include "BKE_node_runtime.hh"
 #include "BKE_global.hh"
@@ -536,6 +538,9 @@ using UnionTerminalKey = std::pair<const blender::bNodeSocket *, int>;
 UnionTerminalKey union_terminal_key(const std::vector<const blender::bNodeSocket *> &path,
                                     const KernelLPEState &terminal)
 {
+  if (path.empty()) {
+    return {nullptr, terminal.flags};
+  }
   const auto *first = path.front();
   const bool has_source = lpe_is_light_source(first->owner_node()) ||
                           STREQ(first->identifier, "Emission");
@@ -608,6 +613,7 @@ bool rebind_lpe_program(LPEGraph &graph, const LPEProgram &sampled,
     }
   }
   graph.program->sampling_bindings = sampled.sampling_bindings;
+  graph.program->shadow_preview = sampled.shadow_preview;
   graph.program->sample_clamped = sampled.sample_clamped;
   return update_lpe_edit_terms(*graph.program, tree, error, clamp_missing);
 }
@@ -709,6 +715,10 @@ bool apply_lpe_lights(blender::Main &bmain, blender::bNodeTree &tree,
   for (const auto &request : graph.edits) {
     if (!selected(request)) continue;
     found_scope = true;
+    const blender::bNode &source = request.path.front()->owner_node();
+    if (source.is_muted()) {
+      continue;
+    }
     const auto &operations = scope.output ? request.operation_nodes : request.scene_operation_nodes;
     /* A pass-through or already-applied path has no light data to write. */
     if (std::none_of(operations.begin(), operations.end(), [&](const int identifier) {
@@ -728,7 +738,7 @@ bool apply_lpe_lights(blender::Main &bmain, blender::bNodeTree &tree,
       }
       for (const auto &child : collection->children) self(self, child.collection);
     };
-    for (const auto &[id, object] : selected_objects(request.path.front()->owner_node(), true, error)) {
+    for (const auto &[id, object] : selected_objects(source, true, error)) {
       if (object->type == blender::OB_LAMP) {
         objects[id] = object;
         direct_objects.insert(id->session_uid);
@@ -1053,6 +1063,7 @@ blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
   status.viewport_mask_states = viewport_counts.mask_states;
   if (error.empty()) error = status.error;
   if (viewport_error.empty()) viewport_error = viewport_counts.error;
+  if (viewport_error.empty()) viewport_error = viewport_graph.program->shadow_link_error;
   status.viewport_edit_states = viewport_counts.render_edit_states;
   status.has_dynamic_edits |= viewport_counts.has_dynamic_edits;
   for (const auto &request : graph.edits) {
@@ -1251,24 +1262,33 @@ void configure_lpe_preview(Film &film, std::shared_ptr<const LPEProgram> program
   }
 }
 
-bool update_lpe_preview_plan(Film &film, LPEGraph graph, const blender::bNodeTree &tree,
-                             bool *complete)
+LPEPreviewUpdate update_lpe_preview_plan(Film &film, LPEGraph graph, const blender::bNodeTree &tree)
 {
-  if (complete) *complete = false;
   const auto sampled = film.get_lpe_program();
-  if (!sampled) return false;
+  if (!sampled) return LPEPreviewUpdate::NeedsSampling;
   LPEGraph full = graph;
   full.program = std::make_shared<LPEProgram>(*graph.program);
   string error;
   if (rebind_lpe_program(full, *sampled, tree, error, true)) {
-    if (complete) *complete = true;
+    /* Rebinding preserves the sampled buffers and their shared shadow validation. Compare
+     * the resulting public outputs and image operations, including active Viewer errors. */
+    const LPEProgram &next = *full.program;
+    if (next.outputs == sampled->outputs && next.expressions == sampled->expressions &&
+        next.edit_previews == sampled->edit_previews && next.combined_terms == sampled->combined_terms &&
+        next.shadow_link_error == sampled->shadow_link_error &&
+        next.viewer_expression == sampled->viewer_expression &&
+        (next.viewer_expression < 0 || (next.viewer_node == sampled->viewer_node &&
+                                        next.viewer_denoising == sampled->viewer_denoising)))
+    {
+      return LPEPreviewUpdate::Unchanged;
+    }
     film.set_lpe_program(full.program);
     configure_lpe_preview(film, full.program, true);
-    return true;
+    return LPEPreviewUpdate::Changed;
   }
   /* New Viewer requirements need real samples. Never accept an empty/partial
    * plan as if the requested path were already available. */
-  return false;
+  return LPEPreviewUpdate::NeedsSampling;
 }
 
 void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
@@ -1285,6 +1305,16 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   }
   if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] sync preview=%d reset=%d program=%d edits=%zu\n", int(preview), int(scene->need_reset()), int(bool(scene->film->get_lpe_program())), graph.edits.size());
   Film &film = *scene->film;
+  if (preview && !film.get_lpe_program() && graph.program->expressions.empty() &&
+      graph.program->shadow_link_error.empty())
+  {
+    /* Attaching an empty tree or a Render Only graph adds no sampling requirements to native
+     * Combined. Keep an empty program as the baseline for subsequent display-only edits. */
+    if (parameter_tree) {
+      film.set_lpe_program(graph.program);
+    }
+    return;
+  }
   /* A Light Edit entry that does not resolve to any light is not an active edge:
    * drop it before comparing the sampled plan, otherwise merely wiring an empty
    * slot would restart the preview. Selecting a light in that slot later makes
@@ -1301,7 +1331,8 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       lpe_can_reuse_sampling(graph, lpe_synced_sampling_keys)) {
     LPEGraph candidate = graph;
     candidate.program = std::make_shared<LPEProgram>(*graph.program);
-    if (update_lpe_preview_plan(film, std::move(candidate), *parameter_tree)) {
+    if (update_lpe_preview_plan(film, std::move(candidate), *parameter_tree) !=
+        LPEPreviewUpdate::NeedsSampling) {
       if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] fast ok\n");
       return;
     }
@@ -1345,8 +1376,12 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   }
   scene->delete_nodes(old_raw);
   blender::bNodeTree *tree = b_view_layer.lpe_node_tree;
-  if (!tree)
+  if (!tree) {
+    lpe_synced_edits = 0;
+    lpe_synced_resident_keys.clear();
+    lpe_synced_sampling_keys.clear();
     return;
+  }
   if (graph.shadow_catcher) {
     /* Use the native split-path estimator and pass accessor, including its
      * normalization and transparent-film edges. No extra matcher states. */
@@ -1370,11 +1405,9 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     }
     return false;
   };
-  size_t volume_media = 0;
-  if (const Shader *world = scene->background->get_shader(scene))
-    volume_media += world->has_volume_connected ? 1 : 0;
-  for (const Object *object : scene->objects)
-    volume_media += has_volume(*object) ? 1 : 0;
+  if (preview && !graph.shadows.empty()) {
+    graph.program->shadow_preview = std::make_shared<LPEShadowPreview>();
+  }
   const auto validate_volume = [&](const bool mask, const LPESelection &selection) {
     if (mask) {
       error =
@@ -1385,10 +1418,37 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       film.lpe_volume_selections.push_back(selection);
     }
   };
+  enum class ShadowSelection { None, Caster, Receiver };
+  std::map<std::pair<const Shader *, ShadowSelection>, bool> shadow_materials;
+  const auto shadow_material_is_assigned = [&](const Shader *shader, const ShadowSelection role) {
+    auto [entry, inserted] = shadow_materials.try_emplace({shader, role}, false);
+    if (inserted) {
+      for (const Object *object : scene->objects) {
+        const Geometry *geometry = object->get_geometry();
+        if (!geometry || geometry->is_light() ||
+            (role == ShadowSelection::Caster &&
+             !(object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW)))
+        {
+          continue;
+        }
+        const auto &slots = geometry->get_used_shaders();
+        for (size_t slot = 0; slot < slots.size(); ++slot) {
+          if (slots[slot] == shader && (!geometry->is_mesh() ||
+                                        static_cast<const Mesh *>(geometry)->has_face_with_shader(slot)))
+          {
+            entry->second = true;
+            return true;
+          }
+        }
+      }
+    }
+    return entry->second;
+  };
   const auto select_ids = [&](const blender::bNode &node,
                               const bool material,
                               const bool lights_only,
-                              const bool mask = false) {
+                              const bool mask = false,
+                              const ShadowSelection shadow = ShadowSelection::None) {
     const int offset = int(film.lpe_selections.size());
     set<const blender::ID *> selected;
     for (const blender::bNodeSocket *socket : node.input_sockets()) {
@@ -1405,8 +1465,9 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     selected.erase(nullptr);
     if (material) {
       for (const auto &[id, shader] : shader_map.key_to_scene_data()) {
-        if (selected.contains(original_id(id))) {
-          if (shader->has_volume_connected)
+        if (selected.contains(original_id(id)) &&
+            (shadow == ShadowSelection::None || shadow_material_is_assigned(shader, shadow))) {
+          if (shadow == ShadowSelection::None && shader->has_volume_connected)
             validate_volume(mask, {nullptr, shader});
           film.lpe_selections.push_back({nullptr, shader});
         }
@@ -1415,7 +1476,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     else {
       for (const auto &[key, object] : object_map.key_to_scene_data()) {
         if (selection_matches_object(selected, key, *object, lights_only)) {
-          if (!lights_only && has_volume(*object))
+          if (!lights_only && shadow == ShadowSelection::None && has_volume(*object))
             validate_volume(mask, {object, nullptr});
           film.lpe_selections.push_back({object, nullptr});
         }
@@ -1423,25 +1484,6 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     }
     return std::pair(offset, int(film.lpe_selections.size()) - offset);
   };
-
-  /* A selected Material may belong only to objects with shadow visibility disabled.
-   * Resolve this once for all caster selections in the layer. */
-  set<const Node *> shadow_caster_materials;
-  if (std::any_of(graph.shadows.begin(), graph.shadows.end(), [](const auto &path) {
-        return STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
-      }))
-  {
-    for (const Object *object : scene->objects) {
-      const Geometry *geometry = object->get_geometry();
-      if (geometry && !geometry->is_light() &&
-          (object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW))
-      {
-        for (const Node *shader : geometry->get_used_shaders()) {
-          shadow_caster_materials.insert(shader);
-        }
-      }
-    }
-  }
 
   int matcher_phase = -1;
   const auto add_path = [&](const std::vector<const blender::bNodeSocket *> &path,
@@ -1730,6 +1772,59 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       update_lpe_edit_terms(*graph.program, *parameter_tree, error, preview);
   }
 
+  /* Objects and their required attributes are already synchronized. Use the same folded
+   * graph and emission estimate as the light sampler, including on the first viewport update. */
+  set<Shader *> estimated_shaders;
+  const auto estimate_emission = [&](Shader *shader) {
+    if (shader && shader->graph && !shader->graph->finalized &&
+        estimated_shaders.insert(shader).second)
+    {
+      shader->graph->simplify(scene);
+      shader->estimate_emission();
+    }
+    return shader;
+  };
+  const auto light_casts_shadow = [&](const Object *object) {
+    auto *light = dynamic_cast<Light *>(object->get_geometry());
+    if (!light || !light->get_cast_shadow() || light->is_portal_light() ||
+        is_zero(light->strength_for_object(object)))
+    {
+      return false;
+    }
+    if (light->is_background_light()) {
+      const Shader *world = estimate_emission(scene->background->get_shader(scene));
+      return light->get_use_mis() && world && !is_zero(world->emission_estimate);
+    }
+    estimate_emission(light->get_shader() ? light->get_shader() : scene->default_light);
+    return light->has_contribution(scene, object);
+  };
+  const auto global_light_casts_shadow = [&]() {
+    if (std::any_of(scene->objects.begin(), scene->objects.end(), light_casts_shadow)) {
+      return true;
+    }
+    /* A mesh light needs a sampled emissive material on at least one real face. Object bounds
+     * used by Object::usable_as_light() are only available during device update. */
+    for (const Object *object : scene->objects) {
+      const Geometry *geometry = object->get_geometry();
+      const uint bsdf_visibility = PATH_RAY_VISIBILITY_DIFFUSE | PATH_RAY_VISIBILITY_GLOSSY |
+                                   PATH_RAY_VISIBILITY_TRANSMIT | PATH_RAY_VISIBILITY_VOLUME_SCATTER;
+      if (!geometry || !geometry->is_mesh() || !(object->get_visibility() & bsdf_visibility)) {
+        continue;
+      }
+      const auto *mesh = static_cast<const Mesh *>(geometry);
+      const auto &shaders = mesh->get_used_shaders();
+      for (size_t slot = 0; slot < shaders.size(); ++slot) {
+        const Shader *shader = estimate_emission(static_cast<Shader *>(shaders[slot]));
+        if (shader && shader->emission_sampling != EMISSION_SAMPLING_NONE &&
+            mesh->has_face_with_shader(slot)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  std::optional<bool> global_shadow_source;
+
   for (int program = 0; program < (film.lpe_independent_photon ? 2 : 1); ++program) {
     matcher_phase = film.lpe_independent_photon ? program : -1;
     if (program == 1) {
@@ -1785,122 +1880,6 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         add_path(edit.path, edit.name, edit.light);
     }
 
-    bool has_active_shadow = false;
-    for (size_t i = 0; matcher_phase != 1 && i < graph.shadows.size() && error.empty(); i++) {
-      const auto &path = graph.shadows[i];
-      KernelLPEState rule = {};
-      rule.flags = LPE_SHADOW;
-      rule.pass_offset = 0;
-      const int caster_offset = int(film.lpe_selections.size());
-      const bool material_casters = STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
-      std::set<std::pair<Object *, Shader *>> casters;
-      for (size_t j = 1; j + 1 < path.size(); j++) {
-        const auto [offset, count] = select_ids(path[j]->owner_node(), material_casters, false);
-        for (int k = offset; k < offset + count; k++) {
-          const LPESelection &selection = film.lpe_selections[k];
-          const bool visible = selection.object ?
-                                   (selection.object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) != 0 :
-                                   shadow_caster_materials.contains(selection.shader);
-          if (visible) {
-            casters.emplace(selection.object, selection.shader);
-          }
-        }
-      }
-      film.lpe_selections.resize(caster_offset);
-      for (const auto &[object, shader] : casters)
-        film.lpe_selections.push_back({object, shader});
-      const int caster_count = int(casters.size());
-      const bool material_receiver = STREQ(path.back()->owner_node().idname, "LPENodeMaterial");
-      const auto [receiver_offset, receiver_count] = select_ids(
-          path.back()->owner_node(), material_receiver, false);
-      const blender::bNode &source = path.front()->owner_node();
-      int light_offset = 0, light_count = 0;
-      bool source_casts_shadow = false;
-      if (STREQ(source.idname, "LPENodeLight")) {
-        /* The object map contains only occurrences visible to this render or viewport. */
-        const auto selection = select_ids(source, false, true);
-        light_offset = selection.first;
-        light_count = selection.second;
-        for (int k = light_offset; k < light_offset + light_count; k++) {
-          const Object *object = film.lpe_selections[k].object;
-          const auto *light = dynamic_cast<const Light *>(object->get_geometry());
-          if (light && light->get_cast_shadow() && !light->is_portal_light() &&
-              !is_zero(light->strength_for_object(object)))
-          {
-            source_casts_shadow = true;
-            break;
-          }
-        }
-      }
-      else if (STREQ(source.idname, "LPENodeWorld")) {
-        const blender::World *world = view_layer.world_override ? view_layer.world_override :
-                                                                 b_scene->world;
-        light_offset = int(film.lpe_selections.size());
-        for (const auto &[key, object] : object_map.key_to_scene_data()) {
-          if (world && original_id(key.ob) == original_id(world)) {
-            const auto *background = dynamic_cast<const BackgroundLight *>(object->get_geometry());
-            if (background && background->get_use_mis()) {
-              film.lpe_selections.push_back({object, nullptr});
-              source_casts_shadow |= background->get_cast_shadow();
-            }
-          }
-        }
-        light_count = int(film.lpe_selections.size()) - light_offset;
-      }
-      else if (STREQ(source.idname, "LPENodeTotalLighting")) {
-        light_count = -1;
-        /* The wildcard also includes emissive geometry. */
-        source_casts_shadow = true;
-      }
-      rule.selection_offset = caster_offset;
-      rule.selection_count = caster_count;
-      rule.selector = material_casters ? 2 : 1;
-      if (material_receiver)
-        rule.flags |= LPE_SHADOW_RECEIVER_MATERIAL;
-      rule.pad[0] = receiver_offset;
-      rule.pad[1] = receiver_count;
-      rule.light_offset = light_offset;
-      rule.light_count = light_count;
-      const string base = "__LPE_shadow_" + std::to_string(i);
-      /* Empty reference and blocked passes evaluate to neutral visibility. A disabled
-       * rule needs neither a shadow probe nor the active estimator's scene restrictions. */
-      if (!source.is_muted() && source_casts_shadow && caster_count != 0 && receiver_count != 0) {
-        if (film.lpe_states.size() >= LPE_MAX_STATES) {
-          error = "Selected caster shadows exceed the 64 LPE state budget";
-          break;
-        }
-        has_active_shadow = true;
-        film.lpe_states.push_back(rule);
-        film.lpe_pass_names.push_back(ustring(base + "_blocked"));
-      }
-      for (const char *suffix : {"_reference", "_blocked"}) {
-        Pass *pass = scene->create_node<Pass>();
-        pass->set_type(PASS_LPE);
-        pass->set_name(ustring(base + suffix));
-        pass->set_mode(PassMode::NOISY);
-      }
-    }
-    if (has_active_shadow && error.empty()) {
-      if (volume_media)
-        error = "Selected caster shadows currently require a scene without participating media";
-      for (const Object *object : scene->objects) {
-        if (object->get_blocker_shadow_set() ||
-            object->get_shadow_set_membership() != LIGHT_LINK_MASK_ALL)
-          error = "Selected caster shadows do not yet support shadow linking";
-        if (object->get_is_shadow_catcher() && object->get_geometry() &&
-            object->get_geometry()->is_mesh())
-          error =
-              "Selected caster shadows must be evaluated independently of native Shadow Catcher "
-              "objects";
-        if (!scene->integrator->get_use_photon_caustics() &&
-            (object->get_is_caustics_caster() || object->get_is_caustics_receiver()))
-          error = "Selected caster shadows do not yet support native MNEE caustic objects";
-        if (!object->get_geometry())
-          continue;
-        if (object->get_geometry()->is_hair() || object->get_geometry()->is_pointcloud())
-          error = "Selected caster shadows currently support mesh occluders";
-      }
-    }
     for (const auto &[full_path, expression_index] : graph.masks) {
       if (matcher_phase == 1)
         continue;
@@ -1937,6 +1916,105 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       pass->set_type(PASS_AOV_VALUE);
       pass->set_name(ustring(name));
       pass->set_mode(PassMode::NOISY);
+    }
+    /* Install optional shadow probes after the mandatory path and mask states. */
+    for (size_t i = 0; matcher_phase != 1 && i < graph.shadows.size() && error.empty(); i++) {
+      const auto &path = graph.shadows[i];
+      KernelLPEState rule = {};
+      rule.flags = LPE_SHADOW;
+      rule.pass_offset = 0;
+      const int caster_offset = int(film.lpe_selections.size());
+      const bool material_casters = STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
+      std::set<std::pair<Object *, Shader *>> casters;
+      for (size_t j = 1; j + 1 < path.size(); j++) {
+        const auto [offset, count] = select_ids(
+            path[j]->owner_node(), material_casters, false, false, ShadowSelection::Caster);
+        for (int k = offset; k < offset + count; k++) {
+          const LPESelection &selection = film.lpe_selections[k];
+          if (!selection.object || (selection.object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW)) {
+            casters.emplace(selection.object, selection.shader);
+          }
+        }
+      }
+      film.lpe_selections.resize(caster_offset);
+      for (const auto &[object, shader] : casters)
+        film.lpe_selections.push_back({object, shader});
+      const int caster_count = int(casters.size());
+      const bool material_receiver = STREQ(path.back()->owner_node().idname, "LPENodeMaterial");
+      const auto [receiver_offset, receiver_count] = select_ids(
+          path.back()->owner_node(), material_receiver, false, false, ShadowSelection::Receiver);
+      const blender::bNode &source = path.front()->owner_node();
+      int light_offset = 0, light_count = 0;
+      bool source_casts_shadow = false;
+      if (STREQ(source.idname, "LPENodeLight")) {
+        /* The object map contains only occurrences visible to this render or viewport. */
+        const auto selection = select_ids(source, false, true);
+        light_offset = selection.first;
+        light_count = selection.second;
+        for (int k = light_offset; k < light_offset + light_count; k++) {
+          const Object *object = film.lpe_selections[k].object;
+          if (light_casts_shadow(object)) {
+            source_casts_shadow = true;
+            break;
+          }
+        }
+      }
+      else if (STREQ(source.idname, "LPENodeWorld")) {
+        const blender::World *world = view_layer.world_override ? view_layer.world_override :
+                                                                 b_scene->world;
+        light_offset = int(film.lpe_selections.size());
+        for (const auto &[key, object] : object_map.key_to_scene_data()) {
+          if (world && original_id(key.ob) == original_id(world)) {
+            const auto *background = dynamic_cast<const BackgroundLight *>(object->get_geometry());
+            if (background && background->get_use_mis()) {
+              film.lpe_selections.push_back({object, nullptr});
+              source_casts_shadow |= light_casts_shadow(object);
+            }
+          }
+        }
+        light_count = int(film.lpe_selections.size()) - light_offset;
+      }
+      else if (STREQ(source.idname, "LPENodeTotalLighting")) {
+        light_count = -1;
+        if (!global_shadow_source.has_value()) {
+          global_shadow_source = global_light_casts_shadow();
+        }
+        source_casts_shadow = *global_shadow_source;
+      }
+      rule.selection_offset = caster_offset;
+      rule.selection_count = caster_count;
+      rule.selector = material_casters ? 2 : 1;
+      if (material_receiver)
+        rule.flags |= LPE_SHADOW_RECEIVER_MATERIAL;
+      rule.pad[0] = receiver_offset;
+      rule.pad[1] = receiver_count;
+      rule.light_offset = light_offset;
+      rule.light_count = light_count;
+      const string base = "__LPE_shadow_" + std::to_string(i);
+      /* Empty reference and blocked passes evaluate to neutral visibility. A disabled
+       * rule needs neither a shadow probe nor the active estimator's scene restrictions. */
+      if (!source.is_muted() && source_casts_shadow && caster_count != 0 && receiver_count != 0) {
+        if (film.lpe_states.size() >= LPE_MAX_STATES) {
+          if (!preview) {
+            error = "Selected caster shadows exceed the 64 LPE state budget";
+            break;
+          }
+          graph.program->shadow_preview->over_budget_references.insert(base + "_reference");
+        }
+        else {
+          if (preview) {
+            graph.program->shadow_preview->active_references.insert(base + "_reference");
+          }
+          film.lpe_states.push_back(rule);
+          film.lpe_pass_names.push_back(ustring(base + "_blocked"));
+        }
+      }
+      for (const char *suffix : {"_reference", "_blocked"}) {
+        Pass *pass = scene->create_node<Pass>();
+        pass->set_type(PASS_LPE);
+        pass->set_name(ustring(base + suffix));
+        pass->set_mode(PassMode::NOISY);
+      }
     }
     if (program == 1) {
       film.lpe_states.swap(film.photon_lpe_states);

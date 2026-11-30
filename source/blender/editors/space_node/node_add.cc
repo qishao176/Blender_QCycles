@@ -739,7 +739,12 @@ static wmOperatorStatus node_add_object_exec(bContext *C, wmOperator *op)
 
   bke::node_set_active(*ntree, *object_node);
   BKE_main_ensure_invariants(*bmain, ntree->id);
-  DEG_relations_tag_update(bmain);
+  if (lpe) {
+    DEG_relations_tag_update_for_lpe(bmain);
+  }
+  else {
+    DEG_relations_tag_update(bmain);
+  }
 
   return OPERATOR_FINISHED;
 }

@@ -75,6 +75,9 @@ class Mesh : public Geometry {
     return triangles.size() / 3;
   }
 
+  /* Material slots can exist without a face. Check both regular and untessellated faces. */
+  bool has_face_with_shader(const size_t slot) const;
+
   /* Mesh SubdFace */
   struct SubdFace {
     int start_corner;

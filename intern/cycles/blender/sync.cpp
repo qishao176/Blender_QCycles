@@ -405,7 +405,7 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
 
   sync_scene_attributes();
   sync_view_layer(b_view_layer);
-  sync_integrator(b_view_layer, background, denoise_device_info);
+  sync_integrator(b_view_layer, background, denoise_device_info, !lpe_graph.program->expressions.empty());
   sync_film(b_view_layer, b_screen, b_v3d, deep_output.needed());
   sync_shaders(b_depsgraph, b_screen, b_v3d, auto_refresh_update, frame_update);
   sync_images();
@@ -438,7 +438,8 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
 
 void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
                                   bool background,
-                                  const DeviceInfo &denoise_device_info)
+                                  const DeviceInfo &denoise_device_info,
+                                  const bool has_lpe_expressions)
 {
   blender::PointerRNA scene_rna_ptr = RNA_id_pointer_create(&b_scene->id);
   blender::PointerRNA cscene = RNA_pointer_get(&scene_rna_ptr, "cycles");
@@ -680,7 +681,7 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   /* Only update denoiser parameters if the denoiser is actually used. This allows to tweak
    * denoiser parameters before enabling it without render resetting on every change. The downside
    * is that the interface and the integrator are technically out of sync. */
-  if (denoise_params.use || (!background && b_view_layer.lpe_node_tree)) {
+  if (denoise_params.use || (!background && (!lpe_synced_scene || has_lpe_expressions))) {
     integrator->set_denoiser_type(denoise_params.type);
     integrator->set_denoise_use_gpu(denoise_params.use_gpu);
     integrator->set_denoise_start_sample(denoise_params.start_sample);

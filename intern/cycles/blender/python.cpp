@@ -39,12 +39,15 @@
 #include "util/types.h"
 
 #include "GPU_state.hh"
+#include "IMB_colormanagement.hh"
 #include "IMB_imbuf_types.hh"
 #include "RE_lpe.hh"
 #include "RE_pipeline.h"
 #include "RNA_define.hh"
 
 #include "DNA_screen_types.h"
+#include "DNA_image_types.h"
+#include "DNA_scene_types.h"
 
 #include "scene/osl.h"
 #include "session/display_driver.h"
@@ -1258,19 +1261,20 @@ static PyObject *vcm_fallback_reason_func(PyObject * /*self*/, PyObject *arg)
   return PyUnicode_FromString(reason ? reason : "");
 }
 
-static PyObject *query_render_layer_func(PyObject *, PyObject *args)
+static PyObject *query_render_source_func(PyObject *, PyObject *args)
 {
-  PyObject *scene_ptr, *image_ptr;
+  PyObject *scene_ptr, *image_ptr, *user_ptr;
   int index;
-  if (!PyArg_ParseTuple(args, "OOi", &scene_ptr, &image_ptr, &index)) {
+  if (!PyArg_ParseTuple(args, "OOiO", &scene_ptr, &image_ptr, &index, &user_ptr)) {
     return nullptr;
   }
   auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(scene_ptr));
   auto *image = static_cast<blender::Image *>(PyLong_AsVoidPtr(image_ptr));
+  auto *user = static_cast<blender::ImageUser *>(PyLong_AsVoidPtr(user_ptr));
   if (PyErr_Occurred()) {
     return nullptr;
   }
-  if (!scene || !image || index < 0) {
+  if (!scene || !image || !user || index < 0) {
     Py_RETURN_NONE;
   }
   blender::RenderResult *result = blender::BKE_image_acquire_renderresult(scene, image);
@@ -1288,8 +1292,14 @@ static PyObject *query_render_layer_func(PyObject *, PyObject *args)
       layer = static_cast<const blender::RenderLayer *>(
           blender::BLI_findlink(&result->layers, index - int(combined)));
     }
-    if (layer) {
-      name = PyUnicode_FromString(layer->name);
+    const int view_index = blender::BKE_image_is_stereo(image) &&
+                                   (user->flag & blender::IMA_SHOW_STEREO) ?
+                               user->multiview_eye :
+                               user->view;
+    const auto *selected = static_cast<const blender::RenderView *>(
+        blender::BLI_findlink(&result->views, view_index));
+    if (layer && selected) {
+      name = Py_BuildValue("(ss)", layer->name, selected->name);
     }
   }
   blender::BKE_image_release_renderresult(scene, image, result);
@@ -1297,6 +1307,68 @@ static PyObject *query_render_layer_func(PyObject *, PyObject *args)
     Py_RETURN_NONE;
   }
   return name;
+}
+
+/* The GPU fold and background publisher run outside the UI thread. Copy the native display
+ * processor while the scene is available; subsequent pixel transforms need no Blender IDs. */
+static constexpr char query_processor_capsule[] = "cycles.query_display_processor";
+
+static void query_display_free(PyObject *capsule)
+{
+  delete static_cast<blender::ColormanageProcessor *>(
+      PyCapsule_GetPointer(capsule, query_processor_capsule));
+}
+
+static PyObject *query_display_processor_func(PyObject *, PyObject *arg)
+{
+  auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(arg));
+  if (!scene || PyErr_Occurred()) {
+    if (!PyErr_Occurred()) {
+      PyErr_SetString(PyExc_ValueError, "A scene is required for the query preview");
+    }
+    return nullptr;
+  }
+  auto processor = std::make_unique<blender::ColormanageProcessor>(
+      blender::ColormanageProcessor::display_processor_new(&scene->view_settings,
+                                                           &scene->display_settings));
+  PyObject *capsule = PyCapsule_New(processor.get(), query_processor_capsule, query_display_free);
+  if (!capsule) {
+    return nullptr;
+  }
+  processor.release();
+  float luma[3];
+  blender::IMB_colormanagement_get_luminance_coefficients(luma);
+  return Py_BuildValue("(N(fff))", capsule, luma[0], luma[1], luma[2]);
+}
+
+static PyObject *query_display_apply_func(PyObject *, PyObject *args)
+{
+  PyObject *capsule, *image;
+  if (!PyArg_ParseTuple(args, "OO", &capsule, &image)) {
+    return nullptr;
+  }
+  auto *processor = static_cast<blender::ColormanageProcessor *>(
+      PyCapsule_GetPointer(capsule, query_processor_capsule));
+  if (!processor) {
+    return nullptr;
+  }
+  Py_buffer buffer;
+  if (PyObject_GetBuffer(image, &buffer, PyBUF_C_CONTIGUOUS | PyBUF_WRITABLE | PyBUF_FORMAT) < 0) {
+    return nullptr;
+  }
+  if (buffer.ndim != 3 || buffer.shape[2] != 3 || strcmp(buffer.format, "f") != 0 ||
+      buffer.shape[0] > INT_MAX || buffer.shape[1] > INT_MAX)
+  {
+    PyBuffer_Release(&buffer);
+    PyErr_SetString(PyExc_ValueError, "Expected a contiguous float32 RGB image");
+    return nullptr;
+  }
+  Py_BEGIN_ALLOW_THREADS;
+  processor->apply(
+      static_cast<float *>(buffer.buf), int(buffer.shape[1]), int(buffer.shape[0]), 3, false);
+  Py_END_ALLOW_THREADS;
+  PyBuffer_Release(&buffer);
+  Py_RETURN_NONE;
 }
 
 /* The diagnostic process owns a single CPU render and reads back sparse rows after join. */
@@ -1460,7 +1532,9 @@ static PyObject *query_gpu_poll(PyObject *, PyObject *args)
 }
 
 static PyMethodDef methods[] = {
-    {"query_render_layer", query_render_layer_func, METH_VARARGS, nullptr},
+    {"query_render_source", query_render_source_func, METH_VARARGS, nullptr},
+    {"query_display_processor", query_display_processor_func, METH_O, nullptr},
+    {"query_display_apply", query_display_apply_func, METH_VARARGS, nullptr},
     {"query_gpu_ready", query_gpu_ready, METH_O, nullptr},
     {"photon_viewport_probe", photon_viewport_probe, METH_O, nullptr},
     {"query_gpu_submit", query_gpu_submit, METH_VARARGS, nullptr},

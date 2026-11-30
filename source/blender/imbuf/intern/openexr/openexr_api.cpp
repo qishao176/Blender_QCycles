@@ -1005,7 +1005,7 @@ bool IMB_exr_save_deep_layers(const std::vector<DeepEXRLayer> &layers,
                               const bool contribution, const bool has_display_window,
                               const int display_size[2], const int display_offset[2],
                               const int data_offset[2],
-                              float depth_tolerance, float alpha_tolerance)
+                              float depth_tolerance, float alpha_tolerance, const double ppm[2])
 {
   if (layers.empty()) return false;
   for (const auto &layer : layers) {
@@ -1019,6 +1019,9 @@ bool IMB_exr_save_deep_layers(const std::vector<DeepEXRLayer> &layers,
   if (!BLI_file_ensure_parent_dir_exists(filepath)) return false;
   try {
     Header header(width, height);
+    if (ppm) {
+      openexr_header_metadata_pixelinfo(&header, ppm);
+    }
     if (has_display_window) {
       header.displayWindow() = Box2i(V2i(display_offset[0], display_offset[1]),
           V2i(display_offset[0] + display_size[0] - 1,

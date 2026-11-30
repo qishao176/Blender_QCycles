@@ -99,7 +99,8 @@ class BlenderSync {
                           blender::Depsgraph &b_depsgraph);
   void sync_integrator(blender::ViewLayer &b_view_layer,
                        bool background,
-                       const DeviceInfo &denoise_device_info);
+                       const DeviceInfo &denoise_device_info,
+                       bool has_lpe_expressions);
   void sync_scene_attributes();
   void sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph);
   uint64_t lpe_synced_revision = 0;

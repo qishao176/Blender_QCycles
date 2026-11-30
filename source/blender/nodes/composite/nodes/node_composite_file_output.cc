@@ -553,7 +553,7 @@ class FileOutputOperation : public NodeOperation {
           format.depth == R_IMF_CHAN_DEPTH_16, storage.deep_output_mode == 1,
           deep_data->has_display_window, deep_data->display_size, deep_data->display_offset,
           deep_data->data_offset, format.deep_merge_tolerance,
-          format.deep_alpha_merge_tolerance))
+          format.deep_alpha_merge_tolerance, deep_data->ppm))
     {
       const std::string message = fmt::format("Failed to write Deep EXR: {}", image_path);
       this->add_warning(nodes::NodeWarningType::Error, message);

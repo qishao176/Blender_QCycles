@@ -25,6 +25,18 @@ _previews = None
 _handlers = []
 
 
+def capture_route_ids():
+    # Cycles reports display names, and the worker's session UIDs belong to another process.
+    # Bind names to foreground IDs at synchronization time. Preserve ambiguity across edits.
+    result = {}
+    for kind, data in (('OBJECT', bpy.data.objects), ('MATERIAL', bpy.data.materials)):
+        ids = {}
+        for item in data:
+            ids[item.name] = None if item.name in ids else item.session_uid
+        result[kind] = ids
+    return result
+
+
 class Query:
     def __init__(self):
         self.target = None
@@ -40,6 +52,9 @@ class Query:
         self.process = None
         self.folder = None
         self.snapshot = None
+        self.snapshot_ids = self.route_ids = None
+        self.display_key = None
+        self.display_revision = 0
         self.scene_uid = None
         self.scene_revision = 0
         self.source_area_type = None
@@ -91,11 +106,13 @@ class Query:
         if self.folder:
             self.folder.cleanup()
             self.folder = self.snapshot = None
+        self.snapshot_ids = None
         self.request = {}
         if preserve and self.meta:
             self.message = 'Completed' if self.meta['done'] else 'Unfinished'
         else:
             self.meta.clear()
+            self.route_ids = None
             self.icons.clear()
             self.message = ''
             _previews.clear()
@@ -133,6 +150,8 @@ class Query:
                 raise RuntimeError('Could not save contribution query scene')
             staging.replace(snapshot)
             self.snapshot = snapshot
+            self.snapshot_ids = capture_route_ids()
+        self.route_ids = self.snapshot_ids
         self.remove_preview_files()
         self.serial += 1
         output = directory / ('preview-%d.npz' % self.serial)
@@ -168,6 +187,7 @@ class Query:
         self.serial += 1
         self.scene, self.layer = request['scene'], request['layer']
         self.request = request
+        self.route_ids = capture_route_ids()
         self.gpu = LiveGPUQuery(owner, request, context.scene)
         self.backend, self.message, self.pending = 'GPU', 'Sampling', 0
         redraw()
@@ -229,24 +249,41 @@ class Query:
         redraw()
 
 
-def query_view_layer(context, area):
+def query_render_source(context, area):
     if not area or area.type != 'IMAGE_EDITOR':
-        return context.view_layer
+        return context.view_layer, ''
     import _cycles
     space = area.spaces.active
     if not space.image or space.image.type != 'RENDER_RESULT':
-        return None
-    name = _cycles.query_render_layer(context.scene.as_pointer(), space.image.as_pointer(),
-                                      space.image_user.multilayer_layer)
-    return context.scene.view_layers.get(name) if name else None
+        return None, ''
+    user = space.image_user
+    source = _cycles.query_render_source(context.scene.as_pointer(), space.image.as_pointer(),
+                                         user.multilayer_layer, user.as_pointer())
+    if not source:
+        return None, ''
+    name, view = source
+    return context.scene.view_layers.get(name), view
+
+
+def query_display_key(scene):
+    view = scene.view_settings
+    balance = (view.white_balance_temperature, view.white_balance_tint) if view.use_white_balance else None
+    curves = None
+    if view.use_curve_mapping:
+        mapping = view.curve_mapping
+        curves = (mapping.tone, mapping.extend, tuple(mapping.black_level), tuple(mapping.white_level),
+                  tuple(tuple((point.handle_type, *point.location) for point in curve.points)
+                        for curve in mapping.curves))
+    return (scene.display_settings.display_device, view.view_transform, view.look,
+            view.exposure, view.gamma, balance, curves)
 
 
 def detected_gpu_ipr(context):
     from .engine import _query_viewports
     if not _query_viewports:
         return False
-    layer = query_view_layer(context, context.area)
-    if (not layer or context.scene.cycles.preview_pause or
+    layer, render_view = query_render_source(context, context.area)
+    if (not layer or render_view or context.scene.cycles.preview_pause or
             (context.scene.render.use_motion_blur and layer.use_motion_blur)):
         return False
     active = {(window, area): ready for (window, area, _), (_, uid, name, ready) in _query_viewports.items()
@@ -474,7 +511,8 @@ def compatible_viewport(ctx, job, check_geometry=True, owner_only=None):
     from .engine import _query_viewports
     scene = ctx.scene
     target_layer = scene.view_layers[job['layer']]
-    if scene.cycles.preview_pause or (scene.render.use_motion_blur and target_layer.use_motion_blur):
+    if job.get('render_view') or scene.cycles.preview_pause or (
+            scene.render.use_motion_blur and target_layer.use_motion_blur):
         return None
     mode = job.get('visibility', 'VIEWPORT' if 'view' in job else 'RENDER')
     entries = sorted(_query_viewports.items(), key=lambda entry: (not entry[1][3], entry[0] != _runtime.target))
@@ -747,9 +785,15 @@ def build_request(context, area, region):
     rt.source_area_type = area.type
     visibility = controls.visibility
     view_space = space if area.type == 'VIEW_3D' else None
-    layer = query_view_layer(context, area)
+    layer, render_view = query_render_source(context, area)
     if layer is None:
         return None
+    # Color-management edits notify the display without tagging the scene depsgraph.
+    display_key = query_display_key(scene)
+    if rt.display_key != display_key:
+        rt.display_key = display_key
+        rt.display_revision += 1
+        rt.snapshot = None
     scope = (scene.session_uid, layer.name, visibility, controls.device,
              view_space.as_pointer() if view_space else 0,
              bool(view_space and view_space.local_view),
@@ -769,7 +813,9 @@ def build_request(context, area, region):
         rt.visible_state, rt.visibility_key, rt.visibility_dirty = state, scope, False
     job = dict(scene=scene.name, layer=layer.name, samples=controls.samples,
                limit=controls.limit, device=controls.device, total_light=controls.mode == 'TOTAL',
-               visibility=visibility, visibility_revision=rt.visibility_revision)
+               visibility=visibility, visibility_revision=rt.visibility_revision, display_revision=rt.display_revision)
+    if render_view:
+        job['render_view'] = render_view
     if view_space and visibility == 'VIEWPORT':
         job['viewport_lighting'] = viewport_lighting(view_space)
     if scene.cycles.caustics_method == 'PHOTON':
@@ -1087,8 +1133,12 @@ def item_socket(node, index=0):
     return next(sock for sock in node.inputs if sock.identifier == identifier)
 
 
-def resolve(data, name):
-    matches = [item for item in data if item.name == name]
+def resolve(data, name, ids=None):
+    if ids is None:
+        matches = [item for item in data if item.name == name]
+    else:
+        uid = ids.get(name)
+        matches = [item for item in data if item.session_uid == uid]
     if len(matches) != 1:
         raise ValueError(tr('Missing or ambiguous datablock') + ': ' + name)
     return matches[0]
@@ -1105,16 +1155,19 @@ def unique_output_name(tree, base):
             return name
 
 
-def write_route(layer, row, material):
+def write_route(layer, row, material, source_ids=None):
+    object_ids = source_ids['OBJECT'] if source_ids is not None else None
+    material_ids = source_ids['MATERIAL'] if source_ids is not None else None
     specs = []
     for i, (kind, obj, mat, event, instance) in enumerate(row['path']):
         if i == 0 and kind == 'WORLD':
             specs.append(('LPENodeWorld', None, 'Photon' if row['photon'] else 'Total Light'))
         elif i == 0 and kind == 'LIGHT':
-            specs.append(('LPENodeLight', resolve(bpy.data.objects, obj),
+            specs.append(('LPENodeLight', resolve(bpy.data.objects, obj, object_ids),
                           'Photon' if row['photon'] else 'Total Light'))
         else:
-            data = resolve(bpy.data.materials, mat) if material else resolve(bpy.data.objects, obj)
+            data = (resolve(bpy.data.materials, mat, material_ids) if material else
+                    resolve(bpy.data.objects, obj, object_ids))
             output = ('Emission' if i == 0 else 'Total Light' if row.get('total_light') else
                       EVENTS[event & 255])
             specs.append(('LPENodeMaterial' if material else 'LPENodeObject', data, output))
@@ -1190,7 +1243,7 @@ class CYCLES_OT_query_add(Operator):
         try:
             # The rank and preview version can change between drawing the button and clicking it.
             row = json.loads(self.route) if self.route else rt.meta['rows'][self.index]
-            write_route(layer, row, self.material)
+            write_route(layer, row, self.material, rt.route_ids)
         except (KeyError, RuntimeError, ValueError) as error:
             self.report({'WARNING'}, str(error))
             return {'CANCELLED'}
@@ -1272,7 +1325,8 @@ class QueryPanel:
                     label = name or tr('Unknown')
                     if kind == 'LIGHT':
                         lamp_object = bpy.data.objects.get(obj)
-                        if lamp_object and lamp_object.type == 'LIGHT' and lamp_object.data.name != obj:
+                        if (lamp_object and lamp_object.type == 'LIGHT' and lamp_object.data.name != obj and
+                                (rt.route_ids is None or rt.route_ids['OBJECT'].get(obj) == lamp_object.session_uid)):
                             label += ' (' + lamp_object.data.name + ')'
                     if props.detail == 'FULL' and event:
                         family = tr(EVENTS.get(event & 255, 'Unknown'))

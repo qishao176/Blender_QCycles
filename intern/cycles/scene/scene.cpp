@@ -18,6 +18,7 @@
 #include "scene/hair.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
+#include "scene/lpe.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
 #include "scene/osl.h"
@@ -374,28 +375,68 @@ static void validate_lpe_volume_selections(Scene *scene, Progress &progress)
 
 /* Surface closure flags are available only after shader compilation. In a persistent
  * scene the corresponding flags at Blender synchronization can describe an older graph. */
-static void validate_lpe_shadow_surfaces(const Scene &scene, Progress &progress)
+static const char *lpe_shadow_surface_error(const Scene &scene)
 {
   for (const Object *object : scene.objects) {
     const Geometry *geometry = object->get_geometry();
     if (!geometry || geometry->is_light()) {
       continue;
     }
-    for (const Node *node : geometry->get_used_shaders()) {
-      const auto *shader = static_cast<const Shader *>(node);
-      if ((object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) &&
-          shader->get_use_transparent_shadow() && shader->has_surface_transparent)
-      {
-        progress.set_error("LPE: Selected caster shadows currently require opaque shadow "
-                           "surfaces; transparent shadow attribution is not supported");
-        return;
+    const auto &shaders = geometry->get_used_shaders();
+    for (size_t slot = 0; slot < shaders.size(); ++slot) {
+      const auto *shader = static_cast<const Shader *>(shaders[slot]);
+      const bool transparent = (object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) &&
+                               shader->get_use_transparent_shadow() &&
+                               shader->has_surface_transparent;
+      if (!transparent && !shader->has_surface_bssrdf && !shader->has_volume) {
+        continue;
       }
-      if (shader->has_surface_bssrdf) {
-        progress.set_error("LPE: Selected caster shadows do not yet support subsurface receivers");
-        return;
+      if (geometry->is_mesh() && !static_cast<const Mesh *>(geometry)->has_face_with_shader(slot)) {
+        continue;
       }
+      if (shader->has_volume) {
+        return "LPE: Selected caster shadows currently require a scene without participating media";
+      }
+      if (transparent) {
+        return "LPE: Selected caster shadows currently require opaque shadow "
+               "surfaces; transparent shadow attribution is not supported";
+      }
+      return "LPE: Selected caster shadows do not yet support subsurface receivers";
     }
   }
+  return nullptr;
+}
+
+static const char *lpe_shadow_scene_error(Scene &scene)
+{
+  const Shader *world = scene.background->get_shader(&scene);
+  if (world && world->has_volume) {
+    return "LPE: Selected caster shadows currently require a scene without participating media";
+  }
+  for (const Object *object : scene.objects) {
+    if (object->get_blocker_shadow_set() ||
+        object->get_shadow_set_membership() != LIGHT_LINK_MASK_ALL) {
+      return "LPE: Selected caster shadows do not yet support shadow linking";
+    }
+    const Geometry *geometry = object->get_geometry();
+    if (!geometry) {
+      continue;
+    }
+    if (!geometry->is_mesh() && geometry->has_volume) {
+      return "LPE: Selected caster shadows currently require a scene without participating media";
+    }
+    if (object->get_is_shadow_catcher() && geometry->is_mesh()) {
+      return "LPE: Selected caster shadows must be evaluated independently of native Shadow Catcher objects";
+    }
+    if (!scene.integrator->get_use_photon_caustics() &&
+        (object->get_is_caustics_caster() || object->get_is_caustics_receiver())) {
+      return "LPE: Selected caster shadows do not yet support native MNEE caustic objects";
+    }
+    if (geometry->is_hair() || geometry->is_pointcloud()) {
+      return "LPE: Selected caster shadows currently support mesh occluders";
+    }
+  }
+  return lpe_shadow_surface_error(scene);
 }
 
 /* Advisory only. Folded shader constants can be checked exactly; spatial inputs
@@ -845,11 +886,24 @@ void Scene::device_update(Device *device_, Progress &progress)
         return;
       }
     }
-    if (dscene.data.film.lpe_shadow_count) {
-      validate_lpe_shadow_surfaces(*this, progress);
-      if (progress.get_error()) {
+    /* Film can reuse its device buffers on a material-only update. Derive the count
+     * from the bound rules so an invalid -> valid edit re-enables the same viewport. */
+    const int shadow_count = std::count_if(
+        film->lpe_states.begin(), film->lpe_states.end(),
+        [](const KernelLPEState &state) { return (state.flags & LPE_SHADOW) != 0; });
+    if (shadow_count) {
+      const char *error = lpe_shadow_scene_error(*this);
+      const auto program = film->get_lpe_program();
+      if (error && (!program || !program->shadow_preview)) {
+        progress.set_error(error);
         return;
       }
+      if (program && program->shadow_preview) {
+        std::atomic_store(&program->shadow_preview->scene_error,
+                          error ? std::make_shared<const string>(error) : nullptr);
+      }
+      dscene.data.film.lpe_shadow_count = error ? 0 : shadow_count;
+      dscene.data.film.lpe_native_shadow_count = dscene.data.film.lpe_shadow_count;
     }
     validate_lpe_volume_selections(this, progress);
     if (progress.get_error()) {

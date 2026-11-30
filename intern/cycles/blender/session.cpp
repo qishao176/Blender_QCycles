@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0 */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include "BKE_main.hh"
 #include "BKE_path_templates.hh"
 #include "BKE_report.hh"
+#include "BKE_scene.hh"
 
 #include "device/device.h"
 
@@ -750,7 +752,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
 
         /* Set callback for deep EXR writing. */
         new_driver->set_write_callback(
-            [](const std::vector<std::vector<blender::DeepSample>> &deep_data,
+            [this](const std::vector<std::vector<blender::DeepSample>> &deep_data,
                int w,
                int h,
                const std::string &filepath,
@@ -768,10 +770,12 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
               const int display_size[2] = {display_width, display_height};
               const int display_offset[2] = {display_offset_x, display_offset_y};
               const int data_offset[2] = {data_offset_x, data_offset_y};
+              double ppm[2];
+              blender::BKE_scene_ppm_get(b_render, ppm);
               return blender::IMB_exr_save_deep_layers({{"Combined", &deep_data}},
                   w, h, filepath.c_str(), compression, use_half_float, false,
                   has_display_window, display_size, display_offset, data_offset,
-                  deep_merge_tolerance, deep_alpha_merge_tolerance);
+                  deep_merge_tolerance, deep_alpha_merge_tolerance, ppm);
             });
 
         session->set_deep_output_driver(std::move(new_driver));
@@ -879,6 +883,9 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
 
     session->start();
     session->wait();
+    /* A device failure during the final tile can stop the render thread before
+     * its next progress callback. Forward it before cancellation skips Deep finalization. */
+    check_and_report_session_error();
 
     if ((b_engine.flag & blender::RE_ENGINE_PREVIEW) == 0 && background && print_render_stats) {
       RenderStats stats;
@@ -971,20 +978,23 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
         }
       }
 
-      if (combined_data) {
+      if (combined_data && !deep_driver->has_resolved_beauty()) {
         deep_driver->set_beauty_buffer(combined_data, combined_w, combined_h);
       }
       /* Blender's Debug Sample Count pass is normalized by the active render sample limit.
        * Convert it back to absolute per-pixel counts before deep edge reconstruction. */
       const float sample_count_scale = max(float(session->params.samples), 1.0f);
-      if (sample_count_data) {
+      if (sample_count_data && !deep_driver->has_accumulated_tiles()) {
         deep_driver->set_sample_count_buffer(
             sample_count_data, sample_count_w, sample_count_h, sample_count_scale);
       }
 
       if (is_deep_exr_format) {
         if (!deep_driver->finalize_deep_output(direct_deep_filepath)) {
-          session->progress.set_error("Failed to write Deep EXR: " + direct_deep_filepath);
+          const string reason = session->device->have_error() ?
+                                    ": " + session->device->error_message() :
+                                    "";
+          session->progress.set_error("Failed to write Deep EXR: " + direct_deep_filepath + reason);
           check_and_report_session_error();
         }
         else {
@@ -1014,6 +1024,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
                 make_unique<blender::RenderDeepData>();
             converted_data->pixels = std::move(*processed_data);
             converted_data->passes = deep_driver->take_lpe_data();
+            std::copy_n(render_result->ppm, 2, converted_data->ppm);
 
             blender::RenderLayer *deep_layer = RE_GetRenderLayer(render_result, b_rlay_name.c_str());
             if (deep_layer) {
@@ -1025,6 +1036,12 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
               deep_layer->deep_height = deep_driver->get_height();
               deep_layer->deep_data_owned = true;
             }
+          }
+          else if (!session->progress.get_error()) {
+            session->progress.set_error(session->device->have_error() ?
+                                            session->device->error_message() :
+                                            "Failed to prepare Deep samples for compositor output");
+            check_and_report_session_error();
           }
         }
       }
@@ -1636,6 +1653,15 @@ void BlenderSession::update_status_progress()
   get_status(status, substatus);
   if (!background && session->progress.get_error()) {
     status = session->progress.get_error_message();
+  }
+  else if (!background && scene) {
+    const auto program = scene->film->get_lpe_program();
+    if (program) {
+      const string error = program->shadow_preview_error();
+      if (!error.empty()) {
+        status = error;
+      }
+    }
   }
   if (background && !substatus.empty()) {
     status += " | " + substatus;

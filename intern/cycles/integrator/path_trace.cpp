@@ -1420,6 +1420,33 @@ void PathTrace::write_tile_buffer(const RenderWork &render_work)
 
     get_deep_tile_pixels(beauty_pixels, has_beauty, sample_count_pixels, has_sample_count);
 
+    /* The raw Combined buffer includes the catcher as an ordinary object. Use the
+     * native, un-denoised camera matte for both tiled and single-tile Deep output. */
+    const bool has_catcher = device_scene_->data.film.deep_physical &&
+                             device_scene_->data.integrator.has_shadow_catcher;
+    if (has_catcher) {
+      const PathTraceTile tile(*this);
+      has_beauty = tile.get_pass_pixels(PASS_SHADOW_CATCHER_MATTE, 4, beauty_pixels.data());
+      const BufferParams &params = get_render_tile_params();
+      const bool opaque_background = params.use_approximate_shadow_catcher &&
+                                     !params.use_transparent_background;
+      deep_output_driver_->set_catcher_background(opaque_background);
+      if (has_beauty && opaque_background) {
+        /* Keep the final RGB and the shadow opacity before it is overlaid on the world. */
+        vector<float> matte(beauty_pixels.size());
+        has_beauty = tile.get_pass_pixels(PASS_SHADOW_CATCHER_MATTE, 4, matte.data(), false);
+        for (size_t i = 3; i < beauty_pixels.size(); i += 4) {
+          beauty_pixels[i] = matte[i];
+        }
+      }
+      if (!has_beauty) {
+        device_->set_error("Physical Deep: failed to read the shadow catcher matte");
+      }
+      if (has_beauty && !has_multiple_tiles) {
+        deep_output_driver_->set_beauty_buffer(beauty_pixels.data(), tile_size.x, tile_size.y);
+      }
+    }
+
     if (has_multiple_tiles) {
       deep_output_driver_->accumulate_tile(has_beauty ? beauty_pixels.data() : nullptr,
                                            has_sample_count ? sample_count_pixels.data() : nullptr,

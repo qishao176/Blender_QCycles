@@ -1307,7 +1307,7 @@ void rna_ViewLayer_lpe_node_tree_set(PointerRNA *ptr, const PointerRNA value, Re
 void rna_ViewLayer_lpe_node_tree_update(Main *bmain, Scene * /*active_scene*/, PointerRNA *ptr)
 {
   Scene *scene = reinterpret_cast<Scene *>(ptr->owner_id);
-  DEG_relations_tag_update(bmain);
+  DEG_relations_tag_update_for_lpe(bmain);
   DEG_id_tag_update(&scene->id, ID_RECALC_SYNC_TO_EVAL);
   BKE_ntree_update_tag_id_changed(bmain, &scene->id);
   BKE_main_ensure_invariants(*bmain);

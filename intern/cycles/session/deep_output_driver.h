@@ -113,6 +113,18 @@ class DeepOutputDriver {
   /* Set beauty buffer for uniform RGB and alpha normalization.
    * The buffer should contain RGBA floats, size = width * height * 4. */
   void set_beauty_buffer(const float *rgba_buffer, int width, int height);
+  bool has_resolved_beauty() const
+  {
+    return use_beauty_buffer_ || !pixel_written_.empty();
+  }
+  bool has_accumulated_tiles() const
+  {
+    return !pixel_written_.empty();
+  }
+  void set_catcher_background(const bool enabled)
+  {
+    catcher_background_ = enabled;
+  }
 
   /* Set per-pixel sample count buffer for hard-surface deep coverage reconstruction.
    * Blender's Debug Sample Count pass is normalized by the render sample limit, so
@@ -161,9 +173,10 @@ class DeepOutputDriver {
   vector<bool> lpe_output_exposure_;
   vector<vector<std::pair<int, float3>>> lpe_output_terms_;
   std::map<string, std::vector<std::vector<blender::DeepSample>>> lpe_cache_;
-  void populate_physical_samples(size_t pixel, const uchar *data, size_t local_pixel, float alpha);
+  void populate_physical_samples(size_t pixel, const uchar *data, size_t local_pixel, float4 rgba);
   int physical_channels_ = -1;
   float physical_exposure_ = 1.0f;
+  bool catcher_background_ = false;
   int photon_bins_ = 0;
   float photon_z_min_ = 0.0f;
   float photon_z_max_ = 1.0f;

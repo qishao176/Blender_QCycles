@@ -89,7 +89,8 @@ bool PathTraceTile::get_pass_pixels(const string_view pass_name,
 
 bool PathTraceTile::get_pass_pixels(const PassType pass_type,
                                     const int num_channels,
-                                    float *pixels) const
+                                    float *pixels,
+                                    const bool include_catcher_background) const
 {
   /* NOTE: The code relies on a fact that session is fully update and no scene/buffer modification
    * is happening while this function runs. */
@@ -130,7 +131,8 @@ bool PathTraceTile::get_pass_pixels(const PassType pass_type,
   PassAccessor::PassAccessInfo pass_access_info(*pass);
   pass_access_info.use_approximate_shadow_catcher = buffer_params.use_approximate_shadow_catcher;
   pass_access_info.use_approximate_shadow_catcher_background =
-      pass_access_info.use_approximate_shadow_catcher && !buffer_params.use_transparent_background;
+      include_catcher_background && pass_access_info.use_approximate_shadow_catcher &&
+      !buffer_params.use_transparent_background;
 
   const PassAccessorCPU pass_accessor(pass_access_info, exposure, num_samples);
   const PassAccessor::Destination destination(pixels, num_channels);

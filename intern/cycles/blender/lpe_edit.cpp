@@ -419,9 +419,24 @@ bool evaluate_lpe_preview(const LPEProgram &source, const OutputDriver::Tile &ti
     return false;
   LPEProgram program;
   std::set<int> needed;
+  std::set<int> unavailable;
+  const auto &shadow = source.shadow_preview;
+  const auto scene_error = shadow ? std::atomic_load(&shadow->scene_error) : nullptr;
   const auto collect = [&](auto &&self, const int index) -> void {
     if (index < 0 || !needed.insert(index).second)
       return;
+    if (shadow && (scene_error || !shadow->over_budget_references.empty())) {
+      const LPEExpression &expr = source.expressions[index];
+      const LPEExpression &ratio = expr.operation == LPEOperation::SHADOW_MASK ?
+                                       source.expressions[expr.inputs[0]] : expr;
+      if (ratio.operation == LPEOperation::SHADOW_RATIO) {
+        const string &reference = source.expressions[ratio.inputs[0]].pass;
+        if (shadow->error_for(reference, scene_error.get())) {
+          unavailable.insert(index);
+          return;
+        }
+      }
+    }
     for (const int input : source.expressions[index].inputs)
       self(self, input);
   };
@@ -431,7 +446,7 @@ bool evaluate_lpe_preview(const LPEProgram &source, const OutputDriver::Tile &ti
   std::vector<int> remap(source.expressions.size(), -1);
   for (const int index : needed) {
     remap[index] = int(program.expressions.size());
-    auto expression = source.expressions[index];
+    auto expression = unavailable.contains(index) ? LPEExpression{} : source.expressions[index];
     for (int &input : expression.inputs)
       if (input >= 0) input = remap[input];
     program.expressions.push_back(std::move(expression));

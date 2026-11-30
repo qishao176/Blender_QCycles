@@ -95,6 +95,7 @@ int update_lpe_sessions(blender::bNodeTree &tree)
   const std::lock_guard lock(sessions_mutex);
   tree.ensure_topology_cache();
   int handled = 0;
+  bool needs_sampling = false;
   for (const auto &[engine, owner] : sessions) {
     if (!owner->session || !owner->sync || owner->background ||
         owner->sync->lpe_synced_tree != tree.id.session_uid || blender_scene_uses_vcm(*owner->b_scene))
@@ -116,23 +117,28 @@ int update_lpe_sessions(blender::bNodeTree &tree)
     }
     if (owner->sync->lpe_synced_revision != blender::DEG_get_render_data_update_count()) {
       if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater rev-mismatch -> -1\n");
-      return -1;
+      needs_sampling = true;
+      continue;
     }
     if (lpe_resident_keys(graph) != owner->sync->lpe_synced_resident_keys ||
         !lpe_can_reuse_sampling(graph, owner->sync->lpe_synced_sampling_keys)) {
       if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater resident paths changed -> sync\n");
-      return -1;
+      needs_sampling = true;
+      continue;
     }
-    bool complete = false;
-    const bool updated = error.empty() &&
-        update_lpe_preview_plan(*owner->scene->film, std::move(graph), tree, &complete);
-    if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater plan updated=%d complete=%d\n", int(updated), int(complete));
-    if (!updated) return -1;
-    owner->session->queue_display_plan({});
-    owner->tag_redraw();
-    handled = !complete || handled == 2 ? 2 : 1;
+    const LPEPreviewUpdate update = update_lpe_preview_plan(*owner->scene->film, std::move(graph), tree);
+    if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater plan=%d\n", int(update));
+    if (update == LPEPreviewUpdate::NeedsSampling) {
+      needs_sampling = true;
+      continue;
+    }
+    if (update == LPEPreviewUpdate::Changed) {
+      owner->session->queue_display_plan({});
+      owner->tag_redraw();
+    }
+    handled = 1;
   }
-  return handled;
+  return needs_sampling ? -1 : handled;
 }
 
 CCL_NAMESPACE_END

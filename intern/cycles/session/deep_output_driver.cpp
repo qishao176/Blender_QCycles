@@ -724,6 +724,7 @@ void DeepOutputDriver::sync_device_buffers(const vector<SliceParams> &slices,
                                      physical_channels_ == physical_channels;
   physical_channels_ = physical_channels;
   physical_exposure_ = data.film.exposure;
+  catcher_background_ = false;
   photon_bins_ = data.film.deep_photon_bins;
   photon_z_min_ = data.film.deep_photon_z_min;
   photon_z_max_ = data.film.deep_photon_z_max;
@@ -1090,9 +1091,12 @@ void DeepOutputDriver::merge_slice_into_cache(const DeepBufferSlice &slice,
         float r, g, b, alpha;
         get_beauty_pixel(global_idx, r, g, b, alpha);
         const int bx = global_x - beauty_offset_x, by = global_y - beauty_offset_y;
-        if (beauty_pixels && bx >= 0 && bx < beauty_width && by >= 0 && by < beauty_height)
-          alpha = beauty_pixels[(size_t(by) * beauty_width + bx) * 4 + 3];
-        populate_physical_samples(global_idx, slice.buffers->physical_data(), local_idx, alpha);
+        float4 rgba = make_float4(r, g, b, alpha);
+        if (beauty_pixels && bx >= 0 && bx < beauty_width && by >= 0 && by < beauty_height) {
+          const float *pixel = beauty_pixels + (size_t(by) * beauty_width + bx) * 4;
+          rgba = make_float4(pixel[0], pixel[1], pixel[2], pixel[3]);
+        }
+        populate_physical_samples(global_idx, slice.buffers->physical_data(), local_idx, rgba);
         continue;
       }
       if (beauty_pixels && beauty_width > 0 && beauty_height > 0) {
@@ -1763,7 +1767,7 @@ void DeepOutputDriver::apply_photon_samples(const size_t global_idx,
 
 std::vector<std::vector<blender::DeepSample>> *DeepOutputDriver::ensure_processed_cache()
 {
-  if (!enabled_ || device_buffers_.empty()) {
+  if (!enabled_ || device_buffers_.empty() || device_->have_error()) {
     return nullptr;
   }
 
@@ -1788,7 +1792,7 @@ std::vector<std::vector<blender::DeepSample>> *DeepOutputDriver::ensure_processe
     }
   }
 
-  return processed_cache_.get();
+  return device_->have_error() ? nullptr : processed_cache_.get();
 }
 
 void DeepOutputDriver::set_lpe_outputs(vector<string> names,
@@ -1802,7 +1806,7 @@ void DeepOutputDriver::set_lpe_outputs(vector<string> names,
 }
 
 void DeepOutputDriver::populate_physical_samples(const size_t pixel, const uchar *data,
-                                                const size_t local_pixel, const float alpha)
+                                                const size_t local_pixel, const float4 rgba)
 {
   const auto p = deep_physical_pixel(uint64_t(data), uint(local_pixel), physical_channels_);
   if (p.header->error) {
@@ -1813,8 +1817,46 @@ void DeepOutputDriver::populate_physical_samples(const size_t pixel, const uchar
   beauty.clear();
   for (const auto &name : lpe_output_names_) lpe_cache_[name][pixel].clear();
   double total = 0;
-  for (uint i = 0; i < p.header->count; ++i) total += p.history[i].alpha;
-  const double scale = alpha >= 0 && total > 0 ? double(clamp(alpha, 0.0f, 1.0f)) / total : 1.0;
+  double catcher_mass = 0;
+  float3 catcher_radiance = zero_float3();
+  for (uint i = 0; i < p.header->count; ++i) {
+    const auto &r = p.history[i];
+    total += r.alpha;
+    if (deep_physical_is_catcher(r)) {
+      catcher_mass += r.alpha;
+    }
+  }
+  double catcher_opacity = 0;
+  double background_mass = 0;
+  if (catcher_mass > 0) {
+    if (rgba.w < 0.0f) {
+      device_->set_error("Physical Deep: the shadow catcher matte is unavailable");
+      return;
+    }
+    /* The native matte combines two sample averages nonlinearly. Assign only its
+     * residual to the catcher intersections, preserving all foreground records. */
+    const double foreground = total - catcher_mass;
+    catcher_opacity = std::clamp((double(rgba.w) - foreground) / catcher_mass, 0.0, 1.0);
+    total = foreground + catcher_opacity * catcher_mass;
+    if (catcher_background_) {
+      background_mass = std::max(1.0 - total, 0.0);
+    }
+    if (physical_exposure_ > 0) {
+      catcher_radiance = make_float3(rgba) / physical_exposure_;
+      for (uint i = 0; i < p.header->count; ++i) {
+        const auto &r = p.history[i];
+        catcher_radiance -= make_float3(r.rgb[0], r.rgb[1], r.rgb[2]);
+      }
+      if (!catcher_background_) {
+        catcher_radiance /= float(catcher_mass);
+      }
+    }
+  }
+  const float target_alpha = catcher_background_ ? 1.0f : rgba.w;
+  total += background_mass;
+  const double scale = target_alpha >= 0 && total > 0 ?
+                           double(clamp(target_alpha, 0.0f, 1.0f)) / total :
+                           1.0;
   vector<float> boundaries;
   for (uint i = 0; i < p.header->count; ++i) {
     boundaries.push_back(p.history[i].z);
@@ -1841,7 +1883,15 @@ void DeepOutputDriver::populate_physical_samples(const size_t pixel, const uchar
         weight = float((double(back) - front) / (double(r.z_back) - r.z));
       }
       if (weight == 0) continue;
-      coverage += weight * double(r.alpha);
+      if (deep_physical_is_catcher(r)) {
+        coverage += weight * r.alpha * catcher_opacity;
+        if (!catcher_background_) {
+          rgb += weight * r.alpha * catcher_radiance;
+        }
+      }
+      else {
+        coverage += weight * double(r.alpha);
+      }
       rgb += weight * make_float3(r.rgb[0], r.rgb[1], r.rgb[2]);
       for (size_t output = 0; output < lpe_output_names_.size(); ++output) {
         for (const auto &[channel, multiplier] : lpe_output_terms_[output]) {
@@ -1869,6 +1919,17 @@ void DeepOutputDriver::populate_physical_samples(const size_t pixel, const uchar
   for (size_t i = 0; i < boundaries.size(); ++i) {
     publish(boundaries[i], boundaries[i]);
     if (i + 1 < boundaries.size()) publish(boundaries[i], boundaries[i + 1]);
+  }
+  if (catcher_background_ && catcher_mass > 0 &&
+      (background_mass > 0 || !is_zero(catcher_radiance))) {
+    /* A catcher shadow attenuates an inserted layer behind it. Only the world at
+     * the camera's far depth contributes the remaining opacity and background light. */
+    const float far_z = max(p.header->catcher_background_z, boundaries.back());
+    beauty.push_back({catcher_radiance.x, catcher_radiance.y, catcher_radiance.z,
+                      float(background_mass), far_z, far_z});
+    for (const auto &name : lpe_output_names_) {
+      lpe_cache_[name][pixel].push_back({0, 0, 0, float(background_mass), far_z, far_z});
+    }
   }
   double prefix = 0;
   for (size_t i = 0; i < beauty.size(); ++i) {

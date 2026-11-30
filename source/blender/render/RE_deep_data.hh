@@ -27,6 +27,7 @@ void RE_mark_deep_output_written(Render *render);
 struct RenderDeepData {
   std::vector<std::vector<DeepSample>> pixels;
   std::map<std::string, std::vector<std::vector<DeepSample>>> passes;
+  double ppm[2] = {0, 0};
   bool has_display_window = false;
   int display_size[2] = {0, 0};
   int display_offset[2] = {0, 0};

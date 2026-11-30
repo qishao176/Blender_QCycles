@@ -355,4 +355,11 @@ void DEG_relations_tag_update(Main *bmain)
   }
 }
 
+void DEG_relations_tag_update_for_lpe(Main *bmain)
+{
+  for (deg::Depsgraph *graph : deg::get_all_registered_graphs(bmain)) {
+    graph->need_update_relations = true;
+  }
+}
+
 }  // namespace blender

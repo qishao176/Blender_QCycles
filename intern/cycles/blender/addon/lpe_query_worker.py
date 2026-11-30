@@ -11,7 +11,6 @@ import time
 
 import bpy
 import numpy as np
-import PyOpenColorIO as ocio
 import _cycles
 from mathutils import Matrix
 
@@ -29,23 +28,7 @@ class QueryFilm:
         world = scene.view_layers[job['layer']].world_override or scene.world
         self.world = world.name if world else None
         self.separate = scene.cycles.photon_caustics_separate_sampling
-        self.exposure = 2 ** scene.view_settings.exposure
-        self.gamma = scene.view_settings.gamma
-        path = os.environ.get('OCIO') or bpy.utils.system_resource('DATAFILES', path='colormanagement/config.ocio')
-        if not path:
-            path = Path(bpy.utils.resource_path('LOCAL')) / 'datafiles/colormanagement/config.ocio'
-        config = ocio.Config.CreateFromFile(str(path))
-        self.luma = np.array(config.getDefaultLumaCoefs())
-        display = scene.display_settings.display_device
-        view = scene.view_settings.view_transform
-        transform = ocio.DisplayViewTransform(src=ocio.ROLE_SCENE_LINEAR, display=display, view=view)
-        group = ocio.GroupTransform()
-        look = scene.view_settings.look
-        if config.getLook(look) is not None:
-            group.appendTransform(ocio.LookTransform(src=ocio.ROLE_SCENE_LINEAR,
-                                  dst=ocio.ROLE_SCENE_LINEAR, looks=look))
-        group.appendTransform(transform)
-        self.processor = config.getProcessor(group).getDefaultCPUProcessor()
+        self.processor, self.luma = _cycles.query_display_processor(scene.as_pointer())
         self.version = 0
 
     def add(self, batch):
@@ -80,10 +63,8 @@ class QueryFilm:
         return bool(rows)
 
     def preview(self, pixels):
-        rgb = np.ascontiguousarray(pixels.reshape(self.height, self.width, 3) * self.exposure, dtype=np.float32)
-        self.processor.applyRGB(rgb)
-        if self.gamma != 1:
-            np.power(np.maximum(rgb, 0), 1 / self.gamma, out=rgb)
+        rgb = np.array(pixels.reshape(self.height, self.width, 3), dtype=np.float32, order='C', copy=True)
+        _cycles.query_display_apply(self.processor, rgb)
         rgba = np.empty((self.height, self.width, 4), dtype=np.uint8)
         rgba[:, :, :3] = np.clip(np.nan_to_num(rgb) * 255 + .5, 0, 255)
         rgba[:, :, 3] = 255
@@ -243,7 +224,14 @@ def run(job):
     scene.render.image_settings.file_format = 'PNG'
     scene.render.use_render_cache = False
     scene.render.filepath = str(Path(job['output']).with_suffix('.png'))
-    scene.render.use_multiview = False
+    render_view = job.get('render_view')
+    scene.render.use_multiview = bool(render_view)
+    if render_view:
+        if render_view not in scene.render.views:
+            raise ValueError('The selected render view no longer exists: ' + render_view)
+        # Run Blender's own per-view camera selection and stereo transforms across the shutter.
+        for candidate in scene.render.views:
+            candidate.use = candidate.name == render_view
     scene.render.threads_mode = 'FIXED'
     scene.render.threads = job['threads']
     width, height = job['frame_size']

@@ -41,7 +41,7 @@ ccl_device_inline void film_deep_bind(KernelGlobals kg,
 {
   if (!kernel_data.film.deep_physical_ptr ||
       INTEGRATOR_STATE(state, path, bounce) != 0 ||
-      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SHADOW_CATCHER_PASS)) return;
+      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SHADOW_CATCHER_HIT)) return;
 #ifndef __KERNEL_GPU__
   IntegratorState writable = const_cast<IntegratorStateCPU *>(state);
 #else

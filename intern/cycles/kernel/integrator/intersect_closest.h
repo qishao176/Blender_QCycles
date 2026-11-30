@@ -125,6 +125,30 @@ ccl_device_forceinline void integrator_split_shadow_catcher(
 
   film_write_shadow_catcher_bounce_data(kg, state, render_buffer);
 
+#  ifdef __DEEP_OUTPUT__
+  if (kernel_data.film.deep_physical_ptr) {
+    /* The native catcher is a ratio of two paths. Record its camera intersection once,
+     * before copying the path, and resolve the matte at this depth after sampling. */
+    Ray ray;
+    integrator_state_read_ray(state, &ray);
+    const float z = camera_z_depth_at_time(kg, ray.P + isect->t * ray.D, ray.time);
+    const uint pixel = INTEGRATOR_STATE(state, path, render_pixel_index);
+    const auto p = deep_physical_pixel(kernel_data.film.deep_physical_ptr,
+                                       pixel, kernel_data.film.deep_lpe_channels);
+    p.header->has_catcher = 1;
+    if (!kernel_data.background.transparent) {
+      const float end = min(ray.tmax, 1e10f);
+      const float far_z = camera_z_depth_at_time(kg, ray.P + ray.D * end, ray.time);
+      p.header->catcher_background_z = fmaxf(p.header->catcher_background_z, far_z);
+    }
+    deep_physical_append(kernel_data.film.deep_physical_ptr,
+                         pixel,
+                         kernel_data.film.deep_lpe_channels,
+                         z, z, 1.0f, DEEP_PHYSICAL_CATCHER_OBJECT, 0, 0);
+    INTEGRATOR_STATE_WRITE(state, path, deep_surface_sample_idx) = DEEP_PHYSICAL_CATCHER_PATH;
+  }
+#  endif
+
   /* Mark state as having done a shadow catcher split so that it stops contributing to
    * the shadow catcher matte pass, but keeps contributing to the combined pass. */
   INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_SHADOW_CATCHER_HIT;

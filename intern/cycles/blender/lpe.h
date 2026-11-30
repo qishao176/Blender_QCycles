@@ -55,8 +55,8 @@ bool evaluate_lpe_preview(const LPEProgram &program, const OutputDriver::Tile &t
                           std::vector<float> &pixels, LPEPreviewCache *cache = nullptr,
                           int expression = -1);
 void configure_lpe_preview(Film &film, std::shared_ptr<const LPEProgram> program, bool enabled);
-bool update_lpe_preview_plan(Film &film, LPEGraph graph, const blender::bNodeTree &tree,
-                             bool *complete = nullptr);
+enum class LPEPreviewUpdate { NeedsSampling, Unchanged, Changed };
+LPEPreviewUpdate update_lpe_preview_plan(Film &film, LPEGraph graph, const blender::bNodeTree &tree);
 
 struct LPEEditRequest {
   std::vector<const blender::bNodeSocket *> path;

@@ -72,6 +72,9 @@ void DEG_graph_relations_update(Depsgraph *graph);
 /** Tag all relations in the database for update. */
 void DEG_relations_tag_update(Main *bmain);
 
+/** Rebuild LPE ID references. Editing a node tree cannot change scene bases or their hierarchy. */
+void DEG_relations_tag_update_for_lpe(Main *bmain);
+
 /* Add Dependencies  ----------------------------- */
 
 /**

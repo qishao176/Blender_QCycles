@@ -23,7 +23,8 @@ class PathTraceTile : public OutputDriver::Tile {
   bool get_pass_pixels(const string_view pass_name,
                        const int num_channels,
                        float *pixels) const override;
-  bool get_pass_pixels(const PassType pass_type, const int num_channels, float *pixels) const;
+  bool get_pass_pixels(const PassType pass_type, const int num_channels, float *pixels,
+                       bool include_catcher_background = true) const;
   bool set_pass_pixels(const string_view pass_name,
                        const int num_channels,
                        const float *pixels) const override;

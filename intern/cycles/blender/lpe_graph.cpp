@@ -156,6 +156,29 @@ class Compiler {
            value->expression.operation == LPEOperation::CONSTANT;
   }
 
+  Value invalid_shadow(const char *message, const bool scalar = false)
+  {
+    if (graph.program->viewport) {
+      graph.program->shadow_link_error = message;
+    }
+    else {
+      error = message;
+    }
+    return constant(make_float3(0.0f), scalar);
+  }
+
+  int lower_invalid_shadow(const Value &value, const char *message)
+  {
+    const Value fallback = invalid_shadow(message, value->mask != nullptr);
+    if (!error.empty()) {
+      return -1;
+    }
+    const int index = int(graph.program->expressions.size());
+    graph.program->expressions.push_back(fallback->expression);
+    lowered[value.get()] = index;
+    return index;
+  }
+
   Value path_frontier(const Value &value) const
   {
     return value->frontier ? value->frontier :
@@ -185,7 +208,7 @@ class Compiler {
           self(self, part);
         return;
       }
-      if (!value->is_path || value->path.empty()) {
+      if (!value->is_path) {
         error = "Merge Paths requires path selections, not arbitrary image operations";
         return;
       }
@@ -231,6 +254,9 @@ class Compiler {
     if (shadow) {
       /* Merge caster selections before evaluating their shared shadow ratio.
        * Adding already normalized shadow images would double-count overlap. */
+      if (std::any_of(paths.begin(), paths.end(), [](const Value &part) { return part->path.empty(); })) {
+        return invalid_shadow("Merge shadow casters from the same lighting source and use one shared receiver");
+      }
       const Socket *source = paths.front()->path.front();
       const Socket *receiver = STREQ(paths.front()->path.back()->identifier, "Shadow") ?
                                    nullptr : paths.front()->path.back();
@@ -245,9 +271,8 @@ class Compiler {
               return is_geometry_selection(socket->owner_node()) &&
                      STREQ(socket->identifier, "Shadow");
             })) {
-          error = "Merge shadow casters from the same lighting source and use one shared receiver; "
-                  "do not mix shadow factors with lighting or edited paths";
-          return {};
+          return invalid_shadow("Merge shadow casters from the same lighting source and use one shared receiver; "
+                                "do not mix shadow factors with lighting or edited paths");
         }
         casters.insert(casters.end(), path.begin() + 1, path.begin() + end);
       }
@@ -826,14 +851,15 @@ class Compiler {
           !is_geometry_selection(path.back()->owner_node()) ||
           (!STREQ(path.back()->identifier, "Total Light") && !STREQ(path.back()->identifier, "Mask")) ||
           value->manager_node || !value->operation_nodes.empty()) {
-        error = "Shadow requires a Total Light source -> Object/Material Shadow caster(s) -> Object/Material Total Light (receiver), without edits or Repeat";
-        return 0;
+        return lower_invalid_shadow(value,
+            "Shadow requires a Total Light source -> Object/Material Shadow caster(s) -> "
+            "Object/Material Total Light (receiver), without edits or Repeat");
       }
       const bool material_casters = STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
       for (size_t i = 1; i + 1 < path.size(); i++) {
         if (STREQ(path[i]->owner_node().idname, "LPENodeMaterial") != material_casters) {
-          error = "One shadow caster union must use either Object selections or Material selections";
-          return 0;
+          return lower_invalid_shadow(value,
+              "One shadow caster union must use either Object selections or Material selections");
         }
       }
       auto canonical = path;
@@ -899,10 +925,8 @@ class Compiler {
         key.emplace_back(socket->owner_node().identifier, socket->identifier);
       if (const auto found = lowered_paths.find(key); found != lowered_paths.end())
         return found->second;
-      if (key.empty()) {
-        error = "Output has no connected light path selection";
-        return 0;
-      }
+      /* An empty ordered selection is the implicit Total Lighting source. It can reach
+       * an output directly when an Event or geometry selection is bypassed. */
       expression.operation = LPEOperation::PASS;
       expression.pass = "__LPE_raw_" + std::to_string(graph.paths.size());
       graph.paths.push_back(value->path);

@@ -742,7 +742,12 @@ static void rna_NodeSocketStandard_value_and_relation_update(bContext *C, Pointe
   }
   rna_NodeSocketStandard_value_update(C, ptr);
   Main *bmain = CTX_data_main(C);
-  DEG_relations_tag_update(bmain);
+  if (tree.type == NTREE_LPE) {
+    DEG_relations_tag_update_for_lpe(bmain);
+  }
+  else {
+    DEG_relations_tag_update(bmain);
+  }
 }
 
 const EnumPropertyItem *RNA_node_enum_definition_itemf(const bke::RuntimeNodeEnumItems &enum_items,

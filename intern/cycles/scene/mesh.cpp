@@ -347,6 +347,12 @@ Mesh::Mesh(const NodeType *node_type, Type geom_type_)
 
 Mesh::Mesh() : Mesh(get_node_type(), Geometry::MESH) {}
 
+bool Mesh::has_face_with_shader(const size_t slot) const
+{
+  return std::find(shader.begin(), shader.end(), int(slot)) != shader.end() ||
+         std::find(subd_shader.begin(), subd_shader.end(), int(slot)) != subd_shader.end();
+}
+
 void Mesh::add_builtin_attributes()
 {
   attributes.add(ATTR_STD_POSITION);

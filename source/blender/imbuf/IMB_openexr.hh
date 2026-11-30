@@ -181,7 +181,8 @@ bool IMB_exr_save_deep_layers(const std::vector<DeepEXRLayer> &layers,
                               int compression, bool half_float, bool contribution,
                               bool has_display_window, const int display_size[2],
                               const int display_offset[2], const int data_offset[2],
-                              float depth_tolerance, float alpha_tolerance);
+                              float depth_tolerance, float alpha_tolerance,
+                              const double ppm[2] = nullptr);
 
 /**
  * Save deep EXR file with per-pixel variable sample counts.

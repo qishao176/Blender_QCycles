@@ -15,13 +15,21 @@ CCL_NAMESPACE_BEGIN
  * The bounded grouping policy and depth representation are adapted from Industrial
  * CG Platform 670a1e140609 (RolandVyens). Colour side planes follow every grouping. */
 constexpr int DEEP_PHYSICAL_CAPACITY = 32;
+constexpr uint DEEP_PHYSICAL_CATCHER_OBJECT = DEEP_BOUNDED_NONSURFACE - 1;
+constexpr uint DEEP_PHYSICAL_CATCHER_PATH = 4;
 struct DeepPhysicalHeader {
   uint raw_count, count, samples, active;
   float transmission;
-  uint error, reserved0, reserved1;
+  uint error;
+  float catcher_background_z;
+  uint has_catcher;
   float4 albedo[4]; /* Exact native pass divisors; accumulated independently of depth reduction. */
 };
 using DeepPhysicalRecord = DeepBoundedRecord<true>;
+ccl_device_inline bool deep_physical_is_catcher(const DeepPhysicalRecord &record)
+{
+  return (record.object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_PHYSICAL_CATCHER_OBJECT;
+}
 static_assert(sizeof(DeepPhysicalHeader) == 96);
 static_assert(sizeof(DeepPhysicalRecord) == 36);
 
@@ -72,6 +80,9 @@ ccl_device_inline int deep_physical_find(const DeepPhysicalPixel &p,
   bool best_kind_matches = false;
   for (uint i = 0; i < p.header->raw_count; ++i) {
     const auto &r = p.raw[i];
+    if (p.header->has_catcher && deep_physical_is_catcher(r)) {
+      continue;
+    }
     const float d = fmaxf(r.z - anchor, fmaxf(anchor - r.z_back, 0.0f));
     const uint record_kind = (r.object & ~DEEP_BOUNDED_ELIGIBLE) != DEEP_BOUNDED_NONSURFACE ?
                                 1u : (r.shader == 1 ? 3u : 2u);
@@ -165,7 +176,8 @@ ccl_device_inline void deep_physical_write(const uint64_t address,
                                           const float3 rgb,
                                           const int channel = -1)
 {
-  if (is_zero(rgb)) return;
+  /* Neither branch after a shadow-catcher split contributes directly to the camera matte. */
+  if (is_zero(rgb) || kind == DEEP_PHYSICAL_CATCHER_PATH) return;
   auto p = deep_physical_pixel(address, pixel, channels);
   if (!p.header->active) return;
   const int slot = deep_physical_find(p, anchor, kind);
@@ -251,6 +263,10 @@ ccl_device void deep_physical_finish(const uint64_t address,
     uint64_t mask = masks[i++];
     while (i < count && deep_bounded_ordinary(group.record, candidates[i], policy,
                                              1.0f - prefix, true)) {
+      if (p.header->has_catcher &&
+          deep_physical_is_catcher(group.record) != deep_physical_is_catcher(candidates[i])) {
+        break;
+      }
       bool compatible = true;
       for (int c = 0; c < channels && compatible; ++c) {
         auto a = group.record, b = candidates[i];
@@ -287,6 +303,12 @@ ccl_device void deep_physical_finish(const uint64_t address,
       float best_span = FLT_MAX;
       for (int a = 0; a < written - 1; ++a) {
         for (int b = a + 1; b < written; ++b) {
+          /* Catcher coverage is resolved from the native matte after sampling. Keep it
+           * distinct even under capacity pressure. At least two records share a class. */
+          if (p.header->has_catcher &&
+              deep_physical_is_catcher(candidates[a]) != deep_physical_is_catcher(candidates[b])) {
+            continue;
+          }
           bool same = support[a] == support[b];
           for (int c = 62; c < channels && same; ++c) {
             same = is_zero(deep_physical_side_sum(p, masks[a], c, ow, nw)) ==
