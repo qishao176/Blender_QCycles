@@ -98449,14 +98449,20 @@ msgctxt "NodeTree"
 msgid "Light Path"
 msgstr "光路"
 
-msgid "Filter by an exact whole-path count or match a scattering segment toward the camera"
-msgstr "按整條光路中的確切次數篩選，或比對相機側的一段散射事件"
+msgid "Filter by event count or presence along the whole path, or match a scattering segment toward the camera"
+msgstr "按整條光路中的事件次數或是否出現篩選，或比對相機側的一段散射事件"
 
 msgid "Whole Path Count"
 msgstr "整條光路計數"
 
 msgid "Filter the entire selected path by an exact event count"
 msgstr "按事件在整條選定光路中出現的確切次數篩選"
+
+msgid "Whole Path Presence"
+msgstr "整條光路至少一次"
+
+msgid "Require the event at least once anywhere along the selected path, allowing other events"
+msgstr "所選事件須在整條光路的任意位置出現至少一次，允許夾雜其他事件"
 
 msgid "Path Segment"
 msgstr "路徑段"

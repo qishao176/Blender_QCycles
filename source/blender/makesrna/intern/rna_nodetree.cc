@@ -9824,6 +9824,8 @@ static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
   static const EnumPropertyItem modes[] = {
       {NODE_LPE_EVENT_PATH_COUNT, "PATH_COUNT", 0, "Whole Path Count",
        "Filter the entire selected path by an exact event count"},
+      {NODE_LPE_EVENT_PATH_PRESENCE, "PATH_PRESENCE", 0, "Whole Path Presence",
+       "Require the event at least once anywhere along the selected path, allowing other events"},
       {NODE_LPE_EVENT_PATH_SEGMENT, "PATH_SEGMENT", 0, "Path Segment",
        "Match consecutive scattering events after the selected path, toward the camera"},
       {0, nullptr, 0, nullptr, nullptr},

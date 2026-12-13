@@ -36,11 +36,19 @@
 #include <cstdlib>
 #include <cstdio>
 #include <algorithm>
+#include <tuple>
 #include <type_traits>
 
 CCL_NAMESPACE_BEGIN
 
 namespace {
+
+bool lpe_is_path_presence(const blender::bNode &node)
+{
+  return STREQ(node.idname, "LPENodeEvent") && node.storage &&
+         static_cast<const blender::NodeLPE *>(node.storage)->mode ==
+             blender::NODE_LPE_EVENT_PATH_PRESENCE;
+}
 
 int event_for_socket(const blender::bNodeSocket &socket)
 {
@@ -182,7 +190,7 @@ bool requests_caustics(const std::vector<const blender::bNodeSocket *> &path)
     return STREQ(socket->identifier, "Caustics") || STREQ(socket->identifier, "Photon") ||
            shadow_caustics(*socket) ||
            (STREQ(node.idname, "LPENodeEvent") && !lpe_is_path_segment(node) &&
-            node.custom1 == LPE_CAUSTICS && node.custom2 > 0);
+            node.custom1 == LPE_CAUSTICS && (lpe_is_path_presence(node) || node.custom2 > 0));
   });
 }
 
@@ -365,7 +373,7 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
                                  Resolve &&resolve, const bool photon, string &error)
 {
   std::vector<const blender::bNodeSocket *> selection;
-  std::set<std::pair<int, int>> counts;
+  std::set<std::tuple<int, int, bool>> counts;
   const blender::NodeLPE *segment = nullptr;
   for (const auto *socket : path) {
     const auto &node = socket->owner_node();
@@ -373,7 +381,8 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
       segment = static_cast<const blender::NodeLPE *>(node.storage);
     }
     else if (STREQ(node.idname, "LPENodeEvent")) {
-      counts.emplace(event_for_socket(*socket), node.custom2);
+      const bool presence = lpe_is_path_presence(node);
+      counts.emplace(event_for_socket(*socket), presence ? 1 : node.custom2, presence);
     }
     else {
       selection.push_back(socket);
@@ -388,7 +397,7 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
   }
   /* Whole-path counts run alongside the ordered matcher, including the segment. */
   vector<KernelLPEState> counters;
-  for (const auto &[event, count] : counts) {
+  for (const auto &[event, count, presence] : counts) {
     if (event == LPE_EMISSION || event == LPE_CAUSTICS) {
       /* A contribution has one emitter and belongs to at most one caustic path.
        * Keep these tests on the terminal so they never consume scattering vertices. */
@@ -409,7 +418,8 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
     for (int i = 0; i <= count; i++) {
       KernelLPEState state = {};
       state.flags = LPE_EVENT_COUNTER | (i == 0 ? LPE_COUNTER_START : 0);
-      state.events = event;
+      /* A presence counter stays satisfied once its first event advances it. */
+      state.events = presence && i == count ? 0 : event;
       state.pass_offset = PASS_UNUSED;
       state.next = i < count; /* Relocated when installed in the film. */
       counters.push_back(state);
@@ -510,6 +520,9 @@ string sampling_key(const std::vector<const blender::bNodeSocket *> &path)
       const auto &storage = *static_cast<const blender::NodeLPE *>(node.storage);
       key += ":segment:" + std::to_string(storage.segment_event) + ":" +
              std::to_string(storage.segment_minimum);
+    }
+    else if (lpe_is_path_presence(node)) {
+      key += ":presence:" + std::to_string(node.custom1);
     }
     else {
       key += ":" + std::to_string(node.custom2);
@@ -704,17 +717,23 @@ bool lpe_can_reuse_sampling(const LPEGraph &graph, const std::set<string> &sampl
 bool lpe_paths_disjoint(const std::vector<const blender::bNodeSocket *> &a,
                         const std::vector<const blender::bNodeSocket *> &b)
 {
-  /* Exact-count predicates apply to the full path even across a Light Edit.
-   * Different counts of the same event cannot select the same contribution. */
+  /* Whole-path predicates apply even across a Light Edit. A presence test
+   * overlaps every positive exact count of the same event. */
   for (const auto *left : a) {
     const auto &node = left->owner_node();
     if (!STREQ(node.idname, "LPENodeEvent") || lpe_is_path_segment(node)) continue;
+    const bool presence = lpe_is_path_presence(node);
+    const int count = presence ? 1 : node.custom2;
     for (const auto *right : b) {
       const auto &other = right->owner_node();
       if (STREQ(other.idname, "LPENodeEvent") && !lpe_is_path_segment(other) &&
-          node.custom1 == other.custom1 && node.custom2 != other.custom2)
+          node.custom1 == other.custom1)
       {
-        return true;
+        const bool other_presence = lpe_is_path_presence(other);
+        const int other_count = other_presence ? 1 : other.custom2;
+        if ((!presence && count < other_count) || (!other_presence && other_count < count)) {
+          return true;
+        }
       }
     }
   }

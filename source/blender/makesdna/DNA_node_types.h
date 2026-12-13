@@ -3268,6 +3268,7 @@ enum NodeLPERouteMatch {
 enum NodeLPEEventMode {
   NODE_LPE_EVENT_PATH_COUNT = 0,
   NODE_LPE_EVENT_PATH_SEGMENT = 1,
+  NODE_LPE_EVENT_PATH_PRESENCE = 2,
 };
 
 /** Authoring data only. Render evaluation is implemented separately. */

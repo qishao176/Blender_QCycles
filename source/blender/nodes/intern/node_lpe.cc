@@ -588,7 +588,8 @@ void register_lpe_nodes()
   lpe::node_type_base(event_type, "LPENodeEvent"_ustr, N_("Event"));
   event_type.nclass = NODE_CLASS_CONVERTER;
   event_type.ui_description =
-      "Filter by an exact whole-path count or match a scattering segment toward the camera";
+      "Filter by event count or presence along the whole path, or match a scattering segment "
+      "toward the camera";
   event_type.declare = lpe::declare_light_edit;
   event_type.initfunc = [](bNodeTree *, bNode *node) {
     node->storage = MEM_new<NodeLPE>(__func__);
@@ -603,7 +604,9 @@ void register_lpe_nodes()
     }
     else {
       layout.prop(ptr, "event", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-      layout.prop(ptr, "count", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+      if (storage.mode == NODE_LPE_EVENT_PATH_COUNT) {
+        layout.prop(ptr, "count", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+      }
     }
   };
   bke::node_register_type(event_type);
