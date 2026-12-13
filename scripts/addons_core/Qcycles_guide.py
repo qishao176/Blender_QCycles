@@ -15,7 +15,7 @@ bl_info = {
 from types import SimpleNamespace
 
 import bpy
-from bpy.props import BoolProperty
+from bpy.props import BoolProperty, StringProperty
 from bpy.app.translations import pgettext_iface as iface_
 
 _GEOMETRY = {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'CURVES', 'POINTCLOUD', 'VOLUME'}
@@ -40,9 +40,10 @@ def _section(layout, key, title, *, closed=True, text_ctxt="*"):
     return body
 
 
-def _help(layout, key, title, *lines, text_ctxt="*"):
-    body = _section(layout, key, title, text_ctxt=text_ctxt)
+def _help(layout, key, title, *lines, text_ctxt="*", closed=True):
+    body = _section(layout, key, title, text_ctxt=text_ctxt, closed=closed)
     if body:
+        body = body.box().column()
         for line in lines:
             body.label_multiline(text=line)
 
@@ -93,27 +94,28 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
         layout = self.layout
         scene = context.scene
         if context.engine != 'CYCLES':
-            layout.label(text="Switch the render engine to Cycles to use this guide.")
-            layout.operator("qcycles.enable_cycles_gpu")
+            box = layout.box()
+            box.label_multiline(text="Switch the render engine to Cycles to use this guide.")
+            box.operator("qcycles.enable_cycles_gpu", icon='RENDER_STILL')
             return
         if ui.use_vcm(scene, context.view_layer):
-            layout.label(text="Photon caustics use the Path Tracing integrator.", icon='INFO')
+            layout.label_multiline(text="Photon caustics use the Path Tracing integrator.", icon='INFO')
             return
         enabled = _photon_get(scene)
         unavailable = ui.photon_caustics_unavailable_reason(context)
-        row = layout.row()
+        box = layout.box()
+        row = box.row()
         row.enabled = enabled or unavailable is None
         row.prop(scene, "gz_guide_use_photons", text="Enable Photon Caustics")
         if unavailable:
-            layout.label(text=unavailable, text_ctxt=ui.photon_caustics_context, icon='INFO')
+            box.label_multiline(text=unavailable, text_ctxt=ui.photon_caustics_context, icon='INFO')
         if not enabled:
             return
-        row = layout.row(align=True)
+        row = box.row(align=True)
         row.prop(scene.cycles, "caustics_reflective", text="Reflection")
         row.prop(scene.cycles, "caustics_refractive", text="Refraction")
-        layout.label(text="Enable shadow caustics on the light and the casting object.")
-        layout.label(text="On the material, enable reflection, refraction, or both.")
         _help(layout, "participation", "Which Paths Can Cast Caustics?",
+              "Enable shadow caustics on the light and the casting object.",
               "Enable reflection for a metallic bounce and refraction for a path through glass. The scene, the caster and its material must permit the event. Enable casting on each parent instancer as well. Diffuse surfaces can receive photon caustics without a receiver flag.")
 
 
@@ -131,19 +133,20 @@ def _draw_light(layout, ob, scene):
     from cycles.ui import draw_negative_caustic_light_notice
 
     light = ob.data
-    layout.label(text=ob.name, translate=False, icon='LIGHT_DATA')
-    layout.prop(light.cycles, "is_caustics_light", text="Cast Shadow Caustics")
-    draw_negative_caustic_light_notice(layout, light, scene)
+    box = layout.box()
+    box.label(text=ob.name, translate=False, icon='LIGHT_DATA')
+    box.prop(light.cycles, "is_caustics_light", text="Cast Shadow Caustics")
+    draw_negative_caustic_light_notice(box, light, scene)
     photon_mode = _photon_get(scene)
-    col = layout.column(align=True)
+    col = box.column(align=True)
     col.active = (photon_mode and light.cycles.is_caustics_light and ob.cycles.visible_photon and
                   not (light.type == 'AREA' and light.cycles.is_portal))
     col.prop(light.cycles, "photon_radius_scale", text="Photon Size Multiplier")
     col.prop(light.cycles, "photon_strength", text="Photon Strength Multiplier")
     if photon_mode:
-        layout.prop(ob.cycles, "visible_photon", text="Photon Ray Visibility")
+        box.prop(ob.cycles, "visible_photon", text="Photon Ray Visibility")
     else:
-        layout.label_multiline(text="Enable Photon Caustics to adjust these multipliers.")
+        box.label_multiline(text="Enable Photon Caustics to adjust these multipliers.")
     _help(layout, "light_factors", "Adjusting This Light",
           "Both multipliers default to 1. Size scales this light's surface and volume footprints after reconstruction. A wider footprint distributes the same integrated energy over a larger area or volume.",
           "Strength scales this light's photon contribution. Increase it to brighten the caustic while keeping its width.",
@@ -175,17 +178,18 @@ class GZGUIDE_PT_photon_sources(PhotonPanel, bpy.types.Panel):
         if ob and ob.type == 'LIGHT':
             _draw_light(layout, ob, context.scene)
         else:
-            layout.label(text="Select a light to adjust its photon strength and size.")
+            layout.label_multiline(text="Select a light to adjust its photon strength and size.", icon='INFO')
         world = context.view_layer.world_override or context.scene.world
         if world:
-            layout.label(text=world.name, translate=False, icon='WORLD')
+            box = layout.box()
+            box.label(text=world.name, translate=False, icon='WORLD')
             cw = world.cycles
-            layout.prop(cw, "sampling_method")
-            row = layout.row()
+            box.prop(cw, "sampling_method")
+            row = box.row()
             row.active = cw.sampling_method != 'NONE'
             row.prop(cw, "is_caustics_light")
-            layout.prop(cw, "visible_photon")
-            col = layout.column()
+            box.prop(cw, "visible_photon")
+            col = box.column(align=True)
             col.active = cw.sampling_method != 'NONE' and cw.visible_photon and cw.is_caustics_light
             col.prop(cw, "photon_sun_threshold")
             col.prop(cw, "photon_sun_radius_scale")
@@ -340,7 +344,11 @@ class GZGUIDE_PT_lpe(GuidePanel, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         _help(layout, "editor", "Create a Light Path",
-              "Switch an area to the LPE Node Editor.", "Create a node tree and connect a light to an output.")
+              "Switch an area to the LPE Node Editor.", "Create a node tree and connect a light to an output.",
+              closed=False)
+        _help(layout, "segment", "Extend a Light Path",
+              "Branch from the last selection toward the camera and connect Event in Path Segment mode to a separate output.",
+              "Choose Any Scattering to allow mixed types. Zero or More includes the exact path.")
         _help(layout, "viewer", "Preview a Light Path",
               "Ctrl-Shift-click a node to connect the viewer.", "The rendered viewport shows the contribution from the selected socket.")
         _help(layout, "edit", "Edit Lights Live",
@@ -440,43 +448,47 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
         if not instance and ob.type not in _GEOMETRY:
             layout.label(text="Select a geometry object or an instance.", icon='INFO')
             return
-        layout.label(text=ob.name, translate=False, icon='OBJECT_DATA')
-        layout.prop(ob.cycles, "is_caustics_caster")
+        object_box = layout.box()
+        object_box.label(text=ob.name, translate=False, icon='OBJECT_DATA')
+        object_box.prop(ob.cycles, "is_caustics_caster")
         if _photon_get(context.scene):
-            col = layout.column(align=True)
+            col = object_box.column(align=True)
             col.active = ob.cycles.is_caustics_caster
             col.prop(ob.cycles, "photon_caustics_geometry_normal")
             col.prop(ob.cycles, "photon_caustics_zero_roughness")
         else:
-            layout.prop(ob.cycles, "is_caustics_receiver")
-        layout.prop(ob.cycles, "use_nested_dielectric")
+            object_box.prop(ob.cycles, "is_caustics_receiver")
+        object_box.prop(ob.cycles, "use_nested_dielectric")
         if ob.type in _GEOMETRY:
-            layout.separator()
+            material_box = layout.box()
+            material_box.label(text="Material", icon='MATERIAL')
             if ob.material_slots:
-                layout.template_list("MATERIAL_UL_matslots", "gz_guide", ob, "material_slots",
-                                     ob, "active_material_index", rows=min(5, len(ob.material_slots)))
-                layout.template_ID(ob, "active_material")
+                material_box.template_list("MATERIAL_UL_matslots", "gz_guide", ob, "material_slots",
+                                           ob, "active_material_index", rows=min(4, len(ob.material_slots)))
+                material_box.template_ID(ob, "active_material")
             mat = ob.active_material
             if mat:
                 cm = mat.cycles
-                row = layout.row(align=True)
-                row.prop(cm, "caustics_reflective", text="Reflective Caustics")
-                row.prop(cm, "caustics_refractive", text="Refractive Caustics")
+                col = material_box.column(align=True)
+                col.prop(cm, "caustics_reflective", text="Reflective Caustics")
+                col.prop(cm, "caustics_refractive", text="Refractive Caustics")
                 if _photon_get(context.scene):
-                    layout.prop(cm, "photon_caustics_geometry_normal")
-                    layout.prop(cm, "photon_caustics_zero_roughness")
-                layout.prop(cm, "nested_dielectric_priority")
-                row = layout.row()
+                    col.prop(cm, "photon_caustics_geometry_normal")
+                    col.prop(cm, "photon_caustics_zero_roughness")
+                col.separator()
+                col.prop(cm, "nested_dielectric_priority")
+                row = col.row()
                 row.active = cm.nested_dielectric_priority > 0
                 row.prop(cm, "use_nested_dielectric_union")
-                layout.prop(cm, "use_disney_glossy_terminator", text="Disney Glossy Terminator")
+                col.separator()
+                col.prop(cm, "use_disney_glossy_terminator", text="Disney Glossy Terminator")
                 _help(layout, "disney_terminator", "When to Use Disney Terminator Softening",
                       "Light flaked car paint at a grazing angle. If an entire row of flakes disappears at the terminator, enable softening and compare the same angle. The flakes should fade toward the dark side.",
                       "It attenuates rough reflection according to how the smooth surface and flake normals face the light. The flake directions and roughness are preserved while highlights lose energy near the terminator.",
                       "Applies to rough GGX and Beckmann reflection, including the reflective lobe of rough glass. Ideal mirrors and transmission bypass the correction.",
                       "Both camera and photon paths honor this material setting. Photon normal or zero-roughness overrides can hide the effect on flake reflections.")
             else:
-                layout.label(text="The active object or material slot has no material.", icon='INFO')
+                material_box.label_multiline(text="The active object or material slot has no material.", icon='INFO')
         _help(layout, "overrides", "Object and Material Overrides",
               "For photons, either the object or the material can force zero roughness or mesh normals. Clear the override on both to restore material shading. Mesh normals retain smooth shading while bypassing material normal maps and bump.",
               "Enable nested dielectrics on the object and each enclosing instance, then set a nonzero priority on each participating material. Higher priorities take precedence in overlaps, for example glass 3, ice 2 and water 1.",
@@ -487,7 +499,7 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
             if body:
                 found = False
                 for name, reason in instance_issues(ob, context):
-                    body.label(text=f"{name} · {iface_(reason)}", translate=False, icon='INFO')
+                    body.label_multiline(text=f"{name} · {iface_(reason)}", translate=False, icon='INFO')
                     found = True
                 if not found:
                     body.label(text="All instance participation switches are enabled.", icon='CHECKMARK')
@@ -501,7 +513,7 @@ class GZGUIDE_PT_deep(GuidePanel, bpy.types.Panel):
         layout = self.layout
         _help(layout, "output", "Write Deep EXR",
               "Add a File Output node in the Compositor and choose Deep EXR.",
-              "Connect lighting passes directly from the same render layer, then render.")
+              "Connect lighting passes directly from the same render layer, then render.", closed=False)
         _help(layout, "contribution", "Contribution Deep",
               "Stores depth samples with a contribution to this pass. Files are usually smaller.",
               "Use it to isolate one light, a light group or an LPE.")
@@ -519,8 +531,9 @@ class GZGUIDE_PT_motion(GuidePanel, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         scene = context.scene
-        layout.prop(scene.render, "use_motion_blur", text="Enable Motion Blur")
-        col = layout.column()
+        box = layout.box()
+        box.prop(scene.render, "use_motion_blur", text="Enable Motion Blur")
+        col = box.column(align=True)
         col.active = scene.render.use_motion_blur
         col.prop(context.view_layer, "use_motion_blur", text="Current View Layer")
         settings = col.column()
@@ -555,7 +568,7 @@ class GZGUIDE_PT_gpu_surface_guiding(GuidePanel, bpy.types.Panel):
 
         layout = self.layout
         settings = context.scene.cycles
-        controls = layout.column()
+        controls = layout.box().column()
         controls.enabled = (ui.CYCLES_RENDER_PT_sampling_gpu_guiding.poll(context) and
                             not ui.use_vcm(context.scene, context.view_layer))
         controls.prop(settings, "use_gpu_guiding")
@@ -576,7 +589,7 @@ class GZGUIDE_PT_overscan(GuidePanel, bpy.types.Panel):
     def draw(self, context):
         from bl_ui.properties_output import RENDER_PT_exr_overscan
 
-        RENDER_PT_exr_overscan.draw(self, context)
+        RENDER_PT_exr_overscan.draw(SimpleNamespace(layout=self.layout.box()), context)
         _help(self.layout, "overscan_padding", "Percentage or Per-Side Pixels",
               "Percentage adds the same number of pixels to every edge, using the longer side of the render as the reference and rounding up. At 1920 × 1080, 5% adds 96 pixels on each edge, giving 2112 × 1272 pixels of data.",
               "Pixels sets Left, Right, Bottom and Top independently at render resolution. For a 64-pixel margin on the left only, use 64, 0, 0, 0. Set all amounts in the active mode to zero to turn overscan off.")
@@ -585,35 +598,41 @@ class GZGUIDE_PT_overscan(GuidePanel, bpy.types.Panel):
               "Use a perspective or orthographic camera, disable Render Region and use single-view output. Choose OpenEXR, Multilayer EXR or Deep EXR in Output Properties or on a connected compositor File Output. A PNG-only render uses the delivery frame.")
 
 
-def _draw_layer_collections(layout, parent, depth=0):
-    children = parent.children
-    last_index = len(children) - 1
-    for index, collection in enumerate(children):
-        if collection.children:
-            key = f"qcycles_collection_{collection.as_pointer()}"
-            row, body = layout.panel(key, default_closed=(depth > 0))
-        else:
-            row = layout.row(align=True)
-            row.label(text="", icon='BLANK1')
-            body = None
+_guide_layers = {}
 
-        name = row.row(align=True)
-        name.alignment = 'LEFT'
-        if depth:
-            name.separator(factor=1.5 * depth)
-            name.label(text="└─" if index == last_index else "├─", translate=False)
-        name.label(text=collection.name, translate=False, icon='OUTLINER_COLLECTION')
 
-        toggles = row.row(align=True)
-        toggles.alignment = 'RIGHT'
-        toggles.prop(collection, "exclude", text="", icon_only=True, emboss=False)
-        visibility = toggles.row(align=True)
-        visibility.active = not collection.exclude
-        for prop in ("hide_viewport", "holdout", "indirect_only"):
-            visibility.prop(collection, prop, text="", icon_only=True, emboss=False)
+def _guide_view_layer(context):
+    scene = context.scene
+    layer = scene.view_layers.get(_guide_layers.get(scene.session_uid, ""))
+    return layer if layer is not None else context.view_layer
 
-        if body is not None:
-            _draw_layer_collections(body, collection, depth + 1)
+
+class QCYCLES_OT_guide_select_view_layer(bpy.types.Operator):
+    bl_idname = "qcycles.guide_select_view_layer"
+    bl_label = "Select View Layer"
+    bl_description = "Choose the view layer to edit in the QCycles guide"
+    bl_options = {'INTERNAL'}
+
+    layer_name: StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        if self.layer_name not in context.scene.view_layers:
+            return {'CANCELLED'}
+        _guide_layers[context.scene.session_uid] = self.layer_name
+        if context.area:
+            context.area.tag_redraw()
+        return {'FINISHED'}
+
+
+class QCYCLES_MT_guide_view_layers(bpy.types.Menu):
+    bl_label = "Select View Layer"
+
+    def draw(self, context):
+        selected = _guide_view_layer(context)
+        for layer in context.scene.view_layers:
+            self.layout.operator(
+                "qcycles.guide_select_view_layer", text=layer.name, translate=False,
+                icon='CHECKMARK' if layer == selected else 'RENDERLAYERS').layer_name = layer.name
 
 
 class QCYCLES_PT_view_layers(GuidePanel, bpy.types.Panel):
@@ -625,51 +644,55 @@ class QCYCLES_PT_view_layers(GuidePanel, bpy.types.Panel):
         from cycles import ui
 
         scene = context.scene
-        self.layout.prop(scene.render, "use_single_layer", text="Render Single Layer")
-        for layer in scene.view_layers:
-            key = layer.path_from_id()
-            header, body = self.layout.panel(key, default_closed=True)
-            header.prop(layer, "use", text="")
-            header.label(text=layer.name, translate=False, icon='RENDERLAYERS')
-            if body is None:
-                continue
+        layout = self.layout
+        layout.prop(scene.render, "use_single_layer", text="Render Single Layer")
+        layer = _guide_view_layer(context)
+        if layer is None:
+            return
+        key = layer.path_from_id()
+        box = layout.box()
+        header = box.row(align=True)
+        header.menu("QCYCLES_MT_guide_view_layers", text=layer.name, translate=False, icon='RENDERLAYERS')
+        header.prop(layer, "use", text="", icon_only=True)
+        box.prop(layer, "lpe_node_tree", text="LPE")
 
-            # Keep the window and its IPR on the original layer. Buttons also retain
-            # the target context when Blender invokes their operators after drawing.
-            body.context_pointer_set("view_layer", layer)
-            with context.temp_override(view_layer=layer):
-                for panel in (VIEWLAYER_PT_override, ui.CYCLES_RENDER_PT_filter,
-                              ui.CYCLES_RENDER_PT_passes_data, ui.CYCLES_RENDER_PT_passes_light,
-                              ui.CYCLES_RENDER_PT_passes_crypto, ui.CYCLES_RENDER_PT_passes_aov,
-                              ui.CYCLES_RENDER_PT_passes_lightgroups):
-                    if not panel.poll(context):
-                        continue
-                    section_key = f"{key}/{panel.__name__}"
-                    section = _section(body, section_key, panel.bl_label)
-                    if section is None:
-                        continue
-                    panel.draw(SimpleNamespace(layout=section, list_id=section_key), context)
-                    if panel is ui.CYCLES_RENDER_PT_passes_lightgroups:
-                        split = ui.CYCLES_RENDER_PT_passes_lightgroups_light_pass_aovs
-                        if split.poll(context):
-                            split.draw(SimpleNamespace(layout=section), context)
-                if bpy.app.build_options.freestyle and scene.render.use_freestyle:
-                    from bl_ui.properties_freestyle import VIEWLAYER_PT_freestyle
-                    section = _section(body, f"{key}/freestyle", "Freestyle")
-                    if section is not None:
-                        section.prop(layer, "use_freestyle")
-                        VIEWLAYER_PT_freestyle.draw(SimpleNamespace(layout=section.column()), context)
-            body.prop(layer, "lpe_node_tree", text="LPE")
-            collections = _section(body, f"{key}/collections", "Collections")
-            if collections is not None:
-                _draw_layer_collections(collections, layer.layer_collection)
-            custom = _section(body, f"{key}/custom", "Custom Properties")
-            if custom is not None:
-                import rna_prop_ui
-                rna_prop_ui.draw(custom, context, f"scene.{key}", bpy.types.ViewLayer)
+        # Draw native controls for the selected layer and pass the same target to their operators.
+        with context.temp_override(view_layer=layer):
+            for panel in (VIEWLAYER_PT_override, ui.CYCLES_RENDER_PT_filter,
+                          ui.CYCLES_RENDER_PT_passes_data, ui.CYCLES_RENDER_PT_passes_light,
+                          ui.CYCLES_RENDER_PT_passes_crypto, ui.CYCLES_RENDER_PT_passes_aov,
+                          ui.CYCLES_RENDER_PT_passes_lightgroups):
+                if not panel.poll(context):
+                    continue
+                section_key = f"{key}/{panel.__name__}"
+                section = _section(layout, section_key, panel.bl_label,
+                                   text_ctxt=getattr(panel, "bl_translation_context", "*"))
+                if section is None:
+                    continue
+                section.context_pointer_set("view_layer", layer)
+                panel.draw(SimpleNamespace(layout=section, list_id=section_key), context)
+                if panel is ui.CYCLES_RENDER_PT_passes_lightgroups:
+                    split = ui.CYCLES_RENDER_PT_passes_lightgroups_light_pass_aovs
+                    if split.poll(context):
+                        split.draw(SimpleNamespace(layout=section), context)
+            if bpy.app.build_options.freestyle and scene.render.use_freestyle:
+                from bl_ui.properties_freestyle import VIEWLAYER_PT_freestyle
+                section = _section(layout, f"{key}/freestyle", "Freestyle")
+                if section is not None:
+                    section.context_pointer_set("view_layer", layer)
+                    section.prop(layer, "use_freestyle")
+                    VIEWLAYER_PT_freestyle.draw(SimpleNamespace(layout=section.column()), context)
+        collections = _section(layout, f"{key}/collections", "Collections")
+        if collections is not None:
+            collections.template_view_layer_collection_tree(layer)
+        custom = _section(layout, f"{key}/custom", "Custom Properties")
+        if custom is not None:
+            import rna_prop_ui
+            rna_prop_ui.draw(custom, context, f"scene.{key}", bpy.types.ViewLayer)
 
 
-_CLASSES = (QCYCLES_OT_enable_cycles_gpu, QCYCLES_PT_view_layers, GZGUIDE_PT_photons, GZGUIDE_PT_lpe, GZGUIDE_PT_materials,
+_CLASSES = (QCYCLES_OT_enable_cycles_gpu, QCYCLES_OT_guide_select_view_layer, QCYCLES_MT_guide_view_layers,
+            QCYCLES_PT_view_layers, GZGUIDE_PT_photons, GZGUIDE_PT_lpe, GZGUIDE_PT_materials,
             GZGUIDE_PT_deep, GZGUIDE_PT_motion, GZGUIDE_PT_gpu_surface_guiding, GZGUIDE_PT_overscan)
 _registered = []
 
@@ -705,4 +728,5 @@ def unregister():
     for cls in reversed(_registered):
         bpy.utils.unregister_class(cls)
     _registered.clear()
+    _guide_layers.clear()
     del bpy.types.Scene.gz_guide_use_photons

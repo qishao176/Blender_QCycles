@@ -81,6 +81,8 @@ enum class TextAlignAnchor : int {
 #  include "ED_node.hh"
 #  include "ED_object.hh"
 
+#  include "UI_tree_view.hh"
+
 #  include "WM_api.hh"
 
 namespace blender {
@@ -2753,6 +2755,13 @@ void RNA_api_ui_layout(StructRNA *srna)
   func = RNA_def_function(srna, "template_bone_collection_tree", "template_bone_collection_tree");
   RNA_def_function_ui_description(func, "Show bone collections tree");
   RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+
+  func = RNA_def_function(
+      srna, "template_view_layer_collection_tree", "template_view_layer_collection_tree");
+  RNA_def_function_ui_description(func, "Show the collection hierarchy and controls for a view layer");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  parm = RNA_def_pointer(func, "view_layer", "ViewLayer", "View Layer", "View layer to display");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED | PARM_RNAPTR);
 
   func = RNA_def_function(
       srna, "template_project_asset_libraries_tree", "template_project_asset_libraries_tree");

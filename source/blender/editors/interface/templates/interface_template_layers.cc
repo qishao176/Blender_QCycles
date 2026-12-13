@@ -7,14 +7,26 @@
  */
 
 #include "BKE_context.hh"
+#include "BKE_layer.hh"
 
 #include "BLI_array.hh"
+#include "BLI_listbase.hh"
 #include "BLI_string_ref.hh"
 
+#include "BLT_translation.hh"
+
+#include "DNA_collection_types.h"
+#include "DNA_layer_types.h"
+#include "DNA_scene_types.h"
+
 #include "RNA_access.hh"
+#include "RNA_prototypes.hh"
 
 #include "UI_interface_layout.hh"
+#include "UI_tree_view.hh"
 #include "interface_intern.hh"
+
+#include <fmt/format.h>
 
 namespace blender::ui {
 
@@ -111,6 +123,98 @@ void template_layers(Layout *layout,
       }
     }
   }
+}
+
+namespace {
+
+class LayerCollectionTreeItem final : public BasicTreeViewItem {
+ private:
+  ID &scene_id_;
+  LayerCollection &collection_;
+  bool is_root_;
+
+ public:
+  LayerCollectionTreeItem(ID &scene_id, LayerCollection &collection, const bool is_root)
+      : BasicTreeViewItem(is_root ? IFACE_("Scene Collection") :
+                                   collection.collection->id.name + 2,
+                          ICON_OUTLINER_COLLECTION),
+        scene_id_(scene_id),
+        collection_(collection),
+        is_root_(is_root)
+  {
+    disable_activatable();
+  }
+
+  void build_row(Layout &row) override
+  {
+    Layout &name = row.row(true);
+    name.alignment_set(LayoutAlign::Left);
+    add_label(name);
+
+    if (is_root_) {
+      return;
+    }
+
+    PointerRNA ptr = RNA_pointer_create_discrete(&scene_id_, RNA_LayerCollection, &collection_);
+    Layout &toggles = row.row(true);
+    toggles.alignment_set(LayoutAlign::Right);
+    toggles.use_property_decorate_set(false);
+    constexpr eUI_Item_Flag flags = ITEM_R_ICON_ONLY | ITEM_R_NO_BG;
+    toggles.prop(&ptr, "exclude", flags, "", ICON_NONE);
+
+    Layout &visibility = toggles.row(true);
+    visibility.active_set(!(collection_.flag & LAYER_COLLECTION_EXCLUDE));
+    visibility.prop(&ptr, "hide_viewport", flags, "", ICON_NONE);
+    visibility.prop(&ptr, "holdout", flags, "", ICON_NONE);
+    visibility.prop(&ptr, "indirect_only", flags, "", ICON_NONE);
+  }
+};
+
+class LayerCollectionTree final : public AbstractTreeView {
+ private:
+  ID &scene_id_;
+  LayerCollection &root_;
+
+  void add_branch(TreeViewOrItem &parent, LayerCollection &collection, const int depth)
+  {
+    auto &item = parent.add_tree_item<LayerCollectionTreeItem>(scene_id_, collection, depth == 0);
+    if (depth < 2) {
+      item.uncollapse_by_default();
+    }
+    for (LayerCollection &child : collection.layer_collections) {
+      add_branch(item, child, depth + 1);
+    }
+  }
+
+ public:
+  LayerCollectionTree(ID &scene_id, LayerCollection &root) : scene_id_(scene_id), root_(root) {}
+
+  void build_tree() override
+  {
+    add_branch(*this, root_, 0);
+  }
+};
+
+}  // namespace
+
+void template_view_layer_collection_tree(Layout *layout, const bContext *C, PointerRNA *ptr)
+{
+  if (!*ptr || !RNA_struct_is_a(ptr->type, RNA_ViewLayer) || !ptr->owner_id) {
+    return;
+  }
+
+  Scene &scene = *reinterpret_cast<Scene *>(ptr->owner_id);
+  ViewLayer &layer = *ptr->data_as<ViewLayer>();
+  BKE_view_layer_synced_ensure(*CTX_data_main(C), &scene, &layer);
+  LayerCollection *root = layer.layer_collections.first();
+  if (!root) {
+    return;
+  }
+
+  const std::string view_id = fmt::format("View Layer Collections {:p}", static_cast<void *>(&layer));
+  AbstractTreeView *tree = block_add_view(
+      *layout->block(), view_id, std::make_unique<LayerCollectionTree>(scene.id, *root));
+  TreeViewBuilder::build_tree_view(*C, *tree, *layout, false);
 }
 
 }  // namespace blender::ui

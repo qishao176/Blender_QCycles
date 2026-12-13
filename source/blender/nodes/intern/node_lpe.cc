@@ -587,15 +587,24 @@ void register_lpe_nodes()
   static bke::bNodeType event_type;
   lpe::node_type_base(event_type, "LPENodeEvent"_ustr, N_("Event"));
   event_type.nclass = NODE_CLASS_CONVERTER;
-  event_type.ui_description = "Select light paths with exactly the specified number of occurrences of an event";
+  event_type.ui_description =
+      "Filter by an exact whole-path count or match a scattering segment toward the camera";
   event_type.declare = lpe::declare_light_edit;
   event_type.initfunc = [](bNodeTree *, bNode *node) {
     node->storage = MEM_new<NodeLPE>(__func__);
     node->custom2 = 1;
   };
   event_type.draw_buttons = [](ui::Layout &layout, bContext *, PointerRNA *ptr) {
-    layout.prop(ptr, "event", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    layout.prop(ptr, "count", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    const auto &storage = *static_cast<const NodeLPE *>(ptr->data_as<bNode>()->storage);
+    layout.prop(ptr, "mode", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    if (storage.mode == NODE_LPE_EVENT_PATH_SEGMENT) {
+      layout.prop(ptr, "segment_event", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+      layout.prop(ptr, "segment_repetition", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    }
+    else {
+      layout.prop(ptr, "event", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+      layout.prop(ptr, "count", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    }
   };
   bke::node_register_type(event_type);
 

@@ -98438,3 +98438,78 @@ msgstr "修剪毛髮曲線"
 msgid "Replace Length"
 msgstr "替換長度"
 
+msgid "Event"
+msgstr "事件"
+
+msgctxt "NodeTree"
+msgid "Event"
+msgstr "事件"
+
+msgctxt "NodeTree"
+msgid "Light Path"
+msgstr "光路"
+
+msgid "Filter by an exact whole-path count or match a scattering segment toward the camera"
+msgstr "按整條光路中的確切次數篩選，或比對相機側的一段散射事件"
+
+msgid "Whole Path Count"
+msgstr "整條光路計數"
+
+msgid "Filter the entire selected path by an exact event count"
+msgstr "按事件在整條選定光路中出現的確切次數篩選"
+
+msgid "Path Segment"
+msgstr "路徑段"
+
+msgid "Match consecutive scattering events after the selected path, toward the camera"
+msgstr "在選定光路的相機側比對連續的散射事件"
+
+msgid "Any Scattering"
+msgstr "任意散射"
+
+msgid "Allow a mixture of scattering event types"
+msgstr "允許混合不同類型的散射事件"
+
+msgid "Zero or More"
+msgstr "零次或更多"
+
+msgid "Include the selected path with no extra scattering"
+msgstr "包含沒有額外散射的原選定光路"
+
+msgid "One or More"
+msgstr "至少一次"
+
+msgid "Require at least one extra scattering event"
+msgstr "要求至少有一次額外散射事件"
+
+msgid "Where to apply the event filter"
+msgstr "事件篩選的適用範圍"
+
+msgid "Scattering event allowed at every step of the segment"
+msgstr "路徑段中每一步允許的散射事件類型"
+
+msgid "Repetitions"
+msgstr "重複次數"
+
+msgid "How many consecutive scattering events to match"
+msgstr "要比對的連續散射次數"
+
+msgid "Select View Layer"
+msgstr "選擇視圖層"
+
+msgctxt "Operator"
+msgid "Select View Layer"
+msgstr "選擇視圖層"
+
+msgid "Choose the view layer to edit in the QCycles guide"
+msgstr "選擇在 QCycles 製作指南中編輯的視圖層"
+
+msgid "Extend a Light Path"
+msgstr "延伸光路"
+
+msgid "Branch from the last selection toward the camera and connect Event in Path Segment mode to a separate output."
+msgstr "從最後一個選擇節點朝相機方向分支，將設為「路徑段」的事件節點接到單獨的輸出。"
+
+msgid "Choose Any Scattering to allow mixed types. Zero or More includes the exact path."
+msgstr "選擇「任意散射」可混合事件類型。「零次或更多」包含原精確光路。"
+

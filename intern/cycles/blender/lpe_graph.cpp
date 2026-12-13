@@ -25,6 +25,13 @@ bool lpe_is_light_source(const blender::bNode &node)
          STREQ(node.idname, "LPENodeTotalLighting");
 }
 
+bool lpe_is_path_segment(const blender::bNode &node)
+{
+  return STREQ(node.idname, "LPENodeEvent") && node.storage &&
+         static_cast<const blender::NodeLPE *>(node.storage)->mode ==
+             blender::NODE_LPE_EVENT_PATH_SEGMENT;
+}
+
 namespace {
 
 using Socket = blender::bNodeSocket;
@@ -745,10 +752,26 @@ class Compiler {
       return -1;
     if (value->history)
       return lower(value->history, depth + 1);
-    const auto validate_caustics = [&](const std::vector<const Socket *> &full_path) {
+    const auto validate_route = [&](const std::vector<const Socket *> &full_path) {
       std::vector<const Socket *> path;
+      bool has_segment = false;
       for (const Socket *socket : full_path) {
+        if (lpe_is_path_segment(socket->owner_node())) {
+          if (has_segment || path.empty() || value->mask) {
+            error = "Path Segment needs one camera-side Event after a lighting selection";
+            return;
+          }
+          if (STREQ(path.back()->identifier, "Shadow")) {
+            error = "Path Segment requires a radiance selection";
+            return;
+          }
+          has_segment = true;
+        }
         if (!STREQ(socket->owner_node().idname, "LPENodeEvent")) {
+          if (has_segment) {
+            error = "Connect Path Segment after the last Object or Material selection";
+            return;
+          }
           path.push_back(socket);
         }
       }
@@ -820,9 +843,9 @@ class Compiler {
         }
       }
     };
-    validate_caustics(value->path);
+    validate_route(value->path);
     for (const Value &part : value->alternatives)
-      validate_caustics(part->path);
+      validate_route(part->path);
     const auto validate_emission = [&](const std::vector<const Socket *> &path) {
       for (size_t i = 0; i < path.size(); i++) {
         if (STREQ(path[i]->identifier, "Photon") && (i != 0 || value->mask)) {

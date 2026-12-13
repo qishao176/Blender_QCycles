@@ -181,7 +181,8 @@ bool requests_caustics(const std::vector<const blender::bNodeSocket *> &path)
     const auto &node = socket->owner_node();
     return STREQ(socket->identifier, "Caustics") || STREQ(socket->identifier, "Photon") ||
            shadow_caustics(*socket) ||
-           (STREQ(node.idname, "LPENodeEvent") && node.custom1 == LPE_CAUSTICS && node.custom2 > 0);
+           (STREQ(node.idname, "LPENodeEvent") && !lpe_is_path_segment(node) &&
+            node.custom1 == LPE_CAUSTICS && node.custom2 > 0);
   });
 }
 
@@ -349,17 +350,30 @@ vector<KernelLPEState> compile_selection_states(
 }
 
 
-/* Event nodes filter the complete selected path. Track each count independently
- * alongside the ordered selector, including when the same pass uses several counts. */
+struct LPEPathStates {
+  vector<KernelLPEState> steps;
+  vector<KernelLPEState> zero_segment;
+
+  size_t size() const
+  {
+    return steps.size() + zero_segment.size();
+  }
+};
+
 template<typename Resolve>
-vector<KernelLPEState> compile_path_states(const std::vector<const blender::bNodeSocket *> &path,
-                                          Resolve &&resolve, const bool photon, string &error)
+LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *> &path,
+                                 Resolve &&resolve, const bool photon, string &error)
 {
   std::vector<const blender::bNodeSocket *> selection;
   std::set<std::pair<int, int>> counts;
+  const blender::NodeLPE *segment = nullptr;
   for (const auto *socket : path) {
-    if (STREQ(socket->owner_node().idname, "LPENodeEvent")) {
-      counts.emplace(event_for_socket(*socket), socket->owner_node().custom2);
+    const auto &node = socket->owner_node();
+    if (lpe_is_path_segment(node)) {
+      segment = static_cast<const blender::NodeLPE *>(node.storage);
+    }
+    else if (STREQ(node.idname, "LPENodeEvent")) {
+      counts.emplace(event_for_socket(*socket), node.custom2);
     }
     else {
       selection.push_back(socket);
@@ -369,9 +383,10 @@ vector<KernelLPEState> compile_path_states(const std::vector<const blender::bNod
   if (!steps.empty() && requests_caustics(path)) {
     steps.back().flags |= LPE_INCLUDE_RECEIVER_EVALUATION;
   }
-  if (counts.empty() || steps.empty()) {
-    return steps;
+  if (steps.empty() || (counts.empty() && !segment)) {
+    return {std::move(steps), {}};
   }
+  /* Whole-path counts run alongside the ordered matcher, including the segment. */
   vector<KernelLPEState> counters;
   for (const auto &[event, count] : counts) {
     if (event == LPE_EMISSION || event == LPE_CAUSTICS) {
@@ -400,8 +415,31 @@ vector<KernelLPEState> compile_path_states(const std::vector<const blender::bNod
       counters.push_back(state);
     }
   }
-  counters.insert(counters.end(), steps.begin(), steps.end());
-  return counters;
+  LPEPathStates result;
+  result.steps = std::move(counters);
+  if (segment) {
+    KernelLPEState repeat = {};
+    repeat.flags = LPE_PATH_SEGMENT;
+    repeat.events = segment->segment_event ? segment->segment_event : LPE_ALL;
+    repeat.pass_offset = PASS_UNUSED;
+    /* During relocation, an optional segment also starts its successor. */
+    repeat.next = segment->segment_minimum == 0;
+    if (repeat.events != LPE_ALL && !(steps.back().flags & LPE_WEIGHTED)) {
+      /* Classifying one or more extra bounces needs the sampled lobe weight.
+       * Preserve the original estimator for zero bounces, even for mixed BSDFs. */
+      if (repeat.next) {
+        result.zero_segment = result.steps;
+        result.zero_segment.insert(result.zero_segment.end(), steps.begin(), steps.end());
+        result.zero_segment.back().flags |= LPE_UNION;
+        steps.back().flags |= LPE_UNION;
+        repeat.next = 0;
+      }
+      steps.back().flags |= LPE_WEIGHTED;
+    }
+    result.steps.push_back(repeat);
+  }
+  result.steps.insert(result.steps.end(), steps.begin(), steps.end());
+  return result;
 }
 
 template<typename Resolve>
@@ -467,10 +505,17 @@ string sampling_key(const std::vector<const blender::bNodeSocket *> &path)
   for (const auto *socket : path) {
     const auto &node = socket->owner_node();
     key += std::to_string(node.identifier) + ":" + socket->identifier + ":" +
-           std::to_string(node.is_muted()) + ":" + std::to_string(shadow_caustics(*socket)) +
-           ":" + std::to_string(node.custom2);
-    if (STREQ(node.idname, "LPENodeEvent")) {
-      key += ":" + std::to_string(node.custom1) + ":" + std::to_string(node.custom2);
+           std::to_string(node.is_muted()) + ":" + std::to_string(shadow_caustics(*socket));
+    if (lpe_is_path_segment(node)) {
+      const auto &storage = *static_cast<const blender::NodeLPE *>(node.storage);
+      key += ":segment:" + std::to_string(storage.segment_event) + ":" +
+             std::to_string(storage.segment_minimum);
+    }
+    else {
+      key += ":" + std::to_string(node.custom2);
+      if (STREQ(node.idname, "LPENodeEvent")) {
+        key += ":" + std::to_string(node.custom1) + ":" + std::to_string(node.custom2);
+      }
     }
     if (STREQ(node.idname, "LPENodeObject") || STREQ(node.idname, "LPENodeLight")) {
       string error;
@@ -663,11 +708,11 @@ bool lpe_paths_disjoint(const std::vector<const blender::bNodeSocket *> &a,
    * Different counts of the same event cannot select the same contribution. */
   for (const auto *left : a) {
     const auto &node = left->owner_node();
-    if (!STREQ(node.idname, "LPENodeEvent")) continue;
+    if (!STREQ(node.idname, "LPENodeEvent") || lpe_is_path_segment(node)) continue;
     for (const auto *right : b) {
       const auto &other = right->owner_node();
-      if (STREQ(other.idname, "LPENodeEvent") && node.custom1 == other.custom1 &&
-          node.custom2 != other.custom2)
+      if (STREQ(other.idname, "LPENodeEvent") && !lpe_is_path_segment(other) &&
+          node.custom1 == other.custom1 && node.custom2 != other.custom2)
       {
         return true;
       }
@@ -870,7 +915,7 @@ size_t stateful_edit_count(const LPEGraph &graph)
   }
   return count;
 }
-static vector<KernelLPEState> compile_budget_path(
+static LPEPathStates compile_budget_path(
     const std::vector<const blender::bNodeSocket *> &path)
 {
   string ignored;
@@ -949,17 +994,21 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
   vector<KernelLPEState> lighting, masks, edits;
   const auto compile = [&](const std::vector<const blender::bNodeSocket *> &path) {
     if (!lpe_path_in_phase(path, phase))
-      return vector<KernelLPEState>();
+      return LPEPathStates();
     return compile_path_states(
         path, [](const blender::bNodeSocket &, KernelLPEState &, bool) {}, true, status.error);
   };
   const auto append = [](auto &target, const auto &states) {
     target.insert(target.end(), states.begin(), states.end());
   };
-  for (const auto &path : graph.paths) append(lighting, compile(path));
+  const auto append_path = [&](auto &target, const LPEPathStates &path) {
+    append(target, path.steps);
+    append(target, path.zero_segment);
+  };
+  for (const auto &path : graph.paths) append_path(lighting, compile(path));
   for (const auto &group : graph.unions) {
     if (coalesce_light_sources(group)) {
-      append(lighting, compile(group.front()));
+      append_path(lighting, compile(group.front()));
       continue;
     }
     std::set<UnionTerminalKey> sources;
@@ -967,12 +1016,12 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
       if (!lpe_path_in_phase(path, phase))
         continue;
       auto states = compile(path);
-      if (!states.empty() && !has_event_node(path) &&
-          !sources.insert(union_terminal_key(path, states.back())).second)
+      if (!states.steps.empty() && !has_event_node(path) &&
+          !sources.insert(union_terminal_key(path, states.steps.back())).second)
       {
-        states.pop_back();
+        states.steps.pop_back();
       }
-      append(lighting, states);
+      append_path(lighting, states);
     }
   }
   if (phase != 1 && include_unbound_shadows) {
@@ -1007,11 +1056,11 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
     const size_t first_edit = edits.size();
     for (const string &instance : instances) {
       if (buckets.emplace(path_key, instance).second) {
-        append(edits, compile(request.path));
+        append_path(edits, compile(request.path));
       }
       if (request.manager_node && global_buckets.insert(instance).second &&
           !(request.path.size() == 1 && STREQ(request.path.front()->identifier, "Total Light"))) {
-        append(edits, compile({&source.output_socket(0)}));
+        append_path(edits, compile({&source.output_socket(0)}));
       }
     }
     if (dynamic_instances) {
@@ -1490,7 +1539,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
                             const string &pass_name,
                             Object *light_filter = nullptr,
                             std::map<UnionTerminalKey, int> *union_terminals = nullptr) -> int {
-    auto steps = compile_path_states(path, [&](const blender::bNodeSocket &socket,
+    auto compiled = compile_path_states(path, [&](const blender::bNodeSocket &socket,
                                                KernelLPEState &state, const bool source) {
       const blender::bNode &node = socket.owner_node();
       if (source) {
@@ -1563,47 +1612,62 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         }
       }
     }, scene->integrator->get_use_photon_caustics(), error);
-    if (!error.empty() || steps.empty()) return -1;
-    KernelLPEState terminal = steps.back();
-    steps.pop_back();
-    const size_t base = film.lpe_states.size();
-    int shared_terminal = -1;
-    if (union_terminals && !has_event_node(path)) {
-      auto [it, inserted] = union_terminals->try_emplace(union_terminal_key(path, terminal),
-                                                        int(base + steps.size()));
-      if (!inserted) shared_terminal = it->second;
-    }
-    if (base + steps.size() + (shared_terminal < 0 ? 1 : 0) > LPE_MAX_STATES) {
-      error = string("LPE ") + (matcher_phase == 1 ? "photon phase" : "native phase") +
-              " exceeds the 64 matcher-state limit; reduce outputs or repeat iterations";
-      return -1;
-    }
-    const int terminal_index = shared_terminal < 0 ? int(base + steps.size()) : shared_terminal;
-    size_t first_selection = 0;
-    for (size_t i = 0; i < steps.size(); i++) {
-      if (steps[i].flags & LPE_EVENT_COUNTER) {
-        first_selection = i + 1;
-        if (steps[i].flags & LPE_COUNTER_START) {
-          film.lpe_initial |= uint64_t(1) << (base + i);
-        }
-        if (steps[i].next) {
-          steps[i].next = uint64_t(1) << (base + i + 1);
+    if (!error.empty() || compiled.steps.empty()) return -1;
+    const auto install = [&](vector<KernelLPEState> &steps, const bool share_terminal) {
+      KernelLPEState terminal = steps.back();
+      steps.pop_back();
+      const size_t base = film.lpe_states.size();
+      int shared_terminal = -1;
+      if (share_terminal) {
+        auto [it, inserted] = union_terminals->try_emplace(union_terminal_key(path, terminal),
+                                                          int(base + steps.size()));
+        if (!inserted) shared_terminal = it->second;
+      }
+      if (base + steps.size() + (shared_terminal < 0 ? 1 : 0) > LPE_MAX_STATES) {
+        error = string("LPE ") + (matcher_phase == 1 ? "photon phase" : "native phase") +
+                " exceeds the 64 matcher-state limit; reduce outputs or repeat iterations";
+        return -1;
+      }
+      const int terminal_index = shared_terminal < 0 ? int(base + steps.size()) : shared_terminal;
+      size_t first_selection = 0;
+      for (size_t i = 0; i < steps.size(); i++) {
+        auto &step = steps[i];
+        if (step.flags & LPE_EVENT_COUNTER) {
+          first_selection = i + 1;
+          if (step.flags & LPE_COUNTER_START) {
+            film.lpe_initial |= uint64_t(1) << (base + i);
+          }
+          if (step.next) {
+            step.next = uint64_t(1) << (base + i + 1);
+          }
+          else {
+            terminal.required_counters |= uint64_t(1) << (base + i);
+          }
         }
         else {
-          terminal.required_counters |= uint64_t(1) << (base + i);
+          const bool optional_segment = (step.flags & LPE_PATH_SEGMENT) && step.next;
+          step.next = uint64_t(1) << (i + 1 < steps.size() ? int(base + i + 1) : terminal_index);
+          if (optional_segment) {
+            film.lpe_initial |= step.next;
+          }
         }
+        film.lpe_states.push_back(step);
+        film.lpe_pass_names.push_back(ustring());
       }
-      else {
-        steps[i].next = uint64_t(1) << (i + 1 < steps.size() ? int(base + i + 1) : terminal_index);
+      film.lpe_initial |= uint64_t(1) <<
+                          (first_selection == steps.size() ? terminal_index : base + first_selection);
+      if (shared_terminal < 0) {
+        film.lpe_states.push_back(terminal);
+        film.lpe_pass_names.push_back(ustring(pass_name));
       }
-      film.lpe_states.push_back(steps[i]);
-      film.lpe_pass_names.push_back(ustring());
+      return terminal_index;
+    };
+    if (!compiled.zero_segment.empty() && install(compiled.zero_segment, false) < 0) {
+      return -1;
     }
-    film.lpe_initial |= uint64_t(1) <<
-                        (first_selection == steps.size() ? terminal_index : base + first_selection);
-    if (shared_terminal < 0) {
-      film.lpe_states.push_back(terminal);
-      film.lpe_pass_names.push_back(ustring(pass_name));
+    const int terminal_index = install(compiled.steps, union_terminals && !has_event_node(path));
+    if (terminal_index < 0) {
+      return -1;
     }
     if (!Pass::find(scene->passes, pass_name)) {
       Pass *pass = scene->create_node<Pass>();

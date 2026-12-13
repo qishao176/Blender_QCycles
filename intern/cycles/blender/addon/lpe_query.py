@@ -954,8 +954,9 @@ class CYCLES_PG_contribution_query(PropertyGroup):
         self['visibility'] = value
 
     visibility: EnumProperty(name='Query Visibility', items=(
-        ('VIEWPORT', 'Viewport', 'Use viewport object and collection visibility, including local view', 0),
-        ('RENDER', 'Render', 'Use final render object and collection visibility', 1)),
+        ('VIEWPORT', 'Viewport', 'Use viewport object and collection visibility, including local view',
+         'RESTRICT_VIEW_OFF', 0),
+        ('RENDER', 'Render', 'Use final render object and collection visibility', 'RESTRICT_RENDER_OFF', 1)),
         get=get_visibility, set=set_visibility)
     device: EnumProperty(name='Query Device', items=(('CPU', 'CPU', ''), ('GPU', 'GPU', 'Use a compatible NVIDIA viewport, otherwise use CPU')), default='CPU')
     samples: IntProperty(name='Query Samples', min=1, soft_max=4096, default=256)
@@ -1250,6 +1251,12 @@ class CYCLES_OT_query_add(Operator):
         return {'FINISHED'}
 
 
+def _draw_query_choices(layout, props, property_name):
+    row = layout.row(align=True)
+    for item in props.bl_rna.properties[property_name].enum_items:
+        row.prop_enum(props, property_name, item.identifier, text=item.name, icon=item.icon)
+
+
 class QueryPanel:
     bl_region_type = 'UI'
     bl_category = 'Contribution Query'
@@ -1258,69 +1265,80 @@ class QueryPanel:
     def draw(self, context):
         rt = _runtime
         props = settings(context)
-        col = self.layout.column()
-        tools = col.row(align=True)
+        layout = self.layout
+        width = context.region.width / (20 * max(1., context.preferences.system.ui_scale))
+        region = layout.column(align=True)
+        tools = region.row(align=True)
         tools.operator('cycles.query_region', icon='SELECT_SET', depress=rt.selecting)
-        tools.operator('cycles.query_clear', icon='X')
+        tools.operator('cycles.query_clear', text='', icon='X')
         if rt.paused:
-            col.operator('cycles.query_play', text='Resume', icon='PLAY')
+            text, icon = 'Resume Query', 'PLAY'
         elif rt.target and (rt.process or rt.pending or rt.gpu) and not rt.meta.get('done'):
-            col.operator('cycles.query_play', text='Pause', icon='PAUSE')
+            text, icon = 'Pause Query', 'PAUSE'
         else:
-            col.operator('cycles.query_play', text='Start', icon='PLAY')
-        col.row(align=True).prop(props, 'device', expand=True)
-        col.prop(props, 'visibility', expand=True)
-        gpu_status = detected_gpu_ipr(context)
-        if gpu_status:
-            col.label(text='IPR detected. GPU sampling is available in this viewport.', icon='INFO')
-            if props.device == 'GPU' and gpu_status == 2:  # Session::GPUQueryStatus::READY_WITH_PHOTONS
-                col.label(text='Photon contribution queries can be slower on GPU than CPU.', icon='INFO')
-        if rt.backend:
-            info = tr(rt.backend)
-            if rt.backend == 'GPU' and rt.gpu_bytes:
-                info += ' · ' + (tr('Estimated extra GPU memory: %.1f MiB') % (rt.gpu_bytes / 1048576))
-            col.label(text=info, translate=False)
-            if rt.reason:
-                col.label(text=tr(rt.reason), translate=False)
-        col.prop(props, 'samples')
-        col.prop(props, 'limit')
-        col.row(align=True).prop(props, 'mode', expand=True)
-        if props.mode == 'EVENTS':
-            col.row(align=True).prop(props, 'detail', expand=True)
+            text, icon = 'Start Query', 'PLAY'
+        play = region if width < 15 else tools
+        play.operator('cycles.query_play', text=text, icon=icon)
         if rt.selecting:
-            col.label(text='Drag a box in the rendered view or Render Result', icon='EYEDROPPER')
+            region.label_multiline(text='Drag a box in the rendered view or Render Result', icon='EYEDROPPER')
         if rt.target:
             w, h = rt.extent
-            col.label(text=f'{w} × {h}  ({w*h})', translate=False)
+            region.label(text=f'{w} × {h}  ({w*h})', translate=False, icon='SELECT_SET')
             if rt.request.get('clipped_to_render_region'):
-                col.label(text='Sampling the intersection with the render region', icon='INFO')
+                region.label_multiline(text='Sampling the intersection with the render region', icon='INFO')
             if w*h > 1024:
-                col.label(text='Over 1024 pixels. CPU evaluation may be slow.', icon='INFO')
+                region.label_multiline(text='Over 1024 pixels. CPU evaluation may be slow.', icon='INFO')
         if rt.message:
             count = rt.meta.get('samples')
             suffix = (' · %.1f spp' % count[0]) if count else ''
             if count and count[1]:
                 suffix += ' · %.1f %s' % (count[1], tr('Photon Samples'))
-            col.label(text=tr(rt.message) + suffix, translate=False)
+            region.label_multiline(text=tr(rt.message) + suffix, translate=False)
+
+        sampling = layout.box().column(align=True)
+        sampling.label(text='Query Visibility')
+        _draw_query_choices(sampling, props, 'visibility')
+        sampling.separator()
+        _draw_query_choices(sampling, props, 'device')
+        sampling.prop(props, 'samples')
+        gpu_status = detected_gpu_ipr(context)
+        if gpu_status:
+            sampling.label_multiline(text='IPR detected. GPU sampling is available in this viewport.', icon='INFO')
+            if props.device == 'GPU' and gpu_status == 2:  # Session::GPUQueryStatus::READY_WITH_PHOTONS
+                sampling.label_multiline(text='Photon contribution queries can be slower on GPU than CPU.', icon='INFO')
+        if rt.backend:
+            info = tr(rt.backend)
+            if rt.backend == 'GPU' and rt.gpu_bytes:
+                info += ' · ' + (tr('Estimated extra GPU memory: %.1f MiB') % (rt.gpu_bytes / 1048576))
+            sampling.label_multiline(text=info, translate=False)
+            if rt.reason:
+                sampling.label_multiline(text=tr(rt.reason), translate=False)
+
+        ranking = layout.box().column(align=True)
+        ranking.prop(props, 'limit')
+        _draw_query_choices(ranking, props, 'mode')
+        if props.mode == 'EVENTS':
+            _draw_query_choices(ranking, props, 'detail')
         if not rt.icons:
             return
+        overview = layout.box()
         if len(context.scene.view_layers) > 1:
-            col.label(text=rt.layer, icon='RENDERLAYERS', translate=False)
-        col.label(text='Local Render')
-        col.template_icon(icon_value=rt.icons[0], scale=6)
+            overview.label(text=rt.layer, icon='RENDERLAYERS', translate=False)
+        overview.label(text='Local Render')
+        overview.template_icon(icon_value=rt.icons[0], scale=6)
         for i, row in enumerate(rt.meta['rows']):
-            box = col.box()
-            line = box.split(factor=.5)
-            preview = line.column()
-            unit = 20 * max(1., context.preferences.system.ui_scale)
-            scale = context.region.width / (2 * unit)
-            preview.template_icon(icon_value=rt.icons[i+1], scale=max(1, scale - 1))
-            preview.label(text='%.2f%%' % (row['share'] * 100), translate=False)
-            paths = line.split(factor=.5)
+            box = layout.box()
+            header = box.row(align=True)
+            header.template_icon(icon_value=rt.icons[i+1], scale=3)
+            header.label(text='%.2f%%' % (row['share'] * 100), translate=False)
+            paths = box.split(factor=.5) if width >= 24 else box.column()
             for use_material in (False, True):
-                part = paths.column()
-                part.label(text='Material Path' if use_material else 'Object Path')
-                for j, (kind, obj, mat, event, instance) in enumerate(row['path']):
+                if use_material and width < 24:
+                    paths.separator()
+                part = paths.column(align=True)
+                part.label(text='Material Path' if use_material else 'Object Path',
+                           icon='MATERIAL' if use_material else 'OBJECT_DATA')
+                for kind, obj, mat, event, _ in row['path']:
                     name = obj if not use_material or kind in {'LIGHT', 'WORLD'} else mat
                     label = name or tr('Unknown')
                     if kind == 'LIGHT':
@@ -1333,8 +1351,8 @@ class QueryPanel:
                         if event & 256:
                             family = tr('Caustics') + ' · ' + family
                         label += ' (' + family + ')'
-                    part.label(text=label, translate=False)
-                op = part.operator('cycles.query_add',
+                    part.label_multiline(text=label, translate=False)
+                op = part.operator('cycles.query_add', icon='ADD',
                                    text='Add Material Path' if use_material else 'Add Object Path')
                 op.index, op.material = i, use_material
                 op.version, op.serial = rt.meta['version'], rt.serial

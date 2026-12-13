@@ -5,7 +5,7 @@
 """Native viewport passes, resident LPE caches, and on-demand LPE sampling."""
 
 import bpy
-from bpy.app.translations import pgettext_iface as tr
+from bpy.app.translations import contexts as i18n_contexts, pgettext_iface as tr
 
 # RNA dynamic enum strings and numeric IDs must outlive every menu invocation.
 _names = {}
@@ -56,7 +56,17 @@ def link_label(link):
     if source.bl_idname == 'LPENodeSceneEdit':
         # Each output mirrors its input item, including its editable name.
         return link.from_socket.name
-    return f"{source.label or source.name} · {tr(link.from_socket.name)}"
+    name = source.label or source.name
+    if not source.label:
+        # RNA keeps the original node name, including Blender's duplicate suffix.
+        base, dot, number = name.rpartition('.')
+        if not (dot and len(number) >= 3 and number.isascii() and number.isdecimal()):
+            base, dot, number = name, '', ''
+        if base == source.bl_label:
+            name = tr(base, i18n_contexts.id_nodetree) + dot + number
+    socket = link.from_socket.name
+    socket_label = tr(socket, i18n_contexts.id_nodetree)
+    return f"{name} · {socket_label if socket_label != socket else tr(socket)}"
 
 
 def overlay_items(self, context):

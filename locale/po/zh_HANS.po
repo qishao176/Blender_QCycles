@@ -169718,6 +169718,51 @@ msgctxt "NodeTree"
 msgid "Event"
 msgstr "事件"
 
+msgid "Filter by an exact whole-path count or match a scattering segment toward the camera"
+msgstr "按整条光路中的确切次数筛选，或匹配相机侧的一段散射事件"
+
+msgid "Whole Path Count"
+msgstr "整条光路计数"
+
+msgid "Filter the entire selected path by an exact event count"
+msgstr "按事件在整条选定光路中出现的确切次数筛选"
+
+msgid "Path Segment"
+msgstr "路径段"
+
+msgid "Match consecutive scattering events after the selected path, toward the camera"
+msgstr "在选定光路的相机侧匹配连续的散射事件"
+
+msgid "Any Scattering"
+msgstr "任意散射"
+
+msgid "Allow a mixture of scattering event types"
+msgstr "允许混合不同类型的散射事件"
+
+msgid "Zero or More"
+msgstr "零次或更多"
+
+msgid "Include the selected path with no extra scattering"
+msgstr "包含没有额外散射的原选定光路"
+
+msgid "One or More"
+msgstr "至少一次"
+
+msgid "Require at least one extra scattering event"
+msgstr "要求至少有一次额外散射事件"
+
+msgid "Where to apply the event filter"
+msgstr "事件筛选的适用范围"
+
+msgid "Scattering event allowed at every step of the segment"
+msgstr "路径段中每一步允许的散射事件类型"
+
+msgid "Repetitions"
+msgstr "重复次数"
+
+msgid "How many consecutive scattering events to match"
+msgstr "要匹配的连续散射次数"
+
 msgid "Exact number of occurrences between the camera and emitter"
 msgstr "所选事件在相机与发光体之间出现的确切次数"
 
@@ -169789,3 +169834,22 @@ msgstr "已跳过 Deep EXR 输出。请连接同一渲染层来源的光照通�
 
 msgid "Skipping Deep EXR output: render again after connecting supported lighting passes"
 msgstr "已跳过 Deep EXR 输出。请连接支持的光照通道后重新渲染"
+
+msgid "Select View Layer"
+msgstr "选择视图层"
+
+msgctxt "Operator"
+msgid "Select View Layer"
+msgstr "选择视图层"
+
+msgid "Choose the view layer to edit in the QCycles guide"
+msgstr "选择在 QCycles 制作指南中编辑的视图层"
+
+msgid "Extend a Light Path"
+msgstr "延伸光路"
+
+msgid "Branch from the last selection toward the camera and connect Event in Path Segment mode to a separate output."
+msgstr "从最后一个选择节点朝相机方向分支，将设为「路径段」的事件节点接到单独的输出。"
+
+msgid "Choose Any Scattering to allow mixed types. Zero or More includes the exact path."
+msgstr "选择「任意散射」可混合事件类型。「零次或更多」包含原精确光路。"

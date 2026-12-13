@@ -465,6 +465,7 @@ for _text, _translation in {'Deep Content': 'Deep 内容', 'Occlusion Deep': '�
     _ZH[("*", _text)] = _translation
 for _text, _translation in {
     "IPR detected. GPU sampling is available in this viewport.": "已检测到 IPR，可在该视口使用 GPU 采样",
+    "Photon contribution queries can be slower on GPU than CPU.": "查询光子贡献时，GPU 可能比 CPU 慢。",
     "Query Mode": "查询方式", "Detailed Paths": "详细光路", "Total Light": "总灯光",
     "Query Visibility": "查询可见性",
     "Use viewport object and collection visibility, including local view": "使用视口内物体与集合的可见性，包括局部视图",
@@ -496,6 +497,7 @@ for _text, _translation in {
     "Query Device": "查询设备", "CPU fallback": "CPU（未使用视口 GPU）",
     "Use a compatible NVIDIA viewport, otherwise use CPU": "有兼容的 NVIDIA 渲染视口时使用 GPU，其余情况使用 CPU",
     "Start Contribution Query": "开始贡献查询", "Resume": "继续", "Paused": "已暂停",
+    "Start Query": "开始查询", "Pause Query": "暂停查询", "Resume Query": "继续查询",
     "Query Samples": "采样次数", "Photon Samples": "光子采样", "Completed": "已完成",
     "Sampling": "采样中", "CPU query did not complete": "CPU 查询未完成",
     "Selection is outside the render region": "选区位于渲染区域外",

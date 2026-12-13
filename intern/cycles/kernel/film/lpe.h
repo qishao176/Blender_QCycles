@@ -66,6 +66,14 @@ ccl_device uint64_t lpe_transition(KernelGlobals kg,
       result |= (s->events & event) ? s->next : bit;
       continue;
     }
+    if (s->flags & LPE_PATH_SEGMENT) {
+      /* The camera-side segment can consume another matching vertex or start
+       * the selected route at the next vertex. Its event mask applies to every step. */
+      if (s->events & event) {
+        result |= bit | s->next;
+      }
+      continue;
+    }
     if (s->flags & LPE_MASK_TARGET) {
       const int value = s->selector == 2 ? (shader & SHADER_MASK) : object;
       const bool selected = lpe_selection_contains(

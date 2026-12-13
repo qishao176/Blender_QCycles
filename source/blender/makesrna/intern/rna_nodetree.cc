@@ -9820,6 +9820,43 @@ static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_int_default(prop, 1);
   RNA_def_property_ui_text(prop, "Count", "Exact number of occurrences between the camera and emitter");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  static const EnumPropertyItem modes[] = {
+      {NODE_LPE_EVENT_PATH_COUNT, "PATH_COUNT", 0, "Whole Path Count",
+       "Filter the entire selected path by an exact event count"},
+      {NODE_LPE_EVENT_PATH_SEGMENT, "PATH_SEGMENT", 0, "Path Segment",
+       "Match consecutive scattering events after the selected path, toward the camera"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem scattering[] = {
+      {0, "ANY", 0, "Any Scattering", "Allow a mixture of scattering event types"},
+      {1, "DIFFUSE", 0, "Diffuse", ""},
+      {2, "SSS", 0, "SSS", ""},
+      {4, "GLOSSY", 0, "Glossy", ""},
+      {8, "TRANSMISSION", 0, "Transmission", ""},
+      {16, "TRANSPARENT", 0, "Transparent", ""},
+      {32, "VOLUME", 0, "Volume", ""},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem repetitions[] = {
+      {0, "ZERO_OR_MORE", 0, "Zero or More", "Include the selected path with no extra scattering"},
+      {1, "ONE_OR_MORE", 0, "One or More", "Require at least one extra scattering event"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  RNA_def_struct_sdna_from(srna, "NodeLPE", "storage");
+  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, modes);
+  RNA_def_property_ui_text(prop, "Mode", "Where to apply the event filter");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  prop = RNA_def_property(srna, "segment_event", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, scattering);
+  RNA_def_property_ui_text(prop, "Event", "Scattering event allowed at every step of the segment");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  prop = RNA_def_property(srna, "segment_repetition", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "segment_minimum");
+  RNA_def_property_enum_items(prop, repetitions);
+  RNA_def_property_ui_text(prop, "Repetitions", "How many consecutive scattering events to match");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
 static void def_lpe_viewer(BlenderRNA * /*brna*/, StructRNA *srna)
