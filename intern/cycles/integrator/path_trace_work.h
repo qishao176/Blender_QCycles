@@ -18,10 +18,6 @@ class DeviceScene;
 class Film;
 class PathTraceDisplay;
 class RenderBuffers;
-struct VCMBatch;
-struct VCMLightPath;
-struct VCMVertex;
-
 class PathTraceWork {
  public:
   struct RenderStatistics {
@@ -39,16 +35,6 @@ class PathTraceWork {
                                           const bool *cancel_requested_flag);
 
   virtual ~PathTraceWork();
-
-  /* Pre-camera pass. Each lane owns one global path and max_depth event slots. */
-  virtual uint vcm_batch_size(uint requested) const
-  {
-    return requested;
-  }
-  virtual bool vcm_emit_batch(const VCMBatch &batch,
-                              uint count,
-                              VCMLightPath *paths,
-                              VCMVertex *vertices) = 0;
 
   /* Access the render buffers.
    *

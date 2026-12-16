@@ -18,7 +18,8 @@ class Stats;
 bool device_optix_init(bool *r_meets_driver_requirement = nullptr);
 
 /* Empty ID selects all OptiX devices. Returns the first error, or an empty string on success. */
-string device_optix_prewarm_cache(const string &device_id);
+string device_optix_prewarm_cache(const string &device_id,
+                                  const int cpu_threads);
 
 unique_ptr<Device> device_optix_create(const DeviceInfo &info,
                                        Stats &stats,

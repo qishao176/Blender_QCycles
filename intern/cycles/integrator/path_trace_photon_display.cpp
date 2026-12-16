@@ -260,9 +260,9 @@ bool PathTrace::get_photon_preview_pixels(const RenderBuffers *current,
       part.update_offset_stride();
       cached_photon.reset(part);
       for (int row = 0; row < height; ++row) {
-        memcpy(cached_photon.buffer.data() + size_t(row) * width * part.pass_stride,
-               cache.pixels.data() + (size_t(y + row) * cache.params.width + x) * part.pass_stride,
-               size_t(width) * part.pass_stride * sizeof(float));
+        cache.pixels.read((size_t(y + row) * cache.params.width + x) * part.pass_stride,
+                          size_t(width) * part.pass_stride,
+                          cached_photon.buffer.data() + size_t(row) * width * part.pass_stride);
       }
       photon = &cached_photon;
     }

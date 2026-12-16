@@ -104,7 +104,8 @@ PathTrace::PathTrace(Device *device,
   /* Isolated reference for the second simulated replica, used by the energy regression. */
   const char *test_replica = getenv("CYCLES_PHOTON_TEST_REPLICA");
   if (path_trace_works_.size() == 1 &&
-      (device_->info.type == DEVICE_OPTIX || device_->info.type == DEVICE_CPU) && test_replica &&
+      (device_->info.type == DEVICE_OPTIX || device_->info.type == DEVICE_CUDA ||
+       device_->info.type == DEVICE_CPU) && test_replica &&
       strcmp(test_replica, "1") == 0)
   {
     path_trace_works_.front()->set_photon_replica(1);
@@ -341,7 +342,59 @@ void PathTrace::render_pipeline(RenderWork render_work)
     render_scheduler_.set_limit_samples_per_update(limit);
   }
 
-  if (vcm_paths_) {
+  if (lpe_query_active() && device_scene_->light_tracing_paths) {
+    /* Private background query only. The GPU slice already includes PT and LT.
+     * Do not run either production estimator a second time on the cropped film. */
+    const auto &pt = render_work.path_trace;
+    if (pt.num_samples) {
+      const double start = time_dt();
+      const auto &p = render_state_.effective_big_tile_params;
+      const auto &cam = device_scene_->data.cam;
+      const auto collect = [&](auto &self, QuerySlice s) -> bool {
+        lpe_query_wait_if_paused();
+        if (is_cancel_requested()) {
+          return false;
+        }
+        QuerySliceResult result;
+        query_slice(s, result);
+        if (result.error == "GPU query event buffer full" && (s.count > 1 || s.w > 1 || s.h > 1)) {
+          QuerySlice next = s;
+          if (s.count > 1) {
+            s.count /= 2;
+            next.sample += s.count;
+            next.count -= s.count;
+          }
+          else if (s.w >= s.h) {
+            s.w /= 2;
+            next.x += s.w;
+            next.w -= s.w;
+          }
+          else {
+            s.h /= 2;
+            next.y += s.h;
+            next.h -= s.h;
+          }
+          return self(self, s) && self(self, next);
+        }
+        if (!result.error.empty()) {
+          device_->set_error(result.error);
+          return false;
+        }
+        lpe_query_publish(result.data);
+        return true;
+      };
+      for (int i = 0; i < pt.num_samples; i += 4) {
+        QuerySlice s{int(cam.width), int(cam.height), p.full_x, p.full_y, p.width, p.height,
+                     int(pt.start_sample) + i, std::min(4, int(pt.num_samples) - i),
+                     lpe_query_total_light()};
+        if (!collect(collect, s)) {
+          return;
+        }
+      }
+      render_scheduler_.report_path_trace_time(render_work, time_dt() - start, false);
+    }
+  }
+  else if (vcm_paths_) {
     if (render_work.path_trace.num_samples) {
       const double start = time_dt();
       const uint first = render_work.path_trace.start_sample;
@@ -355,7 +408,32 @@ void PathTrace::render_pipeline(RenderWork render_work)
     }
   }
   else {
+    if (device_scene_->light_tracing_paths && !device_scene_->light_tracing_viewport_interval &&
+        !projection_prepass_ &&
+        render_work.path_trace.num_samples &&
+        render_work.path_trace.start_sample == render_work.path_trace.sample_offset &&
+        !render_light_tracing(render_work.path_trace.start_sample,
+                              render_scheduler_.get_num_samples(), true))
+    {
+      return;
+    }
+    const bool live_tile = display_ && projection_prepass_ && tile_manager_.get_num_tiles() > 1;
+    const double live_start = live_tile ? time_dt() : 0.0;
     trace_with_lpe_preview(render_work);
+    if (device_scene_->light_tracing_paths && render_work.path_trace.num_samples &&
+        (is_cancel_requested() || device_->have_error() ||
+         !render_light_tracing(render_work.path_trace.start_sample,
+                               render_work.path_trace.num_samples)))
+    {
+      return;
+    }
+    if (live_tile && render_work.path_trace.num_samples) {
+      /* Limit the next interactive PT batch using its measured cost, excluding
+       * the full-frame prepass. Leave headless throughput and IPR unchanged. */
+      const double seconds = std::max(1.0e-5, time_dt() - live_start);
+      const double samples = render_work.path_trace.num_samples * 0.25 / seconds;
+      render_scheduler_.set_limit_samples_per_update(int(std::clamp(samples, 1.0, 65536.0)));
+    }
   }
   /* Publish a replica batch only when all devices completed their snapshots. */
   if (render_cancel_.is_requested ||
@@ -1432,6 +1510,20 @@ void PathTrace::write_tile_buffer(const RenderWork &render_work)
                                      !params.use_transparent_background;
       deep_output_driver_->set_catcher_background(opaque_background);
       if (has_beauty && opaque_background) {
+        /* The split catcher rays do not write Physical Deep side planes. Read
+         * only the requested native Environment, before denoising/compositing. */
+        for (const auto &source : film_->deep_native_sources) {
+          if (source.type == PASS_BACKGROUND && source.lightgroup.empty()) {
+            vector<float> environment(size_t(tile_size.x) * tile_size.y * 3);
+            if (!tile.get_pass_pixels(PASS_BACKGROUND, 3, environment.data())) {
+              device_->set_error("Physical Deep: failed to read the catcher environment");
+              return;
+            }
+            deep_output_driver_->set_catcher_environment(
+                source.channel, tile_offset, tile_size, std::move(environment));
+            break;
+          }
+        }
         /* Keep the final RGB and the shadow opacity before it is overlaid on the world. */
         vector<float> matte(beauty_pixels.size());
         has_beauty = tile.get_pass_pixels(PASS_SHADOW_CATCHER_MATTE, 4, matte.data(), false);
@@ -1840,6 +1932,21 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
   }());
 
   apply_photon_cache(filename, full_frame_buffers);
+  auto &projections = full_buffer_state_->projections;
+  const auto projection = projections.find(string(filename));
+  if (projection != projections.end()) {
+    const auto &cache = projection->second;
+    const auto &params = full_frame_buffers.params;
+    if (cache.width != params.width || cache.height != params.height ||
+        cache.stride != params.pass_stride || params.full_x || params.full_y)
+    {
+      progress_->set_error("Light Tracing cache does not match native Film.");
+      projections.erase(projection);
+      return;
+    }
+    cache.add_to(params, full_frame_buffers.buffer.data(), 1.0f);
+    projections.erase(projection);
+  }
 
   const string layer_view_name = get_layer_view_name(full_frame_buffers);
 

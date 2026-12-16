@@ -11,6 +11,7 @@
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/intersect_closest.h"
 #include "kernel/integrator/photon_caustics.h"
+#include "kernel/integrator/light_tracing.h"
 #include "kernel/integrator/state_flow.h"
 #include "kernel/integrator/surface_shader.h"
 
@@ -144,6 +145,17 @@ ccl_device_inline ShaderEvalResult integrate_background(
 #endif
 
   /* Evaluate background shader. */
+#ifdef __KERNEL_GPU__
+  if (eval_background && (kernel_data.integrator.light_flags & LIGHT_TRACING_ACTIVE)) {
+    for (int lamp = 0; lamp < kernel_data.integrator.num_lights; ++lamp) {
+      if (kernel_data_fetch(lights, lamp).type == LIGHT_BACKGROUND &&
+          light_tracing_owns_hit(kg, state, lamp)) {
+        eval_background = false;
+        break;
+      }
+    }
+  }
+#endif
   Spectrum L = zero_spectrum();
 
   if (eval_background) {
@@ -200,6 +212,11 @@ ccl_device_inline ShaderEvalResult integrate_sun_lights(
     }
 #endif
 
+#ifdef __KERNEL_GPU__
+    if (light_tracing_owns_hit(kg, state, lamp)) {
+      continue;
+    }
+#endif
     LightEval light_eval = sun_light_eval_from_intersection(
         klight, light_motion_direction_to_center(kg, klight, ray_time, ray_D));
     if (light_eval.eval_fac == 0.0f) {

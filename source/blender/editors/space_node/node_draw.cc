@@ -4825,13 +4825,13 @@ static void draw_lpe_state_budget(const bContext &C, ARegion &region, const bNod
   else if (invalid) {
     text = IFACE_("LPE: Invalid graph");
   }
-  else if (status.independent_photon) {
+  else if (status.split_budget()) {
     text = fmt::format("{} {} / {}   {} {} / {}   {} {} / {}",
                        IFACE_("LPE Render:"),
                        count_text(status.render_budget),
                        status.limit,
-                       IFACE_("Photon:"),
-                       count_text(status.photon_budget),
+                       status.independent_light_tracing ? IFACE_("LT:") : IFACE_("Photon:"),
+                       count_text(status.caustics_budget),
                        status.limit,
                        IFACE_("IPR:"),
                        count_text(status.viewport_budget),
@@ -4852,7 +4852,7 @@ static void draw_lpe_state_budget(const bContext &C, ARegion &region, const bNod
   wmOrtho2_region_pixelspace(&region);
   const rcti *rect = ED_region_visible_rect(&region);
   const int padding = 16 * UI_SCALE_FAC;
-  const int width = std::min(int((status.independent_photon ? 23 : 15) * UI_UNIT_X),
+  const int width = std::min(int((status.split_budget() ? 23 : 15) * UI_UNIT_X),
                              std::max(0, BLI_rcti_size_x(rect) - 2 * padding));
   ui::Block *block = block_begin(&C, &region, __func__, ui::EmbossType::None);
   ui::Layout &layout = ui::block_layout(block,

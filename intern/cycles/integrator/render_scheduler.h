@@ -105,6 +105,10 @@ class RenderScheduler {
   void set_need_schedule_rebalance(bool need_schedule_rebalance);
 
   bool is_background() const;
+  bool is_navigation_preview() const
+  {
+    return state_.resolution_divider != pixel_size_;
+  }
 
   void set_denoiser_params(const DenoiseParams &params);
   bool is_denoiser_gpu_used() const;

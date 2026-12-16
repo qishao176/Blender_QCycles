@@ -125,6 +125,7 @@ class DeepOutputDriver {
   {
     catcher_background_ = enabled;
   }
+  void set_catcher_environment(int channel, int2 offset, int2 size, vector<float> &&rgb);
 
   /* Set per-pixel sample count buffer for hard-surface deep coverage reconstruction.
    * Blender's Debug Sample Count pass is normalized by the render sample limit, so
@@ -177,6 +178,11 @@ class DeepOutputDriver {
   int physical_channels_ = -1;
   float physical_exposure_ = 1.0f;
   bool catcher_background_ = false;
+  int catcher_environment_channel_ = -1;
+  int2 catcher_environment_offset_ = {};
+  int2 catcher_environment_size_ = {};
+  vector<float> catcher_environment_;
+  bool simple_light_tracing_ = false;
   int photon_bins_ = 0;
   float photon_z_min_ = 0.0f;
   float photon_z_max_ = 1.0f;

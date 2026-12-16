@@ -30,7 +30,7 @@ bool device_kernel_has_shading(DeviceKernel kernel)
 
 bool device_kernel_has_intersection(DeviceKernel kernel)
 {
-  return (kernel == DEVICE_KERNEL_VCM_EMIT ||
+  return (kernel == DEVICE_KERNEL_LIGHT_TRACING_EMIT ||
           kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST ||
           kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW ||
           kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_SUBSURFACE ||
@@ -45,7 +45,7 @@ bool device_kernel_has_gpu_function(DeviceKernel kernel)
 {
   /* Photon emission uses OptiX raygen or a CUDA-only entry point, which the CUDA loader
    * handles explicitly. Other GPU backends must not look up this compute function. */
-  return !(kernel == DEVICE_KERNEL_VCM_EMIT || kernel == DEVICE_KERNEL_INTEGRATOR_MEGAKERNEL ||
+  return !(kernel == DEVICE_KERNEL_LIGHT_TRACING_EMIT || kernel == DEVICE_KERNEL_INTEGRATOR_MEGAKERNEL ||
            kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT ||
            kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_RECONSTRUCT ||
            kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_CELLS ||
@@ -79,8 +79,8 @@ const char *device_kernel_as_string(DeviceKernel kernel)
       return "integrator_photon_caustics_cells";
     case DEVICE_KERNEL_INTEGRATOR_PHOTON_AREA_GUIDE_COMMIT:
       return "integrator_photon_area_guide_commit";
-    case DEVICE_KERNEL_VCM_EMIT:
-      return "vcm_emit";
+    case DEVICE_KERNEL_LIGHT_TRACING_EMIT:
+      return "light_tracing_emit";
     case DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT:
       return "integrator_photon_caustics_emit";
     case DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING:

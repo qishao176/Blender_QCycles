@@ -158,6 +158,12 @@ ccl_device void shadow_linking_shade(KernelGlobals kg, IntegratorState state)
   int shader_id = SHADER_NONE;
 
   if (isect.type == PRIMITIVE_LAMP) {
+#  ifdef __KERNEL_GPU__
+    /* A shadow-linked emitter is evaluated here instead of shade_light_forward. */
+    if (light_tracing_owns_hit(kg, state, isect.prim)) {
+      return;
+    }
+#  endif
     if (!shadow_linking_shade_light(
             kg, state, ray, isect, light_weight, mis_weight, light_group, shader_id))
     {

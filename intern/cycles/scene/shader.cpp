@@ -769,18 +769,20 @@ void ShaderManager::device_update_common(Device * /*device*/,
                                          Progress & /*progress*/)
 {
   dscene->vcm_native_bsdf = false;
-  for (Geometry *geometry : scene->geometry) {
-    if (geometry->is_light()) {
-      continue;
-    }
-    for (Node *material : geometry->get_used_shaders()) {
-      if (material && !vcm_simple_surface(static_cast<Shader *>(material))) {
-        dscene->vcm_native_bsdf = true;
+  if (dscene->use_vcm) {
+    for (Geometry *geometry : scene->geometry) {
+      if (geometry->is_light()) {
+        continue;
+      }
+      for (Node *material : geometry->get_used_shaders()) {
+        if (material && !vcm_simple_surface(static_cast<Shader *>(material))) {
+          dscene->vcm_native_bsdf = true;
+          break;
+        }
+      }
+      if (dscene->vcm_native_bsdf) {
         break;
       }
-    }
-    if (dscene->vcm_native_bsdf) {
-      break;
     }
   }
   dscene->shaders.free();

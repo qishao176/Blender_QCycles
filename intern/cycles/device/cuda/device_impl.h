@@ -38,6 +38,8 @@ class CUDADevice : public GPUDevice {
 
   CUDADeviceKernels kernels;
 
+  void set_compilation_threads(int requested);
+
   static bool have_precompiled_kernels();
 
   BVHLayoutMask get_bvh_layout_mask(uint64_t kernel_features) const override;
@@ -107,6 +109,12 @@ class CUDADevice : public GPUDevice {
   int get_max_num_threads_per_multiprocessor();
 
  protected:
+  int compilation_threads = 1;
+  static bool scene_compilation_memory_available(const char *stage);
+  bool load_cuda_kernels(uint64_t kernel_features, bool prewarm);
+#  ifdef _WIN32
+  bool load_parallel_cubin(const string &ptx, bool prewarm);
+#  endif
   bool get_device_attribute(CUdevice_attribute attribute, int *value);
   int get_device_default_attribute(CUdevice_attribute attribute, const int default_value);
 };

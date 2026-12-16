@@ -4,9 +4,15 @@
 
 #include "integrator/adaptive_sampling.h"
 
+#include "util/hash.h"
 #include "util/math.h"
 
 CCL_NAMESPACE_BEGIN
+
+bool AdaptiveSampling::use_half_round(const unsigned int round, const unsigned int seed)
+{
+  return ((round ^ hash_uint2(round >> 1, seed)) & 1u) == 0;
+}
 
 AdaptiveSampling::AdaptiveSampling() = default;
 

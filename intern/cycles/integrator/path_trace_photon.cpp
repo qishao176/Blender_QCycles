@@ -38,7 +38,8 @@ void PathTrace::configure_photon_replicas()
     LOG_INFO << "Photon sample replicas: " << path_trace_works_.size()
              << (photon_test_replicas_             ? " (sequential single-GPU simulation)" :
                  photon_test_hybrid(device_->info) ? " (concurrent CPU + OptiX test)" :
-                                                     " (OptiX)")
+                 path_trace_works_.front()->get_device()->info.type == DEVICE_CUDA ? " (CUDA)" :
+                                                                                     " (OptiX)")
              << "; full tile and per-device sample budgets";
   }
   else {

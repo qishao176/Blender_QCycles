@@ -10,6 +10,9 @@ class AdaptiveSampling {
  public:
   AdaptiveSampling();
 
+  /* Pick one round from each pair independently of device and wavelength strata. */
+  static bool use_half_round(unsigned int round, unsigned int seed);
+
   /* Align number of samples so that they align with the adaptive filtering.
    *
    * Returns the new value for the `num_samples` so that after rendering so many samples on top

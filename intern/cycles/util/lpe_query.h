@@ -70,6 +70,8 @@ struct QueryTicket {
   uint64_t revision = 0;
 };
 bool lpe_query_active();
+bool lpe_query_total_light();
+void lpe_query_publish(const QueryResults &batch);
 void lpe_query_begin(bool total_light = false);
 void lpe_query_set_paused(bool pause);
 void lpe_query_wait_if_paused();

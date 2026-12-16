@@ -9,6 +9,7 @@
 #include "device/device.h"
 #include "kernel/types.h"
 #include "kernel/film/deep_physical.h"
+#include "kernel/integrator/light_tracing.h"
 #include "session/deep_camera_sample_set.h"
 
 #include "util/log.h"
@@ -724,7 +725,11 @@ void DeepOutputDriver::sync_device_buffers(const vector<SliceParams> &slices,
                                      physical_channels_ == physical_channels;
   physical_channels_ = physical_channels;
   physical_exposure_ = data.film.exposure;
+  simple_light_tracing_ = physical_channels < 0 &&
+                          (data.integrator.light_flags & LIGHT_TRACING_ACTIVE);
   catcher_background_ = false;
+  catcher_environment_channel_ = -1;
+  catcher_environment_.clear();
   photon_bins_ = data.film.deep_photon_bins;
   photon_z_min_ = data.film.deep_photon_z_min;
   photon_z_max_ = data.film.deep_photon_z_max;
@@ -809,6 +814,7 @@ DeepOutputDriver::get_unmerged_processed_deep_data()
 
 void DeepOutputDriver::release_temporary_host_caches()
 {
+  catcher_environment_.free_memory();
   processed_cache_.reset();
   lpe_cache_.clear();
   pixel_written_.free_memory();
@@ -1526,7 +1532,7 @@ void DeepOutputDriver::populate_pixel_samples_with_resolved_beauty(
 
     if (count == 1) {
       const DeepSampleData &src = sample_data[offset];
-      if (deep_sample_has_hard_surface_metadata(src)) {
+      if (!simple_light_tracing_ && deep_sample_has_hard_surface_metadata(src)) {
         deep_assign_single_sample_with_rgb(
             (*processed_cache_)[global_idx], src, deep_sample_rgb(src), beauty_a);
       }
@@ -1540,7 +1546,7 @@ void DeepOutputDriver::populate_pixel_samples_with_resolved_beauty(
     int single_active_index = -1;
     if (deep_find_single_active_sample(sample_data, offset, count, single_active_index)) {
       const DeepSampleData &src = sample_data[offset + single_active_index];
-      if (deep_sample_has_hard_surface_metadata(src)) {
+      if (!simple_light_tracing_ && deep_sample_has_hard_surface_metadata(src)) {
         deep_assign_single_sample_with_rgb(
             (*processed_cache_)[global_idx], src, deep_sample_rgb(src), beauty_a);
       }
@@ -1554,6 +1560,26 @@ void DeepOutputDriver::populate_pixel_samples_with_resolved_beauty(
     if (pixel_layout == DeepPixelLayout::pure_surface &&
         populate_pure_surface_grouped_samples(global_idx, count, sample_data, offset, beauty_a))
     {
+      if (simple_light_tracing_) {
+        /* Hard surface groups store camera radiance before the separate LT splat.
+         * Preserve their relative color, depths and opacity. Distribute only the
+         * missing premultiplied RGB in proportion to visible coverage. */
+        auto &samples = (*processed_cache_)[global_idx];
+        float3 residual = make_float3(beauty_r, beauty_g, beauty_b);
+        float transmittance = 1.0f;
+        for (const auto &sample : samples) {
+          residual -= transmittance * make_float3(sample.r, sample.g, sample.b);
+          transmittance *= 1.0f - sample.a;
+        }
+        if (1.0f - transmittance > deep_alpha_epsilon) {
+          residual /= 1.0f - transmittance;
+          for (auto &sample : samples) {
+            sample.r += sample.a * residual.x;
+            sample.g += sample.a * residual.y;
+            sample.b += sample.a * residual.z;
+          }
+        }
+      }
       return;
     }
 
@@ -1795,6 +1821,17 @@ std::vector<std::vector<blender::DeepSample>> *DeepOutputDriver::ensure_processe
   return device_->have_error() ? nullptr : processed_cache_.get();
 }
 
+void DeepOutputDriver::set_catcher_environment(const int channel,
+                                               const int2 offset,
+                                               const int2 size,
+                                               vector<float> &&rgb)
+{
+  catcher_environment_channel_ = channel;
+  catcher_environment_offset_ = offset;
+  catcher_environment_size_ = size;
+  catcher_environment_ = std::move(rgb);
+}
+
 void DeepOutputDriver::set_lpe_outputs(vector<string> names,
     vector<vector<std::pair<int, float3>>> terms, vector<int> divisors, vector<bool> exposure)
 {
@@ -1809,7 +1846,7 @@ void DeepOutputDriver::populate_physical_samples(const size_t pixel, const uchar
                                                 const size_t local_pixel, const float4 rgba)
 {
   const auto p = deep_physical_pixel(uint64_t(data), uint(local_pixel), physical_channels_);
-  if (p.header->error) {
+  if (p.header->error || p.header->count > DEEP_PHYSICAL_CAPACITY) {
     device_->set_error("Physical Deep: a radiance contribution has no valid depth source");
     return;
   }
@@ -1920,15 +1957,44 @@ void DeepOutputDriver::populate_physical_samples(const size_t pixel, const uchar
     publish(boundaries[i], boundaries[i]);
     if (i + 1 < boundaries.size()) publish(boundaries[i], boundaries[i + 1]);
   }
+  float3 environment = zero_float3();
+  if (catcher_background_ && catcher_mass > 0 && catcher_environment_channel_ >= 0 &&
+      physical_exposure_ > 0) {
+    /* Mixed pixels may already contain camera misses. Only the missing part
+     * belongs to the far sample. The native pass already includes exposure. */
+    const int x = int(pixel % width_) - catcher_environment_offset_.x;
+    const int y = int(pixel / width_) - catcher_environment_offset_.y;
+    const int2 size = catcher_environment_size_;
+    if (x < 0 || y < 0 || x >= size.x || y >= size.y ||
+        catcher_environment_.size() != size_t(size.x) * size.y * 3 ||
+        catcher_environment_channel_ >= physical_channels_)
+    {
+      device_->set_error("Physical Deep: invalid catcher environment tile");
+      return;
+    }
+    const float *src = catcher_environment_.data() + (size_t(y) * size.x + x) * 3;
+    environment = make_float3(src[0], src[1], src[2]) / physical_exposure_;
+    for (uint i = 0; i < p.header->count; ++i) {
+      const float4 v = p.colours[(catcher_environment_channel_ * 2 + 1) * DEEP_PHYSICAL_CAPACITY + i];
+      environment -= make_float3(v);
+    }
+  }
   if (catcher_background_ && catcher_mass > 0 &&
-      (background_mass > 0 || !is_zero(catcher_radiance))) {
+      (background_mass > 0 || !is_zero(catcher_radiance) || !is_zero(environment))) {
     /* A catcher shadow attenuates an inserted layer behind it. Only the world at
      * the camera's far depth contributes the remaining opacity and background light. */
     const float far_z = max(p.header->catcher_background_z, boundaries.back());
     beauty.push_back({catcher_radiance.x, catcher_radiance.y, catcher_radiance.z,
                       float(background_mass), far_z, far_z});
-    for (const auto &name : lpe_output_names_) {
-      lpe_cache_[name][pixel].push_back({0, 0, 0, float(background_mass), far_z, far_z});
+    for (size_t output = 0; output < lpe_output_names_.size(); ++output) {
+      float3 colour = zero_float3();
+      for (const auto &[channel, multiplier] : lpe_output_terms_[output]) {
+        if (channel == catcher_environment_channel_) {
+          colour += multiplier * environment;
+        }
+      }
+      lpe_cache_[lpe_output_names_[output]][pixel].push_back(
+          {colour.x, colour.y, colour.z, float(background_mass), far_z, far_z});
     }
   }
   double prefix = 0;

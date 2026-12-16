@@ -558,10 +558,17 @@ ccl_device void photon_reconstruct_region(KernelGlobals kg,
  * Neighbors use immutable pilot footprints; resized kernels are never read.
  * Each published slot is processed exactly once after all emission tasks finish.
  * Scaling Q and its peak together preserves each kernel's normalized integral. */
+/* Only volume entries change their grid. The pilot still needs the original
+ * neighborhood for multipliers below one. Both domains share the hash table. */
+ccl_device_inline float photon_volume_cell_size(KernelGlobals kg, const float base)
+{
+  return base * max(1.0f, kernel_data.integrator.caustics_volume_spread);
+}
+
 ccl_device void photon_reconstruct_map(KernelGlobals kg,
                                        const KernelPhotonCausticsCache cache,
                                        const uint stored_index,
-                                       const float cell_size)
+                                       const float base_cell_size)
 {
   if (!kernel_data.integrator.use_photon_adaptive_radius || stored_index >= *cache.count ||
       (!cache.dense_detector && !cache.stored_indices))
@@ -576,6 +583,7 @@ ccl_device void photon_reconstruct_map(KernelGlobals kg,
   const uint index = cache.dense_detector ? stored_index : cache.stored_indices[stored_index];
   ccl_global KernelPhotonCaustic *photon = &cache.photons[index];
   const bool volume = photon->receiver_object < 0;
+  const float cell_size = volume ? photon_volume_cell_size(kg, base_cell_size) : base_cell_size;
   if (!volume && kernel_data.integrator.photon_reconstruction_method ==
                      PHOTON_RECONSTRUCTION_ELLIPSE_COVERAGE)
   {

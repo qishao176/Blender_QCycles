@@ -459,9 +459,9 @@ def set_transform_preview_pause(self, value, current_value, is_set):
 
 # Keep enum strings alive: Blender retains callback item pointers.
 _PHOTON_RENDER_ORDERS = (
-    ('BEFORE', "Before Sampling", "Calculate photons before native lighting", 0),
-    ('AFTER', "After Sampling", "Calculate photons after native lighting", 1),
-    ('SIMULTANEOUS', "Simultaneous", "Progress native lighting and photons together", 2),
+    ('BEFORE', "Before Sampling", "Calculate caustics before native lighting", 0),
+    ('AFTER', "After Sampling", "Calculate caustics after native lighting", 1),
+    ('SIMULTANEOUS', "Simultaneous", "Alternate native lighting and caustic samples", 2),
 )
 
 
@@ -470,12 +470,12 @@ def photon_render_order_items(self, context):
 
 
 def photon_render_order_get(self):
-    value = self.get('photon_cache_order', 0)
-    return 1 if self.use_auto_tile and value == 2 else value
+    value = self.get('photon_cache_order', 2 if self.caustics_method == 'LIGHT_TRACING' else 0)
+    return 0 if self.use_auto_tile and value == 2 else value
 
 
 def photon_render_order_set(self, value):
-    self['photon_cache_order'] = 1 if self.use_auto_tile and value == 2 else value
+    self['photon_cache_order'] = 0 if self.use_auto_tile and value == 2 else value
 
 
 def caustics_participation_update(self, context):
@@ -782,10 +782,58 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         items=(
             ('MNEE', "Manifold", "Use manifold next-event estimation for shadow caustics", 0),
             ('PHOTON', "Photon",
-             "Use biased photon caustics on CPU, CUDA or OptiX; "
-             "unsupported configurations are disabled or reported as errors", 1),
+             "Photon reconstruction helps fill broad, reflected and volumetric caustics. "
+             "Small radii can leave gaps and large radii soften edges. Supports CPU, CUDA and OptiX", 1),
+            ('LIGHT_TRACING', "Light Tracing",
+             "Light Tracing preserves fine lines and sharp edges in directly visible caustics. "
+             "Mirror views and fog can be sparse. Requires CUDA or OptiX and a perspective camera", 2),
         ),
         default='MNEE',
+    )
+
+    light_tracing_paths: IntProperty(
+        name="Final Light Paths per Round",
+        translation_context=photon_caustics_context,
+        description="Total light paths per projection round in the final render, shared across devices",
+        min=1, max=262144, default=65536,
+    )
+
+    light_tracing_reflections: BoolProperty(
+        name="Mirror Caustics",
+        translation_context=photon_caustics_context,
+        description="Follow ideal camera reflections to the receiver. Zero-radius point and spot lights also support refraction and multiple ideal bounces",
+        default=True,
+    )
+
+    light_tracing_radius: FloatProperty(
+        name="Photon Fallback Radius",
+        translation_context=photon_caustics_context,
+        description="World-space radius for indirect caustics. Subpixel queries use the projected pixel footprint",
+        min=1e-6, soft_max=1.0, default=0.0001, precision=6,
+        subtype='DISTANCE', unit='LENGTH',
+        update=caustics_participation_update,
+    )
+
+    light_tracing_preview_paths: IntProperty(
+        name="Viewport Light Paths",
+        translation_context=photon_caustics_context,
+        description="Light paths per projection round in the rendered viewport",
+        min=1, max=262144, default=32768,
+    )
+
+    caustics_volume_spread: FloatProperty(
+        name="Volume Spread",
+        translation_context=photon_caustics_context,
+        description="Spread volume caustics only. Photon scales the volume radius. Light Tracing uses a pixel footprint. "
+                    "5 is the default. 1 restores the original width. Nonpositive values use 1",
+        default=5.0, precision=3, update=caustics_participation_update,
+    )
+
+    light_tracing_preview_interval: IntProperty(
+        name="Viewport Sample Interval",
+        translation_context=photon_caustics_context,
+        description="Viewport only. At 1 every camera sample gets a light round. Final renders use the chosen light budget",
+        min=1, default=1,
     )
 
     use_photon_adaptive_radius: BoolProperty(
@@ -902,7 +950,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
     use_photon_guiding: BoolProperty(
         name="3D Gaussian Emission Guiding",
         translation_context=photon_caustics_context,
-        description="Guide photon directions from visible caustics for Area, Sun and zero-radius Point/Spot lights. Area lights use their actual emission positions and textures",
+        description="Guide emission in Light Tracing for stationary zero-radius Point and Spot lights. Photon mode also supports Area and Sun lights",
         default=False,
     )
 
@@ -916,7 +964,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
     photon_caustics_separate_sampling: BoolProperty(
         name="Separate Photon Sampling",
         translation_context=photon_caustics_context,
-        description="Sample native lighting and photon caustics independently, then combine their normalized estimates",
+        description="Sample ordinary lighting and caustics separately, then combine their normalized estimates",
         default=True,
     )
 
@@ -925,7 +973,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         translation_context=photon_caustics_context,
         items=(
             ('SHARED', "Shared Maximum Samples", "Use the native maximum sample count for both estimators", 0),
-            ('INDEPENDENT', "Independent Maximum Samples", "Set the photon sample limit separately from native lighting", 1),
+            ('INDEPENDENT', "Independent Maximum Samples", "Set the caustic sample limit separately from ordinary lighting", 1),
         ),
         default='SHARED',
     )
@@ -933,7 +981,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
     photon_caustics_samples: IntProperty(
         name="Maximum Photon Samples",
         translation_context=photon_caustics_context,
-        description="Maximum camera samples used to estimate photon caustics; emission interval controls map reuse",
+        description="Maximum camera samples for Photon or maximum light rounds for Light Tracing",
         min=1, max=16777216, soft_max=4096, default=256,
     )
 
@@ -1577,7 +1625,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         default=True,
     )
     photon_cache_order: EnumProperty(
-        name="Photon Calculation",
+        name="Render Calculation Order",
         translation_context="CyclesPhotonCaustics",
         items=photon_render_order_items,
         get=photon_render_order_get,
@@ -1806,7 +1854,7 @@ class CyclesLightSettings(bpy.types.PropertyGroup):
 
     photon_strength: FloatProperty(
         name="Photon Strength", translation_context=photon_caustics_context,
-        description="Scale only this light's photon contribution; 1 matches the physical light power",
+        description="Scale this light's caustics in Photon and Light Tracing. A value of 1 preserves the physical light power",
         default=1.0, min=0.0, soft_max=2.0,
         update=caustics_participation_update,
     )
@@ -1839,7 +1887,7 @@ class CyclesLightSettings(bpy.types.PropertyGroup):
     is_caustics_light: BoolProperty(
         name="Shadow Caustics",
         description="Generate caustics using the selected Shadow Caustics Method. "
-        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
+        "Mark lights and casting objects. Only MNEE requires marked receiving objects",
         default=False,
         update=caustics_participation_update,
     )
@@ -1896,7 +1944,7 @@ class CyclesWorldSettings(bpy.types.PropertyGroup):
     is_caustics_light: BoolProperty(
         name="Shadow Caustics",
         description="Generate caustics using the selected Shadow Caustics Method. "
-        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
+        "Mark lights and casting objects. Only MNEE requires marked receiving objects",
         default=False,
         update=caustics_participation_update,
     )
@@ -2115,7 +2163,7 @@ class CyclesObjectSettings(bpy.types.PropertyGroup):
         name="Cast Shadow Caustics",
         description="Generate shadow caustics when the object and material allow them. "
         "Every instancer in the instance hierarchy must also enable Cast Shadow Caustics. "
-        "MNEE requires a marked receiver; photons are received globally",
+        "Only MNEE requires marked receiving objects",
         default=False,
         update=caustics_participation_update,
     )
@@ -2145,8 +2193,7 @@ class CyclesObjectSettings(bpy.types.PropertyGroup):
 
     is_caustics_receiver: BoolProperty(
         name="Receive Shadow Caustics",
-        description="Receive caustics using the selected Shadow Caustics Method. "
-        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
+        description="Mark a receiver for Manifold caustics. Photon and Light Tracing receive automatically",
         default=False,
         update=caustics_participation_update,
     )
@@ -2199,7 +2246,7 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
     use_pass_caustics: BoolProperty(
         name="Caustics",
         translation_context=photon_caustics_context,
-        description="Photon or MNEE caustics including material color, separated from ordinary light components; Combined remains complete",
+        description="Separate Photon, Light Tracing or Manifold caustics with material color. Combined retains the full image",
         default=False,
         update=update_render_passes,
     )

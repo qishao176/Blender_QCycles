@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Private background CPU renderer for the contribution-query panels."""
+"""Private contribution renderer. Light Tracing requires a single NVIDIA device."""
 from collections import defaultdict
 from contextlib import contextmanager
 import json
@@ -208,6 +208,22 @@ def run(job):
     scene.render.engine = 'CYCLES'
     c = scene.cycles
     c.device = 'CPU'
+    if c.caustics_method == 'LIGHT_TRACING':
+        prefs = bpy.context.preferences.addons['cycles'].preferences
+        backend, identifier = job.get('lt_device', (prefs.compute_device_type, None))
+        if backend not in {'CUDA', 'OPTIX'}:
+            raise RuntimeError('Light Tracing requires CUDA or OptiX')
+        prefs.compute_device_type = backend
+        devices = prefs.get_devices_for_type(backend)
+        selected = next((d for d in devices if d.type == backend and
+                         (d.id == identifier if identifier else d.use)), None)
+        if selected is None:
+            raise RuntimeError('Selected Light Tracing GPU is unavailable')
+        for device in devices:
+            device.use = device.id == selected.id
+        c.device = 'GPU'
+        if 'view' in job:
+            c.light_tracing_paths = c.light_tracing_preview_paths
     c.integrator_method = 'PATH_TRACING'
     c.use_sample_subset = False
     c.samples = job['samples']
@@ -331,7 +347,7 @@ def run(job):
                     c.sample_offset, c.sample_subset_length = start, count
                 status = bpy.ops.render.render(scene=scene.name, layer=layer.name)
                 if 'FINISHED' not in status:
-                    raise RuntimeError('CPU contribution render was cancelled')
+                    raise RuntimeError('Contribution render was cancelled')
                 start += count
                 if split_motion and start < c.samples:
                     screen.add(_cycles.query_take(False))
@@ -343,7 +359,7 @@ def run(job):
     if errors:
         raise errors[0]
     if not screen.counts.any():
-        raise RuntimeError('CPU contribution render produced no samples')
+        raise RuntimeError('Contribution render produced no samples')
     screen.publish(done=True)
 
 

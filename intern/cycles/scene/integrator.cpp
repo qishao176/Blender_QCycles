@@ -153,6 +153,7 @@ NODE_DEFINE(Integrator)
   SOCKET_FLOAT(photon_caustics_ellipse_noise_strength, "Ellipse Photon Noise Strength", 0.25f);
   SOCKET_FLOAT(photon_caustics_roughness_spread, "Rough Photon Spread", 1.0f);
   SOCKET_FLOAT(photon_caustics_radius, "Photon Caustics Radius", 0.05f);
+  SOCKET_FLOAT(caustics_volume_spread, "Caustics Volume Spread", 5.0f);
   SOCKET_BOOLEAN(photon_caustics_separate_sampling, "Separate Photon Convergence", true);
   SOCKET_BOOLEAN(photon_caustics_independent_samples, "Independent Photon Budget", false);
   SOCKET_INT(photon_caustics_samples, "Photon Samples", 256);
@@ -331,6 +332,10 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
                                                           max(photon_caustics_differential_scatter,
                                                               0.0f) :
                                                           0.25f;
+  /* A zero or negative width requests the original kernel. Keep the RNA value intact. */
+  kintegrator->caustics_volume_spread =
+      isfinite_safe(caustics_volume_spread) && caustics_volume_spread > 0.0f ?
+          caustics_volume_spread : 1.0f;
   kintegrator->photon_caustics_radius = isfinite_safe(photon_caustics_radius) ?
                                             max(photon_caustics_radius, 1e-6f) :
                                             0.05f;

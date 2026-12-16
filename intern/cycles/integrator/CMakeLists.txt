@@ -19,6 +19,7 @@ set(SRC
   denoiser_oidn_gpu.cpp
   denoiser_optix.cpp
   path_trace.cpp
+  path_trace_light_tracing.cpp
   path_trace_lpe.cpp
   path_trace_photon.cpp
   path_trace_photon_cache.cpp

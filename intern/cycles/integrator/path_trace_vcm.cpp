@@ -3,13 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include "integrator/path_trace.h"
+#include "integrator/path_trace_display.h"
 #include "integrator/path_trace_work.h"
 #include "integrator/path_trace_work_cpu.h"
-#include "integrator/path_trace_work_gpu.h"
+#include "integrator/adaptive_sampling.h"
+#include "integrator/render_scheduler.h"
 #include "integrator/vcm_merge_round.h"
 #include "kernel/device/cpu/vcm_connect.h"
 #include "kernel/integrator/vcm_types.h"
 #include "scene/scene.h"
+#include "scene/camera.h"
+#include "scene/lpe.h"
+#include "session/full_buffer.h"
+#include "session/tile.h"
+#include "util/progress.h"
+#include "util/path.h"
 #include "util/log.h"
 #include "util/scoped_defer.h"
 #include "util/tbb.h"
@@ -56,14 +64,10 @@ struct VCMTransfer {
 
 void PathTrace::reset_vcm(const int paths, const int rounds)
 {
+  device_scene_->use_vcm = paths > 0 || !vcm_capture_directory_.empty();
   vcm_paths_ = paths;
   vcm_rounds_ = rounds;
   vcm_adaptive_film_.free_memory();
-  for (const auto &work : path_trace_works_) {
-    if (work->get_device()->info.type == DEVICE_OPTIX) {
-      static_cast<PathTraceWorkGPU *>(work.get())->reset_vcm_guides();
-    }
-  }
   vcm_point_targets_.clear();
   vcm_point_fractions_.clear();
   if (paths) {
@@ -230,30 +234,15 @@ bool PathTrace::render_vcm(const uint first_round, const uint round_count)
       return false;
     }
   }
-  PathTraceWorkCPU *consumer = nullptr;
-  vector<PathTraceWork *> producers;
-  for (const auto &work : path_trace_works_) {
-    const DeviceType type = work->get_device()->info.type;
-    if (type != DEVICE_CPU && type != DEVICE_OPTIX) {
-      device_->set_error("VCM path capture requires CPU or OptiX producers.");
-      return false;
-    }
-    if (type == DEVICE_CPU && !consumer) {
-      consumer = static_cast<PathTraceWorkCPU *>(work.get());
-    }
-    if (type == DEVICE_OPTIX) {
-      /* Render replicas can reference one device and share its path slots. */
-      const bool already_present = std::any_of(producers.begin(), producers.end(), [&](auto *p) {
-        return p->get_device() == work->get_device();
-      });
-      if (!already_present) {
-        producers.push_back(work.get());
-      }
-    }
+  if (path_trace_works_.empty() ||
+      std::any_of(path_trace_works_.begin(), path_trace_works_.end(), [](const auto &work) {
+        return work->get_device()->info.type != DEVICE_CPU;
+      }))
+  {
+    device_->set_error("VCM rendering and path capture require a CPU.");
+    return false;
   }
-  if (producers.empty()) {
-    producers.push_back(path_trace_works_.front().get());
-  }
+  auto *consumer = static_cast<PathTraceWorkCPU *>(path_trace_works_.front().get());
 
   if (connect && (data.cam.type != CAMERA_PERSPECTIVE || data.cam.aperturesize != 0 ||
                   data.cam.interocular_offset != 0 ||
@@ -288,60 +277,10 @@ bool PathTrace::render_vcm(const uint first_round, const uint round_count)
     }
   }
   const bool native_bsdf = device_scene_->vcm_native_bsdf || textured_emitter || (area && point);
-  if (final_render && !consumer) {
-    const uint end = round_count ? first_round + round_count : rounds;
-    const uint stride = uint(producers.size());
-    const size_t pixels = size_t(data.cam.width) * size_t(data.cam.height);
-    const size_t film_pixels = pixels * (1 + size_t(planes));
-    vector<vector<float>> films(stride);
-    const double start = time_dt();
-    progress_set_status("Rendering OptiX VCM", "Tracing and merging on GPU");
-    parallel_for(0u, stride, [&](uint i) {
-      const uint first = first_round + (i + stride - first_round % stride) % stride;
-      if (first < end) {
-        static_cast<PathTraceWorkGPU *>(producers[i])->vcm_render_rounds(
-            first, end, stride, count, depth, area, native_bsdf, planes, routes, films[i]);
-      }
-    });
-    if (is_cancel_requested() || device_->have_error()) {
-      return false;
-    }
-    if (vcm_film_.empty()) {
-      vcm_film_.assign(pixels * (1 + size_t(planes)), zero_float3());
-      if (adaptive) {
-        vcm_adaptive_film_.assign(pixels, zero_float3());
-      }
-    }
-    const double scale = double(pixels) / double(count);
-    for (uint i = 0; i < stride; ++i) {
-      if (first_round + (i + stride - first_round % stride) % stride >= end) {
-        continue;
-      }
-      if (films[i].size() != 3 * (film_pixels + (adaptive ? pixels : 0))) {
-        device_->set_error("OptiX VCM did not deliver its completed rounds.");
-        return false;
-      }
-      for (size_t p = 0; p < film_pixels; ++p) {
-        const float *v = &films[i][3*p];
-        if (adaptive && p < pixels) {
-          const float *a = v + 3 * film_pixels;
-          vcm_adaptive_film_[p] += make_float3(float(a[0]*scale), float(a[1]*scale), float(a[2]*scale));
-        }
-        vcm_film_[p] += make_float3(float(v[0]*scale), float(v[1]*scale), float(v[2]*scale));
-      }
-    }
-    LOG_INFO << "OptiX VCM resident rounds [" << first_round << ", " << end << ") on "
-             << stride << " GPU(s), " << time_dt() - start << " s";
-    return true;
-  }
-  if (connect && !consumer) {
-    device_->set_error("Reference path captures with connection diagnostics require a CPU.");
-    return false;
-  }
   /* Regression on one physical device: maintain two disjoint ranges, complete them
    * in reverse order, and discard and replay the first delivery before publication. */
-  const bool simulate_two = !final_render && producers.size() == 1 && getenv("CYCLES_VCM_TEST_REPLAY");
-  const size_t window = simulate_two ? 2 : producers.size();
+  const bool simulate_two = !final_render && getenv("CYCLES_VCM_TEST_REPLAY");
+  const size_t window = simulate_two ? 2 : 1;
   struct Probe {
     std::array<double, 3> p, n;
   };
@@ -423,7 +362,7 @@ bool PathTrace::render_vcm(const uint first_round, const uint round_count)
     if (!consumer->vcm_connect_batch(batch, n, paths, vertices, merging, results.data())) {
       return false;
     }
-    const bool half_sample = adaptive && vcm_adaptive_half(batch.round, batch.seed);
+    const bool half_sample = adaptive && AdaptiveSampling::use_half_round(batch.round, batch.seed);
     for (size_t i = 0; i < results.size(); ++i) {
       const VCMConnectionResult &r = results[i];
       if (r.failure) {
@@ -518,12 +457,7 @@ bool PathTrace::render_vcm(const uint first_round, const uint round_count)
        * prefix is written, and the capture is published only after every round completes. */
       vector<VCMTransfer> transfers;
       for (size_t i = 0; i < window && first < count; ++i) {
-        const uint n = producers[simulate_two ? 0 : i]->vcm_batch_size(
-            std::min(batch_size, count - first));
-        if (n == 0) {
-          device_->set_error("VCM producer has no available path slots.");
-          return false;
-        }
+        const uint n = std::min(batch_size, count - first);
         transfers.emplace_back();
         VCMTransfer &part = transfers.back();
         part.batch = {first, round, uint(data.integrator.seed), depth};
@@ -540,8 +474,7 @@ bool PathTrace::render_vcm(const uint first_round, const uint round_count)
       }
       auto emit = [&](size_t i) {
         VCMTransfer &part = transfers[i];
-        PathTraceWork *producer = producers[simulate_two ? 0 : i];
-        part.ready = producer->vcm_emit_batch(
+        part.ready = consumer->vcm_emit_batch(
             part.batch, uint(part.paths.size()), part.paths.data(), part.vertices.data());
       };
       const double emission_start = connect ? time_dt() : 0.0;
@@ -554,7 +487,7 @@ bool PathTrace::render_vcm(const uint first_round, const uint round_count)
         }
       }
       else {
-        parallel_for(size_t(0), transfers.size(), emit);
+        emit(0);
       }
       if (connect) {
         emission_seconds += time_dt() - emission_start;
@@ -747,14 +680,11 @@ bool PathTrace::render_vcm(const uint first_round, const uint round_count)
       image.write(reinterpret_cast<const char *>(rgb), sizeof(rgb));
       table << '\n';
     }
-    const size_t optix_count = std::count_if(producers.begin(), producers.end(), [](auto *p) {
-      return p->get_device()->info.type == DEVICE_OPTIX;
-    });
     stats << "pairs\tshadow_segments\tblocked\tdelta_group_skips\tmax_weight_error"
              "\toptix_producers\tcpu_producers\temission_seconds\tconnection_seconds\n"
           << uint64_t(rounds) * count << '\t' << shadows << '\t' << blocked << '\t'
           << singular_skipped << '\t' << std::setprecision(17) << weight_error << '\t'
-          << optix_count << '\t' << producers.size() - optix_count << '\t' << emission_seconds
+          << "0\t1\t" << emission_seconds
           << '\t' << connection_seconds << '\n';
     table.close();
     stats.close();

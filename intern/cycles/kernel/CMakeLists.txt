@@ -186,11 +186,12 @@ set(SRC_KERNEL_FILM_HEADERS
   film/write.h
 )
 
-set(SRC_KERNEL_VCM_HEADERS
-  integrator/vcm_connect_impl.h
-  integrator/vcm_emit.h
-  integrator/vcm_types.h
+set(SRC_KERNEL_LT_HEADERS
+  integrator/light_tracing_types.h
+  integrator/light_tracing_emit.h
+  integrator/light_tracing_project.h
 )
+set(SRC_KERNEL_LIGHT_HEADERS_NVIDIA device/gpu/light_tracing_dispatch.h ${SRC_KERNEL_LT_HEADERS})
 
 set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/displacement_shader.h
@@ -204,6 +205,7 @@ set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/intersect_volume_stack.h
   integrator/guiding.h
   integrator/guiding_gpu.h
+  integrator/light_tracing.h
   integrator/megakernel.h
   integrator/mnee.h
   integrator/deep_bounded_schema.h
@@ -448,9 +450,10 @@ delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_BVH_HEADERS}" ${CYCLES
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_CAMERA_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/camera)
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_CLOSURE_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/closure)
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_DEVICE_GPU_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/device/gpu)
+delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "device/gpu/light_tracing_dispatch.h" ${CYCLES_INSTALL_PATH}/source/kernel/device/gpu)
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_FILM_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/film)
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_GEOM_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/geom)
-delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_VCM_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/integrator)
+delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_LT_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/integrator)
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_INTEGRATOR_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/integrator)
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_LIGHT_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/light)
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_OSL_HEADERS}" ${CYCLES_INSTALL_PATH}/source/kernel/osl)

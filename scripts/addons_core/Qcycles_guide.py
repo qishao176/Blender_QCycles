@@ -5,7 +5,7 @@
 bl_info = {
     "name": "QCycles Production Guide",
     "author": "QCycles",
-    "version": (1, 4, 1),
+    "version": (1, 5, 1),
     "blender": (5, 3, 0),
     "location": "3D Viewport > Sidebar > QCycles",
     "description": "Settings and guidance for QCycles caustics, light paths, materials, Deep EXR and motion blur",
@@ -27,6 +27,10 @@ def _photon_get(scene):
 
 def _photon_set(scene, enabled):
     scene.cycles.caustics_method = 'PHOTON' if enabled else 'MNEE'
+
+
+def _projection_get(scene):
+    return scene.cycles.caustics_method == 'LIGHT_TRACING'
 
 
 def _active_object(context):
@@ -81,7 +85,7 @@ class QCYCLES_OT_enable_cycles_gpu(bpy.types.Operator):
 
 
 class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
-    bl_label = "Photon Caustics"
+    bl_label = "Caustics"
     bl_options = set()
     bl_order = 0
 
@@ -101,32 +105,143 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
         if ui.use_vcm(scene, context.view_layer):
             layout.label_multiline(text="Photon caustics use the Path Tracing integrator.", icon='INFO')
             return
-        enabled = _photon_get(scene)
-        unavailable = ui.photon_caustics_unavailable_reason(context)
+        photon = _photon_get(scene)
+        projection = _projection_get(scene)
+        ctxt = ui.photon_caustics_context
         box = layout.box()
-        row = box.row()
-        row.enabled = enabled or unavailable is None
-        row.prop(scene, "gz_guide_use_photons", text="Enable Photon Caustics")
-        if unavailable:
-            box.label_multiline(text=unavailable, text_ctxt=ui.photon_caustics_context, icon='INFO')
-        if not enabled:
-            return
-        row = box.row(align=True)
-        row.prop(scene.cycles, "caustics_reflective", text="Reflection")
-        row.prop(scene.cycles, "caustics_refractive", text="Refraction")
-        _help(layout, "participation", "Which Paths Can Cast Caustics?",
-              "Enable shadow caustics on the light and the casting object.",
-              "Enable reflection for a metallic bounce and refraction for a path through glass. The scene, the caster and its material must permit the event. Enable casting on each parent instancer as well. Diffuse surfaces can receive photon caustics without a receiver flag.")
+        methods = scene.cycles.bl_rna.properties["caustics_method"].enum_items
+        box.menu("CYCLES_MT_caustics_method", text=methods[scene.cycles.caustics_method].name,
+                 text_ctxt=ctxt)
+        warning = (ui.light_tracing_device_warning(context) if projection else
+                   ui.photon_caustics_unavailable_reason(context) if photon else None)
+        if warning:
+            box.label_multiline(text=warning, text_ctxt=ctxt, icon='INFO')
+        if photon or projection:
+            row = box.row(align=True)
+            row.prop(scene.cycles, "caustics_reflective", text="Reflection")
+            row.prop(scene.cycles, "caustics_refractive", text="Refraction")
+
+        body = _section(layout, "method_help", "Choose a Caustics Method", text_ctxt=ctxt)
+        if body:
+            for key in ('PHOTON', 'LIGHT_TRACING'):
+                body.box().label_multiline(text=methods[key].description, text_ctxt=ctxt)
+        if photon:
+            _help(layout, "participation", "Which Paths Can Cast Caustics?",
+                  "Enable shadow caustics on the light and the casting object.",
+                  "Enable reflection for a metallic bounce and refraction for a path through glass. The scene, the caster and its material must permit the event. Enable casting on each parent instancer as well. Diffuse surfaces can receive photon caustics without a receiver flag.")
+        elif projection:
+            body = _section(layout, "lt_participation", "Which Paths Can Cast Caustics?")
+            if body:
+                _projection_notes(body,
+                    "Point, Spot, Area, Sun or HDR · Mark light and caster",
+                    "Use an ideal mirror or glass caster. Leave the receiving surface unmarked.",
+                    "Enable reflection or refraction on the casting material. Photon Strength, mesh normals and zero roughness affect light-side caustics only.",
+                    "For separate reflection and transmission LPEs, match the glass as a caustic caster. Keep camera mirrors and glass as ordinary path events.")
 
 
-class PhotonPanel(GuidePanel):
+def _projection_notes(layout, *lines):
+    from cycles.ui import photon_caustics_context
+    col = layout.box().column()
+    for line in lines:
+        col.label_multiline(text=line, text_ctxt=photon_caustics_context)
+
+
+def _projection_help(layout, settings, *topics):
+    titles = {
+        "photon_caustics_separate_sampling": "Separate Caustic Sampling",
+        "photon_caustics_sampling_budget": "Caustic Sampling Budget",
+        "photon_caustics_samples": "Maximum Light Rounds",
+        "use_photon_guiding": "3D Gaussian · Point / Spot (radius 0)",
+    }
+    body = _section(layout, "lt_parameters", "Parameter Guide")
+    if body:
+        for identifier, *notes in topics:
+            prop = settings.bl_rna.properties[identifier]
+            item = _section(body, identifier, titles.get(identifier, prop.name), text_ctxt=prop.translation_context)
+            if item:
+                _projection_notes(item, prop.description, *notes)
+
+
+class CausticsPanel(GuidePanel):
+    methods = {'PHOTON', 'LIGHT_TRACING'}
     bl_parent_id = "GZGUIDE_PT_photons"
 
     @classmethod
     def poll(cls, context):
         from cycles.engine import use_vcm
-        return (super().poll(context) and _photon_get(context.scene) and
+        return (super().poll(context) and context.scene.cycles.caustics_method in cls.methods and
                 not use_vcm(context.scene, context.view_layer))
+
+
+class PhotonPanel(CausticsPanel):
+    methods = {'PHOTON'}
+
+
+class ProjectionPanel(CausticsPanel):
+    methods = {'LIGHT_TRACING'}
+    bl_translation_context = "CyclesPhotonCaustics"
+
+    def draw(self, context):
+        self.layout.use_property_split = True
+        self.layout.use_property_decorate = False
+        self.draw_settings(self.layout, context)
+        _projection_help(self.layout, context.scene.cycles, *self.notes)
+
+
+class GZGUIDE_PT_projection_sampling(ProjectionPanel, bpy.types.Panel):
+    bl_label = "Light Tracing Sampling"
+    notes = (
+        ("light_tracing_paths", "Matching GPUs split the light rounds. Each GPU learns its own guide. The light path budget is shared."),
+        ("photon_caustics_separate_sampling",),
+        ("photon_caustics_sampling_budget",),
+        ("photon_caustics_samples",),
+        ("light_tracing_preview_paths",),
+        ("light_tracing_preview_interval", "Longer viewport intervals reduce projection updates and can increase noise. Use the Caustics LPE output."),
+    )
+
+    @staticmethod
+    def draw_settings(layout, context):
+        from cycles.ui import draw_light_tracing_sampling
+        draw_light_tracing_sampling(layout, context)
+
+
+class GZGUIDE_PT_projection_footprint(ProjectionPanel, bpy.types.Panel):
+    bl_label = "Mirrors and Volumes"
+    notes = (
+        ("light_tracing_reflections", "For depth of field, set the focus distance and F-Stop on a perspective camera. Direct projection and mirror queries both sample the aperture."),
+        ("light_tracing_radius", "Photon Fallback Radius defaults to 0.0001 and affects only indirect queries. Subpixel queries follow the pixel footprint. Direct projection and Photon Radius are unchanged."),
+        ("caustics_volume_spread", "Fog beams need homogeneous fog and a zero-radius point or spot. Photon Fallback Radius does not widen projected fog beams."),
+    )
+
+    @staticmethod
+    def draw_settings(layout, context):
+        from cycles.ui import draw_light_tracing_footprint
+        draw_light_tracing_footprint(layout, context)
+
+
+class GZGUIDE_PT_projection_guiding(ProjectionPanel, bpy.types.Panel):
+    bl_label = "Emission Guiding"
+    notes = (
+        ("use_photon_guiding", "A static point or spot learns one 3D Gaussian from previous light paths. At least half of the samples keep the original distribution."),
+    )
+
+    @staticmethod
+    def draw_settings(layout, context):
+        from cycles.ui import draw_light_tracing_guiding
+        draw_light_tracing_guiding(layout, context)
+
+
+class GZGUIDE_PT_projection_schedule(ProjectionPanel, bpy.types.Panel):
+    bl_label = "Render Calculation Order"
+
+    def draw(self, context):
+        from cycles.ui import draw_photon_cache_settings
+        draw_photon_cache_settings(self.layout, context.scene)
+        body = _section(self.layout, "lt_schedule", "Parameter Guide")
+        if body:
+            _projection_notes(body,
+                "In Performance > Memory, choose Before Sampling to preview full-frame caustics. Each tile then shows camera samples and caustics together as it renders.",
+                "Without tiling, Light Tracing defaults to Simultaneous. Before Sampling finishes the specified light rounds before camera rendering. The viewport interval has no effect on final renders.")
 
 
 def _draw_light(layout, ob, scene):
@@ -136,6 +251,13 @@ def _draw_light(layout, ob, scene):
     box = layout.box()
     box.label(text=ob.name, translate=False, icon='LIGHT_DATA')
     box.prop(light.cycles, "is_caustics_light", text="Cast Shadow Caustics")
+    if scene.cycles.caustics_method == 'LIGHT_TRACING':
+        box.prop(ob.cycles, "visible_photon", text="Photon Ray Visibility")
+        col = box.column(align=True)
+        col.active = (light.cycles.is_caustics_light and ob.cycles.visible_photon and
+                      not (light.type == 'AREA' and light.cycles.is_portal))
+        col.prop(light.cycles, "photon_strength", text="Photon Strength Multiplier")
+        return
     draw_negative_caustic_light_notice(box, light, scene)
     photon_mode = _photon_get(scene)
     col = box.column(align=True)
@@ -169,7 +291,7 @@ _WORLD_TOPICS = (
 )
 
 
-class GZGUIDE_PT_photon_sources(PhotonPanel, bpy.types.Panel):
+class GZGUIDE_PT_photon_sources(CausticsPanel, bpy.types.Panel):
     bl_label = "Lights and HDR Worlds"
 
     def draw(self, context):
@@ -177,8 +299,14 @@ class GZGUIDE_PT_photon_sources(PhotonPanel, bpy.types.Panel):
         ob = _active_object(context)
         if ob and ob.type == 'LIGHT':
             _draw_light(layout, ob, context.scene)
-        else:
+        elif _photon_get(context.scene):
             layout.label_multiline(text="Select a light to adjust its photon strength and size.", icon='INFO')
+        if _projection_get(context.scene):
+            body = _section(layout, "lt_light_factors", "Adjusting This Light")
+            if body:
+                _projection_notes(body,
+                    "Link the light to the first scattering surface. Shadow linking applies between that surface and the light. Linked blockers with volumes are unsupported.",
+                    "Use opaque blockers with casting disabled. A marked caster remains a scattering surface. Colored shadows on caustic lights are unsupported.")
         world = context.view_layer.world_override or context.scene.world
         if world:
             box = layout.box()
@@ -231,7 +359,7 @@ class GZGUIDE_PT_schedule_help(PhotonHelpPanel, bpy.types.Panel):
     bl_parent_id = "GZGUIDE_PT_photon_schedule"
     topics = (
         ("use_photon_cache",
-         "In a separate photon pass, accumulate the full image in a compact buffer shared by render tiles. This avoids recomputing the same photon image for each tile. The buffer grows with the resolution and enabled passes."),
+         "Tiled renders automatically share one full-frame caustic pass. Its result is compressed before reuse. Untiled photon renders can disable caching. Deep output retains combined sampling."),
         ("photon_cache_order",
          "Before Sampling shows caustics first. After Sampling shows ordinary lighting first. Simultaneous interleaves both estimators and is available with tiling off. The order affects when each part appears in the render window."),
         ("deep_photon_samples",
@@ -295,6 +423,8 @@ class GZGUIDE_PT_footprint_help(PhotonHelpPanel, bpy.types.Panel):
          "With Differential Ellipse, spectral differentials follow how the landing point moves with wavelength. Enable this to reduce colored noise in a smooth glass spectrum."),
         ("photon_caustics_radius",
          "Sets the base gathering radius in scene units. Smaller values can separate fine lines but expose gaps. Increase emission or enable adaptive radius if coverage becomes patchy."),
+        ("caustics_volume_spread",
+         "Volume Spread changes the volume radius without widening surface caustics. Start at 5 and check beam edges. Use 1 for the original width."),
         ("photon_caustics_min_radius",
          "Sets the minimum differential semi-axis before adaptive reconstruction. At 0, it uses 5% of Gather Radius. Raise the floor to reduce tiny bright spikes, checking that narrow lines keep their shape."),
         ("photon_caustics_roughness_spread",
@@ -451,12 +581,16 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
         object_box = layout.box()
         object_box.label(text=ob.name, translate=False, icon='OBJECT_DATA')
         object_box.prop(ob.cycles, "is_caustics_caster")
-        if _photon_get(context.scene):
+        if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
             col = object_box.column(align=True)
             col.active = ob.cycles.is_caustics_caster
             col.prop(ob.cycles, "photon_caustics_geometry_normal")
             col.prop(ob.cycles, "photon_caustics_zero_roughness")
-        else:
+        if context.scene.cycles.caustics_method == 'LIGHT_TRACING':
+            from cycles.ui import photon_caustics_context
+            object_box.label_multiline(text="Automatic reception on supported surfaces",
+                                       text_ctxt=photon_caustics_context)
+        elif not _photon_get(context.scene):
             object_box.prop(ob.cycles, "is_caustics_receiver")
         object_box.prop(ob.cycles, "use_nested_dielectric")
         if ob.type in _GEOMETRY:
@@ -472,7 +606,7 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
                 col = material_box.column(align=True)
                 col.prop(cm, "caustics_reflective", text="Reflective Caustics")
                 col.prop(cm, "caustics_refractive", text="Refractive Caustics")
-                if _photon_get(context.scene):
+                if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
                     col.prop(cm, "photon_caustics_geometry_normal")
                     col.prop(cm, "photon_caustics_zero_roughness")
                 col.separator()
@@ -511,6 +645,13 @@ class GZGUIDE_PT_deep(GuidePanel, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+        if context.scene.cycles.caustics_method == 'LIGHT_TRACING':
+            from cycles.ui import photon_caustics_context
+            layout.prop(context.scene.cycles, "deep_simple_mode")
+            layout.label_multiline(
+                text="Simple Deep Color distributes projected light over camera coverage. Physical Deep and Deep LPE are unavailable for Light Tracing.",
+                text_ctxt=photon_caustics_context, icon='INFO')
+            return
         _help(layout, "output", "Write Deep EXR",
               "Add a File Output node in the Compositor and choose Deep EXR.",
               "Connect lighting passes directly from the same render layer, then render.", closed=False)
@@ -714,7 +855,9 @@ def register():
         classes.append(type(native.__name__.replace('CYCLES_RENDER_', 'GZGUIDE_'),
                             (PhotonPanel, bpy.types.Panel), attrs))
     classes.extend((GZGUIDE_PT_photon_schedule, GZGUIDE_PT_sampling_help, GZGUIDE_PT_footprint_help,
-                    GZGUIDE_PT_reconstruction_help, GZGUIDE_PT_guiding_help, GZGUIDE_PT_schedule_help, GZGUIDE_PT_photon_sources))
+                    GZGUIDE_PT_reconstruction_help, GZGUIDE_PT_guiding_help, GZGUIDE_PT_schedule_help,
+                    GZGUIDE_PT_projection_sampling, GZGUIDE_PT_projection_footprint,
+                    GZGUIDE_PT_projection_guiding, GZGUIDE_PT_projection_schedule, GZGUIDE_PT_photon_sources))
     try:
         for cls in classes:
             bpy.utils.register_class(cls)

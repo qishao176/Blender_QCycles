@@ -106,17 +106,17 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
   OptixShaderBindingTable sbt_params = {};
 
   switch (kernel) {
-    case DEVICE_KERNEL_VCM_EMIT:
-      pipeline = optix_device->pipelines[PIP_PHOTON_CAUSTICS];
-      if (!pipeline) {
-        optix_device->set_error("OptiX VCM emission pipeline unavailable.");
+    case DEVICE_KERNEL_LIGHT_TRACING_EMIT:
+      pipeline = optix_device->pipelines[PIP_CAUSTICS_EMIT];
+      if (!pipeline || !optix_device->light_tracing_module) {
+        optix_device->set_error("OptiX Light Tracing emission pipeline unavailable.");
         return false;
       }
-      sbt_params.raygenRecord = sbt_data_ptr + PG_RGEN_VCM_EMIT * sizeof(SbtRecord);
+      sbt_params.raygenRecord = sbt_data_ptr + PG_RGEN_LIGHT_TRACING_EMIT * sizeof(SbtRecord);
       break;
     case DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT:
-      pipeline = optix_device->pipelines[PIP_PHOTON_CAUSTICS];
-      if (pipeline == nullptr) {
+      pipeline = optix_device->pipelines[PIP_CAUSTICS_EMIT];
+      if (!pipeline || !optix_device->photon_caustics_module) {
         optix_device->set_error("OptiX photon caustics pipeline is unavailable for this scene.");
         return false;
       }

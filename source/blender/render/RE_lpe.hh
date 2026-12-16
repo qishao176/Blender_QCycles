@@ -42,9 +42,10 @@ struct LPEGraphStatus {
   int viewport_lighting_states = 0;
   int viewport_mask_states = 0;
   LPEStateBudget render_budget;
-  LPEStateBudget photon_budget;
+  LPEStateBudget caustics_budget;
   LPEStateBudget viewport_budget;
   bool independent_photon = false;
+  bool independent_light_tracing = false;
   int limit = 64;
   bool available = false;
   bool has_dynamic_edits = false;
@@ -59,9 +60,10 @@ struct LPEGraphStatus {
 
   int states() const { return lighting_states + mask_states + render_edit_states; }
   int viewport_states() const { return viewport_lighting_states + viewport_mask_states + viewport_edit_states; }
+  bool split_budget() const { return independent_photon || independent_light_tracing; }
   bool render_budget_exceeded() const
   {
-    return render_budget.minimum > limit || (independent_photon && photon_budget.minimum > limit);
+    return render_budget.minimum > limit || (split_budget() && caustics_budget.minimum > limit);
   }
 };
 

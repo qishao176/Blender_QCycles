@@ -803,6 +803,21 @@ def photon_caustics_test_hybrid(devices):
             sorted(d.type for d in devices) == ['CPU', 'OPTIX'])
 
 
+def caustics_matching_gpus(devices):
+    return (bool(devices) and devices[0].type in {'CUDA', 'OPTIX'} and
+            all(d.type == devices[0].type and d.name == devices[0].name for d in devices))
+
+
+def light_tracing_device_warning(context):
+    if not (use_optix(context) or use_cuda(context)):
+        return "Select a CUDA or OptiX GPU and use GPU Compute"
+    prefs = context.preferences.addons[__package__].preferences
+    devices = [d for d in prefs.get_devices_for_type(get_device_type(context)) if d.use and d.type != 'CPU']
+    if not caustics_matching_gpus(devices):
+        return "Use matching GPU models with the same backend"
+    return None
+
+
 def photon_caustics_unavailable_reason(context):
     # Cheap authoring checks. Evaluated shaders, instances and bake state are validated
     # by Cycles during scene upload and produce an error, never an estimator switch.
@@ -817,11 +832,10 @@ def photon_caustics_unavailable_reason(context):
         devices = [d for d in preferences.get_devices_for_type(backend) if d.use]
         multi = len(devices) > 1
         if multi:
-            if (not photon_caustics_test_hybrid(devices) and
-                    (any(d.type != 'OPTIX' for d in devices) or len({d.name for d in devices}) != 1)):
-                return "Photon multi-GPU requires identical OptiX GPUs without CPU"
+            if not photon_caustics_test_hybrid(devices) and not caustics_matching_gpus(devices):
+                return "Use matching CUDA or OptiX GPUs without CPU"
         elif backend not in {'CUDA', 'OPTIX'} or len(devices) != 1:
-            return "Use CPU, one CUDA/OptiX GPU, or identical OptiX GPUs"
+            return "Use CPU, CUDA or OptiX for photon caustics"
     if (scene.render.use_motion_blur and context.view_layer.use_motion_blur and
             cscene.rolling_shutter_type != 'NONE'):
         return "Rolling shutter is not supported"
@@ -890,9 +904,74 @@ class CYCLES_MT_caustics_method(Menu):
         row = layout.row()
         row.enabled = unavailable_reason is None
         row.prop_enum(cscene, "caustics_method", 'PHOTON')
+        layout.prop_enum(cscene, "caustics_method", 'LIGHT_TRACING')
         if unavailable_reason:
             layout.separator()
             layout.label(text=unavailable_reason, text_ctxt=photon_caustics_context, icon='INFO')
+
+
+def draw_caustic_sampling(layout, scene):
+    cscene = scene.cycles
+    lt = cscene.caustics_method == 'LIGHT_TRACING'
+    deep = photon_caustics_uses_deep_output(scene)
+    sampling = layout.column(align=True)
+    sampling.enabled = not deep
+    sampling.prop(cscene, "photon_caustics_separate_sampling",
+                  text="Separate Caustic Sampling" if lt else "Separate Photon Sampling",
+                  text_ctxt=photon_caustics_context)
+    if cscene.photon_caustics_separate_sampling:
+        sampling.prop(cscene, "photon_caustics_sampling_budget",
+                      text="Caustic Sampling Budget" if lt else "Photon Sampling Budget",
+                      text_ctxt=photon_caustics_context)
+        if cscene.photon_caustics_sampling_budget == 'INDEPENDENT':
+            sampling.prop(cscene, "photon_caustics_samples",
+                          text="Maximum Light Rounds" if lt else "Maximum Photon Samples",
+                          text_ctxt=photon_caustics_context)
+    elif not cscene.use_auto_tile and not deep and (not lt or cscene.photon_cache_order == 'SIMULTANEOUS'):
+        sampling.label(text="Alternate with camera samples", text_ctxt=photon_caustics_context)
+    if deep:
+        layout.label(text="Deep output uses combined convergence", text_ctxt=photon_caustics_context, icon='INFO')
+
+
+def draw_light_tracing_sampling(layout, context):
+    cscene = context.scene.cycles
+    col = layout.column(align=True)
+    col.prop(cscene, "light_tracing_paths")
+    draw_caustic_sampling(col, context.scene)
+    col.prop(cscene, "light_tracing_preview_paths")
+    col.prop(cscene, "light_tracing_preview_interval")
+    if 0 < cscene.preview_samples < cscene.light_tracing_preview_interval:
+        col.label(text="Viewport samples below first projection interval",
+                  text_ctxt=photon_caustics_context, icon='ERROR')
+
+
+def draw_light_tracing_footprint(layout, context):
+    cscene = context.scene.cycles
+    col = layout.column(align=True)
+    col.prop(cscene, "light_tracing_reflections")
+    if cscene.light_tracing_reflections:
+        col.prop(cscene, "light_tracing_radius")
+    col.prop(cscene, "caustics_volume_spread")
+
+
+def draw_light_tracing_guiding(layout, context):
+    layout.prop(context.scene.cycles, "use_photon_guiding", text="3D Gaussian · Point / Spot (radius 0)",
+                text_ctxt=photon_caustics_context)
+
+
+def draw_light_tracing_settings(layout, context):
+    draw_light_tracing_sampling(layout, context)
+    draw_light_tracing_footprint(layout, context)
+    draw_light_tracing_guiding(layout, context)
+    col = layout.column(align=True)
+    warning = light_tracing_device_warning(context)
+    col.label(text=warning or "Viewport and final render · CUDA or OptiX · Perspective",
+              text_ctxt=photon_caustics_context, icon='ERROR' if warning else 'INFO')
+    col.label(text="Point, Spot, Area, Sun or HDR · Mark light and caster",
+              text_ctxt=photon_caustics_context)
+    col.label(text="Automatic reception on supported surfaces", text_ctxt=photon_caustics_context)
+    col.label(text="Fog beams require a zero-radius point or spot",
+              text_ctxt=photon_caustics_context)
 
 
 class CYCLES_RENDER_PT_light_paths_caustics(CyclesButtonsPanel, Panel):
@@ -920,15 +999,20 @@ class CYCLES_RENDER_PT_light_paths_caustics(CyclesButtonsPanel, Panel):
         row = layout.row(heading="Shadow Caustics Method", heading_ctxt=photon_caustics_context)
         method = cscene.bl_rna.properties["caustics_method"].enum_items[cscene.caustics_method]
         row.menu("CYCLES_MT_caustics_method", text=method.name, text_ctxt=photon_caustics_context)
+        if cscene.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
+            layout.label_multiline(text=method.description, text_ctxt=photon_caustics_context, icon='INFO')
+
+        if cscene.caustics_method == 'LIGHT_TRACING':
+            draw_light_tracing_settings(layout, context)
 
         if cscene.caustics_method == 'PHOTON':
             if unavailable_reason:
                 layout.label(text=unavailable_reason, text_ctxt=photon_caustics_context, icon='ERROR')
             elif (inactive_reason := photon_caustics_inactive_reason(context)):
                 layout.label(text=inactive_reason, text_ctxt=photon_caustics_context, icon='INFO')
-            if not unavailable_reason and use_optix(context) and use_multi_device(context):
+            if not unavailable_reason and (use_cuda(context) or use_optix(context)) and use_multi_device(context):
                 preferences = context.preferences.addons[__package__].preferences
-                devices = [d for d in preferences.get_devices_for_type('OPTIX') if d.use]
+                devices = [d for d in preferences.get_devices_for_type(get_device_type(context)) if d.use]
                 hint = ("CPU + OptiX test: each device uses the sample budget" if
                         photon_caustics_test_hybrid(devices) else
                         "Each GPU uses the sample budget; results are averaged")
@@ -960,16 +1044,7 @@ class CYCLES_RENDER_PT_photon_sampling(CyclesButtonsPanel, Panel):
         row.prop(cscene, "use_photon_ser")
         layout.prop(cscene, "use_photon_query_index")
         layout.separator()
-        sampling = layout.column(align=True)
-        deep_output = photon_caustics_uses_deep_output(context.scene)
-        sampling.enabled = not deep_output
-        sampling.prop(cscene, "photon_caustics_separate_sampling")
-        if cscene.photon_caustics_separate_sampling:
-            sampling.prop(cscene, "photon_caustics_sampling_budget")
-            if cscene.photon_caustics_sampling_budget == 'INDEPENDENT':
-                sampling.prop(cscene, "photon_caustics_samples")
-        if deep_output:
-            layout.label(text="Deep output uses combined convergence", text_ctxt=photon_caustics_context, icon='INFO')
+        draw_caustic_sampling(layout, context.scene)
         draw_photon_size_hint(context, layout)
 
 
@@ -1179,6 +1254,7 @@ class CYCLES_RENDER_PT_photon_footprint(CyclesButtonsPanel, Panel):
         if differential:
             col.prop(cscene, "use_photon_spectral_differentials")
         col.prop(cscene, "photon_caustics_radius")
+        col.prop(cscene, "caustics_volume_spread")
         if differential:
             col.prop(cscene, "photon_caustics_min_radius")
         col.prop(cscene, "photon_caustics_roughness_spread")
@@ -1485,13 +1561,19 @@ class CYCLES_RENDER_PT_performance_threads(CyclesButtonsPanel, Panel):
 
 def draw_photon_cache_settings(layout, scene):
     cscene = scene.cycles
-    separate = (cscene.caustics_method == 'PHOTON' and cscene.photon_caustics_separate_sampling and
+    separate = (cscene.caustics_method in {'PHOTON', 'LIGHT_TRACING'} and
+                (cscene.photon_caustics_separate_sampling or cscene.use_auto_tile) and
                 not photon_caustics_uses_deep_output(scene))
-    row = layout.row()
-    row.active = separate and cscene.photon_cache_order != 'SIMULTANEOUS'
-    row.prop(cscene, "use_photon_cache")
+    if separate and cscene.use_auto_tile:
+        layout.label(text="Full-frame caustics cached once for all tiles",
+                     text_ctxt=photon_caustics_context, icon='INFO')
+    elif cscene.caustics_method == 'PHOTON':
+        row = layout.row()
+        row.active = separate and cscene.photon_cache_order != 'SIMULTANEOUS'
+        row.prop(cscene, "use_photon_cache")
     order = layout.row()
-    order.active = separate
+    order.active = separate or (cscene.caustics_method == 'LIGHT_TRACING' and
+                                not photon_caustics_uses_deep_output(scene))
     order.prop(cscene, "photon_cache_order")
 
 
@@ -2119,12 +2201,16 @@ class CYCLES_OBJECT_PT_shading_caustics(CyclesButtonsPanel, Panel):
         ob = context.object
         cob = ob.cycles
         col.prop(cob, "is_caustics_caster")
-        if context.scene.cycles.caustics_method == 'PHOTON':
+        if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
             sub = col.column()
             sub.active = cob.is_caustics_caster
             sub.prop(cob, "photon_caustics_geometry_normal")
             sub.prop(cob, "photon_caustics_zero_roughness")
+        if context.scene.cycles.caustics_method == 'PHOTON':
             col.label(text="Photon reception is automatic", text_ctxt=photon_caustics_context, icon='INFO')
+        elif context.scene.cycles.caustics_method == 'LIGHT_TRACING':
+            col.label(text="Automatic reception on supported surfaces",
+                      text_ctxt=photon_caustics_context, icon='INFO')
         else:
             col.prop(cob, "is_caustics_receiver")
 
@@ -2229,7 +2315,7 @@ class CYCLES_OBJECT_PT_visibility_ray_visibility(CyclesButtonsPanel, Panel):
         col.prop(ob, "visible_transmission", text="Transmission")
         col.prop(ob, "visible_volume_scatter", text="Volume Scatter")
 
-        if ob.type == 'LIGHT' and scene.cycles.caustics_method == 'PHOTON':
+        if ob.type == 'LIGHT' and scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
             col.prop(ob.cycles, "visible_photon")
 
         if ob.type != 'LIGHT':
@@ -2419,11 +2505,12 @@ class CYCLES_LIGHT_PT_settings(CyclesButtonsPanel, Panel):
         sub.prop(clamp, "use_multiple_importance_sampling", text="Multiple Importance")
         sub.prop(clamp, "is_caustics_light", text="Shadow Caustics")
         draw_negative_caustic_light_notice(col, light, context.scene)
-        if context.scene.cycles.caustics_method == 'PHOTON':
+        if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
             photon = col.column(align=True)
             photon.active = clamp.is_caustics_light and not (light.type == 'AREA' and clamp.is_portal)
             photon.prop(clamp, "photon_strength")
-            photon.prop(clamp, "photon_radius_scale")
+            if context.scene.cycles.caustics_method == 'PHOTON':
+                photon.prop(clamp, "photon_radius_scale")
 
         if light.type == 'AREA':
             col.prop(clamp, "is_portal", text="Portal")
@@ -2576,7 +2663,7 @@ class CYCLES_WORLD_PT_ray_visibility(CyclesButtonsPanel, Panel):
         col.prop(visibility, "glossy")
         col.prop(visibility, "transmission")
         col.prop(visibility, "scatter")
-        if context.scene.cycles.caustics_method == 'PHOTON':
+        if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
             col.prop(world.cycles, "visible_photon")
 
 
@@ -2638,7 +2725,7 @@ class CYCLES_WORLD_PT_photon_source(CyclesButtonsPanel, Panel):
     @classmethod
     def poll(cls, context):
         return (context.world and CyclesButtonsPanel.poll(context) and
-                context.scene.cycles.caustics_method == 'PHOTON')
+                context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'})
 
     def draw(self, context):
         layout = self.layout

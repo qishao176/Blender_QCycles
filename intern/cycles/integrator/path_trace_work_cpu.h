@@ -20,6 +20,10 @@ struct KernelWorkTile;
 struct ThreadKernelGlobalsCPU;
 struct IntegratorStateCPU;
 
+struct VCMBatch;
+struct VCMLightPath;
+struct VCMVertex;
+
 class CPUKernels;
 
 /* Implementation of PathTraceWork which schedules work on to queues pixel-by-pixel,
@@ -37,7 +41,7 @@ class PathTraceWorkCPU : public PathTraceWork {
   bool vcm_emit_batch(const VCMBatch &batch,
                       uint count,
                       VCMLightPath *paths,
-                      VCMVertex *vertices) override;
+                      VCMVertex *vertices);
   bool vcm_connect_batch(const VCMBatch &batch, uint count, const VCMLightPath *paths,
                          const VCMVertex *vertices, const struct VCMMergeRound *merging,
                          struct VCMConnectionResult *results);

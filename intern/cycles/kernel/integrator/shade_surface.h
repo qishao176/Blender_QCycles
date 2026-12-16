@@ -9,6 +9,7 @@
 #include "kernel/integrator/path_state.h"
 #include "kernel/integrator/surface_shader.h"
 #include "kernel/integrator/photon_caustics.h"
+#include "kernel/integrator/light_tracing.h"
 
 #include "kernel/film/data_passes.h"
 #include "kernel/film/denoising_passes.h"
@@ -430,6 +431,13 @@ ccl_device
     return SHADER_EVAL_EMPTY;
   }
 #endif
+#ifdef __KERNEL_GPU__
+  if (ls.type != LIGHT_TRIANGLE &&
+      light_tracing_owns_nee(kg, state, sd, ls.prim, is_transmission, ls.D))
+  {
+    return SHADER_EVAL_EMPTY;
+  }
+#endif
 
   /* Evaluate constant part of light shader, rest will optionally be done in another kernel. */
   Spectrum light_shader_eval ccl_optional_struct_init;
@@ -738,6 +746,9 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
 
 #ifdef __PHOTON_CAUSTICS__
   photon_caustics_path_bounce(kg, state, sd, label);
+#endif
+#ifdef __KERNEL_GPU__
+  light_tracing_bounce(kg, state, sd, label);
 #endif
   path_state_next(kg, state, label, sd->runtime_flag);
 

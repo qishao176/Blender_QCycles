@@ -169575,8 +169575,8 @@ msgid "Caps camera samples spent evaluating photon caustics. With 256 samples an
 msgstr "限制评估光子焦散的相机采样数。例如采满 256 次、发射间隔为 4，通常会用到 64 张光子图。要增加每张图中的光路，请调「每轮光子数」。"
 
 
-msgid "In a separate photon pass, accumulate the full image in a compact buffer shared by render tiles. This avoids recomputing the same photon image for each tile. The buffer grows with the resolution and enabled passes."
-msgstr "独立光子阶段将整张图累积到紧凑缓存，供各渲染图块读取，避免每块重复计算同一个光子画面。缓存随分辨率及启用的通道增加。"
+msgid "Tiled renders automatically share one full-frame caustic pass. Its result is compressed before reuse. Untiled photon renders can disable caching. Deep output retains combined sampling."
+msgstr "分块渲染自动共用一份全图焦散结果，完成后压缩缓存。关闭分块时可禁用光子缓存。Deep 输出保留联合采样。"
 
 
 msgid "Before Sampling shows caustics first. After Sampling shows ordinary lighting first. Simultaneous interleaves both estimators and is available with tiling off. The order affects when each part appears in the render window."

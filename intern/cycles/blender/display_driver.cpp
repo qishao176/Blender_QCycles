@@ -659,7 +659,10 @@ void BlenderDisplayDriver::set_zoom(const float zoom_x, const float zoom_y)
  * NOTE: The buffer needs to be bound. */
 static void vertex_draw(const DisplayDriver::Params &params,
                         const int texcoord_attribute,
-                        const int position_attribute)
+                        const int position_attribute,
+                        const float u0 = 0.0f,
+                        const float v0 = 0.0f,
+                        const float v1 = 1.0f)
 {
   const int x = params.full_offset.x;
   const int y = params.full_offset.y;
@@ -669,16 +672,16 @@ static void vertex_draw(const DisplayDriver::Params &params,
 
   blender::immBegin(blender::GPU_PRIM_TRI_STRIP, 4);
 
-  blender::immAttr2f(texcoord_attribute, 1.0f, 0.0f);
+  blender::immAttr2f(texcoord_attribute, 1.0f, v0);
   blender::immVertex2f(position_attribute, x + width, y);
 
-  blender::immAttr2f(texcoord_attribute, 1.0f, 1.0f);
+  blender::immAttr2f(texcoord_attribute, 1.0f, v1);
   blender::immVertex2f(position_attribute, x + width, y + height);
 
-  blender::immAttr2f(texcoord_attribute, 0.0f, 0.0f);
+  blender::immAttr2f(texcoord_attribute, u0, v0);
   blender::immVertex2f(position_attribute, x, y);
 
-  blender::immAttr2f(texcoord_attribute, 0.0f, 1.0f);
+  blender::immAttr2f(texcoord_attribute, u0, v1);
   blender::immVertex2f(position_attribute, x, y + height);
 
   blender::immEnd();
@@ -687,7 +690,8 @@ static void vertex_draw(const DisplayDriver::Params &params,
 static void draw_tile(const float2 &zoom,
                       const int texcoord_attribute,
                       const int position_attribute,
-                      const DrawTile &draw_tile)
+                      const DrawTile &draw_tile,
+                      const DisplayDriver::Params *covered = nullptr)
 {
   if (!draw_tile.ready_to_draw()) {
     return;
@@ -733,6 +737,29 @@ static void draw_tile(const float2 &zoom,
    * than overlay of selected objects. Also, it's possible to redraw texture at an intersection of
    * the texture draw parameters and the latest updated draw parameters (although, complexity of
    * doing it might not worth it. */
+  if (covered) {
+    /* The full-frame caustic prepass is provisional. TileManager visits rows
+     * from bottom left. Each live Film tile already includes caustics, so
+     * draw the prepass only on the remaining row tail and untouched rows.
+     * This also avoids alpha-blending a second copy through transparent Film. */
+    const int w = draw_tile.params.size.x, h = draw_tile.params.size.y;
+    const int x = covered->full_offset.x + covered->size.x;
+    const int y = covered->full_offset.y;
+    const int top = y + covered->size.y;
+    DisplayDriver::Params part = draw_tile.params;
+    if (x < w) {
+      part.full_offset = make_int2(x, y);
+      part.size = make_int2(w - x, top - y);
+      vertex_draw(part, texcoord_attribute, position_attribute,
+                  float(x) / w, float(y) / h, float(top) / h);
+    }
+    if (top < h) {
+      part.full_offset = make_int2(0, top);
+      part.size = make_int2(w, h - top);
+      vertex_draw(part, texcoord_attribute, position_attribute, 0.0f, float(top) / h);
+    }
+    return;
+  }
   vertex_draw(draw_tile.params, texcoord_attribute, position_attribute);
 }
 
@@ -809,8 +836,13 @@ void BlenderDisplayDriver::draw(const Params &params)
 
   draw_tile(zoom_, texcoord_attribute, position_attribute, tiles_->current_tile.tile);
 
-  for (const DrawTile &tile : tiles_->finished_tiles.tiles) {
-    draw_tile(zoom_, texcoord_attribute, position_attribute, tile);
+  const auto &finished = tiles_->finished_tiles.tiles;
+  const DrawTile &active = tiles_->current_tile.tile;
+  for (const DrawTile &tile : finished) {
+    const auto &last = active.ready_to_draw() ? active.params : finished.back().params;
+    const bool prepass = &tile == &finished.front() && tile.params.size == params.full_size &&
+                         last.size != params.full_size;
+    draw_tile(zoom_, texcoord_attribute, position_attribute, tile, prepass ? &last : nullptr);
   }
 
   /* Reset IMM shader bind state. */

@@ -56,6 +56,7 @@ class Query:
         self.display_key = None
         self.display_revision = 0
         self.scene_uid = None
+        self.source_layer = None
         self.scene_revision = 0
         self.source_area_type = None
         self.visibility_dirty = True
@@ -112,6 +113,7 @@ class Query:
             self.message = 'Completed' if self.meta['done'] else 'Unfinished'
         else:
             self.meta.clear()
+            self.source_layer = None
             self.route_ids = None
             self.icons.clear()
             self.message = ''
@@ -138,6 +140,8 @@ class Query:
             output.with_suffix('.done.npz').unlink(missing_ok=True)
 
     def launch_cpu(self, context, request):
+        self.scene_uid = context.scene.session_uid
+        self.source_layer = context.scene.view_layers[request['layer']]
         if self.folder is None:
             self.folder = tempfile.TemporaryDirectory(prefix='cycles-lpe-query-')
         directory = Path(self.folder.name)
@@ -158,6 +162,17 @@ class Query:
         spec = directory / 'query.json'
         request['output'] = str(output)
         worker_job = dict(request)
+        if context.scene.cycles.caustics_method == 'LIGHT_TRACING':
+            # The background copy has independent preferences. Carry the selected
+            # adapter across without enabling other GPUs or changing user settings.
+            prefs = context.preferences.addons[__package__].preferences
+            backend = prefs.compute_device_type
+            gpu = next((d for d in prefs.get_devices_for_type(backend)
+                        if d.type == backend and d.use), None) if backend in {'CUDA', 'OPTIX'} else None
+            if gpu is None:
+                raise RuntimeError(tr('Select a CUDA or OptiX GPU and use GPU Compute', 'CyclesPhotonCaustics'))
+            worker_job['lt_device'] = (backend, gpu.id)
+            self.backend = backend
         if request.get('visibility') == 'VIEWPORT':
             space = context.space_data if 'view' in request else None
             layer = context.scene.view_layers[request['layer']]
@@ -177,6 +192,7 @@ class Query:
 
     def launch(self, context, request):
         self.scene_uid = context.scene.session_uid
+        self.source_layer = context.scene.view_layers[request['layer']]
         owner = compatible_viewport(context, request) if request.get('device') == 'GPU' else None
         self.gpu_bytes = 0
         self.reason = ''
@@ -794,7 +810,14 @@ def build_request(context, area, region):
         rt.display_key = display_key
         rt.display_revision += 1
         rt.snapshot = None
-    scope = (scene.session_uid, layer.name, visibility, controls.device,
+    # Changing a view's camera suffix need not tag any object's geometry or transform.
+    # The worker resolves the camera from this mapping in the saved scene.
+    eyes = None
+    if render_view and scene.render.use_multiview:
+        eyes = (scene.render.views_format, scene.camera.session_uid if scene.camera else None,
+                tuple((v.name, v.use, v.camera_suffix) for v in scene.render.views),
+                tuple((obj.name_full, obj.session_uid) for obj in scene.objects if obj.type == 'CAMERA'))
+    scope = (scene.session_uid, layer.name, layer.as_pointer(), eyes, visibility, controls.device,
              view_space.as_pointer() if view_space else 0,
              bool(view_space and view_space.local_view),
              bool(view_space and view_space.use_local_collections))
@@ -818,6 +841,9 @@ def build_request(context, area, region):
         job['render_view'] = render_view
     if view_space and visibility == 'VIEWPORT':
         job['viewport_lighting'] = viewport_lighting(view_space)
+    if scene.cycles.caustics_method == 'LIGHT_TRACING':
+        job['device'] = 'GPU'
+        job['lt_backend'] = context.preferences.addons[__package__].preferences.compute_device_type
     if scene.cycles.caustics_method == 'PHOTON':
         job['photon_interval'] = max(1, scene.cycles.photon_caustics_update_interval)
     threads = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
@@ -934,6 +960,7 @@ def tick():
                                 lines = (Path(rt.folder.name) / 'worker.log').read_text(
                                     encoding='utf8', errors='replace').splitlines()
                                 rt.message = next((line for line in reversed(lines) if 'Error:' in line),
+                                                  'GPU query did not complete' if job.get('lt_backend') else
                                                   'CPU query did not complete')
                             redraw()
                 return rt.gpu.poll_delay if rt.gpu and not rt.paused else .12
@@ -1235,7 +1262,8 @@ class CYCLES_OT_query_add(Operator):
     def execute(self, context):
         rt = _runtime
         layer = context.scene.view_layers.get(rt.layer)
-        if (context.scene.name != rt.scene or layer is None or
+        if (context.scene.name != rt.scene or context.scene.session_uid != rt.scene_uid or
+                layer is None or layer != rt.source_layer or
                 self.serial != rt.serial or not rt.meta or
                 (not self.route and (self.version != rt.meta.get('version') or
                                      not 0 <= self.index < len(rt.meta.get('rows', []))))):
@@ -1299,7 +1327,10 @@ class QueryPanel:
         sampling.label(text='Query Visibility')
         _draw_query_choices(sampling, props, 'visibility')
         sampling.separator()
-        _draw_query_choices(sampling, props, 'device')
+        if context.scene.cycles.caustics_method == 'LIGHT_TRACING':
+            sampling.label_multiline(text='Light Tracing queries use a compatible viewport or a separate GPU worker.')
+        else:
+            _draw_query_choices(sampling, props, 'device')
         sampling.prop(props, 'samples')
         gpu_status = detected_gpu_ipr(context)
         if gpu_status:

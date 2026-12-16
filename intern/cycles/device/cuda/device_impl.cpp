@@ -4,9 +4,12 @@
 
 #ifdef WITH_CUDA
 
+#  include <algorithm>
+#  include <thread>
 #  include <cstdio>
 #  include <cstdlib>
 #  include <cstring>
+#  include <fstream>
 #  include <iomanip>
 #  include <set>
 #  include <map>
@@ -41,6 +44,47 @@ CCL_NAMESPACE_BEGIN
 
 class CUDADevice;
 
+/* Recheck at each compilation stage, after waiting for other devices and reading PTX.
+ * Unknown availability falls back to the normal Cycles scheduler. */
+bool CUDADevice::scene_compilation_memory_available(const char *stage)
+{
+  uint64_t available = 0;
+#  ifdef _WIN32
+  MEMORYSTATUSEX status = {};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status)) {
+    available = status.ullAvailPhys;
+  }
+#  elif defined(__linux__)
+  std::ifstream meminfo("/proc/meminfo");
+  for (string line; std::getline(meminfo, line);) {
+    if (line.starts_with("MemAvailable:")) {
+      std::istringstream fields(line);
+      string key, unit;
+      uint64_t kib;
+      if (fields >> key >> kib >> unit && unit == "kB") {
+        available = kib * 1024;
+      }
+      break;
+    }
+  }
+#  endif
+  if (available >= (25ULL << 30)) {
+    return true;
+  }
+  LOG_INFO_IMPORTANT << stage << ": Using default Cycles compilation (available RAM "
+                     << (available ? string_human_readable_size(available) : "unknown")
+                     << ", threshold 25 GiB).";
+  return false;
+}
+
+void CUDADevice::set_compilation_threads(const int requested)
+{
+  const int available = std::max(1, int(std::thread::hardware_concurrency()));
+  compilation_threads = requested > 0 ? std::min(requested, available) :
+                                        std::max(1, available + requested);
+}
+
 bool CUDADevice::have_precompiled_kernels()
 {
   string cubins_path = path_get("lib");
@@ -72,6 +116,7 @@ CUDADevice::CUDADevice(const DeviceInfo &info, Stats &stats, Profiler &profiler,
 
   first_error = true;
 
+  set_compilation_threads(-2);
   cuDevId = info.num;
   cuDevice = 0;
   cuContext = nullptr;
@@ -481,8 +526,128 @@ string CUDADevice::compile_kernel(const string &common_cflags, const char *name,
   return cubin;
 }
 
+#  ifdef _WIN32
+/* The driver PTX JIT has no host thread-count option. Only assemble the generic CUDA PTX,
+ * never the OptiX modules. Use an absolute executable path and no command shell. */
+static string cuda_ptxas_path()
+{
+  if (const char *override_path = getenv("CYCLES_CUDA_PTXAS")) {
+    return path_is_relative(override_path) ? string() : string(override_path);
+  }
+  const char *program_files = getenv("ProgramFiles");
+  if (program_files) {
+    const string compiler = path_join(program_files,
+                                      "NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin/ptxas.exe");
+    if (path_is_file(compiler)) {
+      return compiler;
+    }
+  }
+  if (const char *root = getenv("CUDA_PATH"); root && *root && !path_is_relative(root)) {
+    return path_join(root, "bin/ptxas.exe");
+  }
+  return {};
+}
+
+bool CUDADevice::load_parallel_cubin(const string &ptx, const bool prewarm)
+{
+  const int sm = cuDevArchitecture / 10;
+  const int threads = compilation_threads;
+  const char *disabled = getenv("CUDA_CACHE_DISABLE");
+  const string compiler = cuda_ptxas_path();
+  if ((disabled && strcmp(disabled, "1") == 0) || compiler.empty() || !path_is_file(compiler)) {
+    return false;
+  }
+
+  /* A second session or GPU in this process should reuse the first compilation. */
+  static thread_mutex mutex;
+  thread_scoped_lock lock(mutex);
+  const string arch = string_printf("sm_%d", sm);
+  const string directory = path_cache_get(path_join("ptxas", arch));
+  MD5Hash hash;
+  hash.append(ptx);
+  hash.append(arch);
+  if (!hash.append_file(compiler)) {
+    return false;
+  }
+  const string key = hash.get_hex();
+  const string cache = path_join(path_join(directory, "kernels"), key + ".cubin");
+  auto load = [&](const string &file) {
+    string binary;
+    return path_read_text(file, binary) && !binary.empty() &&
+           cuModuleLoadData(&cuModule, binary.data()) == CUDA_SUCCESS;
+  };
+  if (path_cache_kernel_exists_and_mark_used(cache) && load(cache)) {
+    LOG_INFO << "CUDA: Using cached native kernel " << cache;
+    return true;
+  }
+
+  /* A cache hit above needs no compiler working set. */
+  if (!prewarm && !scene_compilation_memory_available("CUDA")) {
+    return false;
+  }
+
+  const string temp = path_join(directory, key + string_printf(".%lu", GetCurrentProcessId()));
+  const string input = temp + ".ptx";
+  if (!path_write_text(input, ptx) || path_file_size(input) != ptx.size()) {
+    path_remove(input);
+    return false;
+  }
+  const wstring executable = string_to_wstring(compiler);
+  wstring command = string_to_wstring(string_printf(
+      "\"%s\" -arch=%s --split-compile=%d \"%s\" -o \"%s\"",
+      compiler.c_str(), arch.c_str(), threads, input.c_str(), temp.c_str()));
+  STARTUPINFOW startup = {};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process = {};
+  LOG_INFO_IMPORTANT << "CUDA: Compiling " << arch << " with up to " << threads << " CPU threads";
+  DWORD status = 1;
+  if (CreateProcessW(executable.c_str(),
+                     command.data(),
+                     nullptr,
+                     nullptr,
+                     FALSE,
+                     CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                     nullptr,
+                     nullptr,
+                     &startup,
+                     &process))
+  {
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    GetExitCodeProcess(process.hProcess, &status);
+    CloseHandle(process.hProcess);
+  }
+  path_remove(input);
+  if (status != 0 || !load(temp)) {
+    path_remove(temp);
+    LOG_WARNING << "CUDA: Native compilation failed, using driver PTX JIT";
+    return false;
+  }
+  path_create_directories(cache);
+  if (!MoveFileExW(string_to_wstring(temp).c_str(),
+                   string_to_wstring(cache).c_str(),
+                   MOVEFILE_REPLACE_EXISTING))
+  {
+    path_remove(temp);
+    LOG_WARNING << "CUDA: Could not save " << cache;
+  }
+  else {
+    path_cache_kernel_mark_added_and_clear_old(cache);
+  }
+  return true;
+}
+#  endif
+
 bool CUDADevice::load_kernels(const uint64_t kernel_features)
 {
+  return load_cuda_kernels(kernel_features, false);
+}
+
+bool CUDADevice::load_cuda_kernels(const uint64_t kernel_features, const bool prewarm)
+{
+#  ifndef _WIN32
+  (void)prewarm;
+#  endif
   /* TODO(sergey): Support kernels re-load for CUDA devices adaptive compile.
    *
    * Currently re-loading kernel will invalidate memory pointers,
@@ -520,7 +685,15 @@ bool CUDADevice::load_kernels(const uint64_t kernel_features)
   CUresult result;
 
   if (path_read_compressed_text(cubin, cubin_data)) {
-    result = cuModuleLoadData(&cuModule, cubin_data.c_str());
+#  ifdef _WIN32
+    if (string_endswith(cubin, ".ptx.zst") && load_parallel_cubin(cubin_data, prewarm)) {
+      result = CUDA_SUCCESS;
+    }
+    else
+#  endif
+    {
+      result = cuModuleLoadData(&cuModule, cubin_data.c_str());
+    }
   }
   else {
     result = CUDA_ERROR_FILE_NOT_FOUND;

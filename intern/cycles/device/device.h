@@ -90,7 +90,7 @@ class DeviceInfo {
   bool has_guiding = false;             /* Support path guiding. */
   bool has_profiling = false;           /* Supports runtime collection of profiling info. */
   bool has_peer_memory = false;         /* GPU has P2P access to memory of another GPU. */
-  bool use_vcm_emission = false;        /* Load the OptiX VCM ray generation program. */
+  bool use_light_tracing = false;        /* Enable GPU Light Tracing emission. */
   bool has_gpu_queue = false;           /* Device supports GPU queue. */
   bool use_hardware_raytracing = false; /* Use hardware instructions to accelerate ray tracing. */
   bool use_metalrt_by_default = false;  /* Use MetalRT by default. */
@@ -123,7 +123,7 @@ class DeviceInfo {
            (type == info.type && num == info.num && description == info.description));
     return id == info.id && use_hardware_raytracing == info.use_hardware_raytracing &&
            kernel_optimization_level == info.kernel_optimization_level &&
-           use_vcm_emission == info.use_vcm_emission;
+           use_light_tracing == info.use_light_tracing;
   }
   bool operator!=(const DeviceInfo &info) const
   {

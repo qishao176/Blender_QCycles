@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 #include "integrator/path_trace.h"
@@ -18,6 +19,60 @@
 #include "util/tbb.h"
 
 CCL_NAMESPACE_BEGIN
+
+void CausticFilm::store(const float *src, const size_t count, const char *label)
+{
+  size_ = count;
+  blocks_.resize((count + 63) / 64);
+  size_t kept = 0;
+  for (size_t i = 0; i < blocks_.size(); ++i) {
+    uint64_t mask = 0;
+    const size_t length = std::min(size_t(64), count - i * 64);
+    for (size_t j = 0; j < length; ++j) {
+      mask |= uint64_t(std::bit_cast<uint32_t>(src[i * 64 + j]) != 0) << j;
+    }
+    blocks_[i] = {mask, kept};
+    kept += std::popcount(mask);
+  }
+  if ((count - kept) * sizeof(float) <= blocks_.size() * sizeof(Block)) {
+    blocks_.free_memory();
+    values_.assign(src, src + count);
+  }
+  else {
+    values_.resize(kept);
+    for (size_t i = 0; i < blocks_.size(); ++i) {
+      size_t out = blocks_[i].offset;
+      for (uint64_t bits = blocks_[i].mask; bits; bits &= bits - 1) {
+        values_[out++] = src[i * 64 + std::countr_zero(bits)];
+      }
+    }
+  }
+  LOG_INFO << label << " full-frame storage: " << count * sizeof(float) << " -> "
+           << values_.size() * sizeof(float) + blocks_.size() * sizeof(Block) << " bytes";
+}
+
+void CausticFilm::read(size_t start, const size_t count, float *dst) const
+{
+  assert(start <= size_ && count <= size_ - start);
+  if (blocks_.empty()) {
+    memcpy(dst, values_.data() + start, count * sizeof(float));
+    return;
+  }
+  memset(dst, 0, count * sizeof(float));
+  const size_t end = start + count;
+  while (start < end) {
+    const Block &block = blocks_[start / 64];
+    const size_t shift = start % 64;
+    const size_t length = std::min(64 - shift, end - start);
+    uint64_t bits = (block.mask >> shift) & (UINT64_MAX >> (64 - length));
+    size_t src = block.offset + std::popcount(block.mask & ((uint64_t(1) << shift) - 1));
+    for (; bits; bits &= bits - 1) {
+      dst[std::countr_zero(bits)] = values_[src++];
+    }
+    dst += length;
+    start += length;
+  }
+}
 
 void PathTrace::set_photon_cache_native(const bool enabled)
 {
@@ -160,6 +215,17 @@ void PathTrace::render_photon_cache(const BufferParams &params, const string &na
   if (!segment) {
     return;
   }
+  const auto valid_offset = [segment](const int offset) {
+    return offset >= 0 && offset < segment;
+  };
+  if (segment < 0 || int64_t(segment) * 3 != native_film.pass_stride ||
+      device_scene_->photon_caustics_merge.size() != size_t(segment) ||
+      !valid_offset(native_film.pass_sample_count) ||
+      !valid_offset(native_film.pass_photon_sample_count))
+  {
+    device_->set_error("Invalid full-frame photon Film layout.");
+    return;
+  }
   result.offsets.resize(segment, PASS_UNUSED);
   result.merge.resize(segment);
   memcpy(result.merge.data(), device_scene_->photon_caustics_merge.data(), segment * sizeof(uint));
@@ -167,6 +233,12 @@ void PathTrace::render_photon_cache(const BufferParams &params, const string &na
   vector<int> zero_lpe_offsets;
   for (size_t i = 0; i < device_scene_->lpe_states.size(); ++i) {
     const KernelLPEState &state = device_scene_->lpe_states.data()[i];
+    if ((state.pass_offset != PASS_UNUSED && !valid_offset(state.pass_offset)) ||
+        ((state.flags & LPE_SHADOW) && state.events != PASS_UNUSED && !valid_offset(state.events)))
+    {
+      device_->set_error("Invalid photon cache LPE pass offset.");
+      return;
+    }
     if (state.flags & LPE_SHADOW) {
       zero_lpe_offsets.push_back(state.pass_offset);
       zero_lpe_offsets.push_back(state.events);
@@ -198,12 +270,20 @@ void PathTrace::render_photon_cache(const BufferParams &params, const string &na
       continue;
     }
     packed.offset = stride;
+    if (pass.offset < 0 || pass.offset > segment - pass.get_info().num_components) {
+      device_->set_error("Photon pass exceeds its native Film segment.");
+      return;
+    }
     for (int c = 0; c < pass.get_info().num_components; ++c) {
       result.offsets[pass.offset + c] = stride++;
     }
     compact.passes.push_back(packed);
   }
   compact.update_passes();
+  if (result.offsets[native_film.pass_sample_count] == PASS_UNUSED) {
+    device_->set_error("Missing sample count in compact photon Film.");
+    return;
+  }
   compact.window_x = compact.window_y = 0;
   compact.window_width = compact.width;
   compact.window_height = compact.height;
@@ -253,6 +333,10 @@ void PathTrace::render_photon_cache(const BufferParams &params, const string &na
   if (!native_split_offsets.empty()) {
     for (size_t i = 0; i < native_split_offsets.size(); i++) {
       const int offset = native_split_offsets[i];
+      if (offset != PASS_UNUSED && !valid_offset(offset)) {
+        device_->set_error("Invalid photon cache light group pass offset.");
+        return;
+      }
       device_split_offsets.data()[i] = offset == PASS_UNUSED ? PASS_UNUSED : result.offsets[offset];
     }
     device_split_offsets.copy_to_device();
@@ -350,10 +434,8 @@ void PathTrace::render_photon_cache(const BufferParams &params, const string &na
     return;
   }
   result.params = compact;
-  result.pixels.resize(aggregate->get_render_buffers()->buffer.size());
-  memcpy(result.pixels.data(),
-         aggregate->get_render_buffers()->buffer.data(),
-         result.pixels.size() * sizeof(float));
+  const auto &buffer = aggregate->get_render_buffers()->buffer;
+  result.pixels.store(buffer.data(), buffer.size(), "Photon");
   full_buffer_state_->photons[native_filename] = std::move(result);
 }
 
@@ -367,7 +449,9 @@ void PathTrace::apply_photon_cache(const string_view filename, RenderBuffers &na
   const BufferParams &source = cache.params;
   const KernelFilm &film = cache.native_film;
   if (source.width != native.params.width || source.height != native.params.height ||
-      film.pass_stride != native.params.pass_stride)
+      film.pass_stride != native.params.pass_stride ||
+      cache.pixels.size() != size_t(source.width) * source.height * source.pass_stride ||
+      native.buffer.size() < size_t(source.width) * source.height * film.pass_stride)
   {
     if (progress_) {
       progress_->set_error("Photon cache does not match native image dimensions or passes");
@@ -375,33 +459,37 @@ void PathTrace::apply_photon_cache(const string_view filename, RenderBuffers &na
     return;
   }
   const int segment = film.photon_segment_stride;
-  const size_t pixels = size_t(source.width) * source.height;
-  parallel_for(size_t(0), pixels, [&](const size_t pixel) {
-    const float *compact = cache.pixels.data() + pixel * source.pass_stride;
-    float *output = native.buffer.data() + pixel * native.params.pass_stride;
-    float *raw_native = output + segment;
-    float *raw_photon = raw_native + segment;
-    for (int i = 0; i < segment; ++i) {
-      if (cache.offsets[i] != PASS_UNUSED) {
-        memcpy(raw_photon + i, compact + cache.offsets[i], sizeof(float));
+  parallel_for(0, source.height, [&](const int y) {
+    vector<float> row(size_t(source.width) * source.pass_stride);
+    cache.pixels.read(y * row.size(), row.size(), row.data());
+    for (int x = 0; x < source.width; ++x) {
+      const size_t pixel = size_t(y) * source.width + x;
+      const float *compact = row.data() + size_t(x) * source.pass_stride;
+      float *output = native.buffer.data() + pixel * native.params.pass_stride;
+      float *raw_native = output + segment;
+      float *raw_photon = raw_native + segment;
+      for (int i = 0; i < segment; ++i) {
+        if (cache.offsets[i] != PASS_UNUSED) {
+          memcpy(raw_photon + i, compact + cache.offsets[i], sizeof(float));
+        }
+        else {
+          raw_photon[i] = 0.0f;
+        }
       }
-      else {
-        raw_photon[i] = 0.0f;
+      uint native_count, photon_count;
+      memcpy(&native_count, raw_native + film.pass_sample_count, sizeof(uint));
+      memcpy(&photon_count, raw_photon + film.pass_sample_count, sizeof(uint));
+      const uint output_count = native_count ? native_count : photon_count;
+      const float scale = photon_count ? float(output_count) / photon_count : 0.0f;
+      const float *metadata = native_count ? raw_native : raw_photon;
+      for (int i = 0; i < segment; ++i) {
+        if (cache.merge[i] != 2) {
+          output[i] = cache.merge[i] == 1 ? raw_native[i] + raw_photon[i] * scale : metadata[i];
+        }
       }
+      memcpy(output + film.pass_sample_count, &output_count, sizeof(uint));
+      memcpy(output + film.pass_photon_sample_count, &photon_count, sizeof(uint));
     }
-    uint native_count, photon_count;
-    memcpy(&native_count, raw_native + film.pass_sample_count, sizeof(uint));
-    memcpy(&photon_count, raw_photon + film.pass_sample_count, sizeof(uint));
-    const uint output_count = native_count ? native_count : photon_count;
-    const float scale = photon_count ? float(output_count) / photon_count : 0.0f;
-    const float *metadata = native_count ? raw_native : raw_photon;
-    for (int i = 0; i < segment; ++i) {
-      if (cache.merge[i] != 2) {
-        output[i] = cache.merge[i] == 1 ? raw_native[i] + raw_photon[i] * scale : metadata[i];
-      }
-    }
-    memcpy(output + film.pass_sample_count, &output_count, sizeof(uint));
-    memcpy(output + film.pass_photon_sample_count, &photon_count, sizeof(uint));
   });
   full_buffer_state_->photons.erase(found);
 }

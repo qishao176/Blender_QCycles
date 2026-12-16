@@ -233,6 +233,9 @@ if(WITH_CYCLES_CUDA_BINARIES)
     ${SRC_KERNEL_DEVICE_CUDA_HEADERS}
     $<TARGET_PROPERTY:cycles_kernel,INTERFACE_SOURCES>
   )
+  foreach(header IN LISTS SRC_KERNEL_LIGHT_HEADERS_NVIDIA)
+    list(APPEND cuda_sources "${CMAKE_CURRENT_SOURCE_DIR}/../../${header}")
+  endforeach()
   set(cuda_cubins "")
 
   # Modifies in parent scope:

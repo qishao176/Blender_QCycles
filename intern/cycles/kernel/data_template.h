@@ -274,6 +274,7 @@ KERNEL_STRUCT_MEMBER(integrator, int, photon_caustics_gather_max)
 KERNEL_STRUCT_MEMBER(integrator, float, photon_caustics_radius)
 KERNEL_STRUCT_MEMBER(integrator, float, photon_caustics_max_radius_scale)
 KERNEL_STRUCT_MEMBER(integrator, float, photon_caustics_sun_distance)
+KERNEL_STRUCT_MEMBER(integrator, float, caustics_volume_spread)
 KERNEL_STRUCT_MEMBER(integrator, float4, photon_caustics_target)
 /* Sampling pattern. */
 KERNEL_STRUCT_MEMBER(integrator, int, sampling_pattern)

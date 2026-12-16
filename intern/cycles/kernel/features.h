@@ -65,8 +65,9 @@ CCL_NAMESPACE_BEGIN
 /* MNEE. */
 #define KERNEL_FEATURE_MNEE (1ULL << 24ULL)
 
-/* The photon prepass shares the existing shadow-caustics scene feature. CPU workers
- * query a host cache; ordinary CUDA shading queries the OptiX prepass's device cache. */
+/* Mutually exclusive with MNEE. Keep these independent of the shader node masks. */
+#define KERNEL_FEATURE_PHOTON_CAUSTICS (1ULL << 35ULL)
+#define KERNEL_FEATURE_LIGHT_TRACING (1ULL << 36ULL)
 #if !defined(__KERNEL_GPU__) || defined(__KERNEL_CUDA__) || defined(__KERNEL_OPTIX__)
 #  define __PHOTON_CAUSTICS__
 #endif

@@ -15,20 +15,12 @@
 
 #include "util/vector.h"
 
-#include "util/hash.h"
-
 CCL_NAMESPACE_BEGIN
-
-/* Choose one round from each pair. Alternate assignment independently of the
- * device round-robin and wavelength strata. Both estimators share this split. */
-inline bool vcm_adaptive_half(uint round, uint seed)
-{
-  return ((round ^ hash_uint2(round >> 1, seed)) & 1u) == 0;
-}
 
 struct KernelWorkTile;
 struct QuerySlice;
 struct QuerySliceResult;
+struct LTViewport;
 
 /* Implementation of PathTraceWork which schedules work to the device in tiles which are sized
  * to match device queue's number of path states.
@@ -42,19 +34,19 @@ class PathTraceWorkGPU : public PathTraceWork {
 
   ~PathTraceWorkGPU() override;
   void alloc_work_memory() override;
-  uint vcm_batch_size(uint requested) const override;
-  bool vcm_emit_batch(const VCMBatch &batch,
-                      uint count,
-                      VCMLightPath *paths,
-                      VCMVertex *vertices) override;
-  void reset_vcm_guides()
+  void reset_lt_guides()
   {
-    vcm_guide_targets_.clear();
-    vcm_guide_fractions_.clear();
+    lt_guide_targets_.clear();
+    lt_guide_fractions_.clear();
   }
-  /* One physical GPU owns complete global rounds, including its VM photon table. */
-  bool vcm_render_rounds(uint first, uint end, uint stride, uint count, uint depth,
-                         bool area, bool native_bsdf, int planes, const vector<int> &routes, vector<float> &film);
+  /* One physical GPU owns complete global rounds, including its receiver grid. */
+  bool render_light_rounds(uint first, uint end, uint stride, uint count, uint depth,
+                           int planes, const vector<int> &routes,
+                           vector<float> &film,
+                           const LTViewport *viewport = nullptr,
+                           device_vector<uint> *query_count = nullptr);
+  bool render_viewport_projection(uint first_sample, uint end_sample, uint interval, uint count);
+  bool projection_routes(vector<int> &offsets, vector<int> &routes) const;
 
   void release_query_workspace(uint64_t stream);
   bool supports_gpu_query() const;
@@ -85,8 +77,10 @@ class PathTraceWorkGPU : public PathTraceWork {
   void denoise_volume_guiding_buffers() override;
 
  protected:
-  vector<float4> vcm_guide_targets_;
-  vector<float> vcm_guide_fractions_;
+  vector<float4> lt_guide_targets_;
+  vector<float> lt_guide_fractions_;
+  device_only_memory<float> projection_history_;
+  bool apply_viewport_projection(const LTViewport &view, device_ptr batch);
 
   struct QueryWorkspace;
   unique_ptr<QueryWorkspace> query_workspace_;

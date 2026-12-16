@@ -68,7 +68,8 @@ bool device_optix_init(bool *r_meets_driver_requirement)
 #endif
 }
 
-string device_optix_prewarm_cache(const string &device_id)
+string device_optix_prewarm_cache(const string &device_id,
+                                  const int cpu_threads)
 {
 #ifdef WITH_OPTIX
   bool found = false;
@@ -83,6 +84,7 @@ string device_optix_prewarm_cache(const string &device_id)
     Stats stats;
     Profiler profiler;
     OptiXDevice device(info, stats, profiler, true);
+    device.set_compilation_threads(cpu_threads);
     if (device.have_error() || !device.prewarm_cache()) {
       return info.description + ": " +
              (device.have_error() ? device.error_message() : "Failed to load OptiX render kernels");
@@ -94,6 +96,7 @@ string device_optix_prewarm_cache(const string &device_id)
   return {};
 #else
   (void)device_id;
+  (void)cpu_threads;
   return "Cycles was built without OptiX support";
 #endif
 }

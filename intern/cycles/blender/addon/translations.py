@@ -87,7 +87,7 @@ _LABELS_ZH = {
 
     "Photon Strength": "光子强度",
     "Photon Size": "光子尺寸系数",
-    "Scale only this light's photon contribution; 1 matches the physical light power": "仅缩放此灯光的光子贡献；1 对应灯光的物理功率",
+    "Scale this light's caustics in Photon and Light Tracing. A value of 1 preserves the physical light power": "在光子和纯灯端投影中，仅缩放此灯的焦散贡献。设为 1 时保留物理功率",
     "Scale this light's final surface and volume photon kernels after reconstruction, preserving their integrated energy": "在重建后缩放此灯光的表面及体积光子核，保持核的积分能量",
 
     **_HDR_PHOTON_ZH,
@@ -169,6 +169,46 @@ _LABELS_ZH = {
 
     "Shadow Caustics Method": "阴影焦散方法",
     "Manifold": "流形（MNEE）",
+    "Light Tracing": "纯灯端投影",
+    "Choose a Caustics Method": "如何选择焦散方法",
+    "Light Tracing Sampling": "灯端投影采样",
+    "Mirrors and Volumes": "镜中焦散与体积",
+    "Emission Guiding": "发射引导",
+    "Select a CUDA or OptiX GPU and use GPU Compute": "请在偏好设置中选择 CUDA 或 OptiX 显卡，并启用 GPU 计算",
+    "Use matching GPU models with the same backend": "多卡请使用相同型号并统一选择 CUDA 或 OptiX",
+    "Mirror Caustics": "镜中焦散",
+    "Photon Fallback Radius": "光子回退半径",
+    "Separate Caustic Sampling": "独立焦散采样",
+    "Caustic Sampling Budget": "焦散采样预算",
+    "Maximum Light Rounds": "最大灯端轮次",
+    "Alternate with camera samples": "共用采样，与相机采样交替",
+    "Full-frame caustics cached once for all tiles": "全图焦散只计算一次，所有分块共用缓存",
+    "Enable reflection or refraction on the casting material. Photon Strength, mesh normals and zero roughness affect light-side caustics only.": "在投射材质上开启反射或折射焦散。光子增益、几何法线和强制零粗糙度只作用于灯端焦散。",
+    "Link the light to the first scattering surface. Shadow linking applies between that surface and the light. Linked blockers with volumes are unsupported.": "将灯光关联到第一个散射面。阴影关联作用于灯到该表面的路径。暂不支持焦散灯的阴影关联与体积同时使用。",
+    "Use opaque blockers with casting disabled. A marked caster remains a scattering surface. Colored shadows on caustic lights are unsupported.": "请用未勾选焦散投射的不透明物体作挡板。已勾选投射的物体仍会参与散射。焦散灯暂不支持彩色阴影。",
+    "For separate reflection and transmission LPEs, match the glass as a caustic caster. Keep camera mirrors and glass as ordinary path events.": "要用 LPE 分离反射和折射焦散，将投射玻璃按焦散投射物匹配。相机前的镜面和玻璃按普通路径事件匹配。",
+    "World-space radius for indirect caustics. Subpixel queries use the projected pixel footprint": "间接焦散的世界空间查询半径。小于一个像素时，按像素在接收面上的投影查询。",
+    "Photon Fallback Radius defaults to 0.0001 and affects only indirect queries. Subpixel queries follow the pixel footprint. Direct projection and Photon Radius are unchanged.": "光子回退半径默认为 0.0001，只控制镜面或折射后的间接查询。小于一个像素时按像素投影查询，不改变直视投影和光子模式的半径。",
+    "Render Calculation Order": "渲染计算顺序",
+    "Final Light Paths per Round": "终渲每轮灯端路径数",
+    "Viewport Light Paths": "视口每轮灯端路径数",
+    "Viewport Sample Interval": "视口发射间隔（相机采样数）",
+    "Viewport samples below first projection interval": "视口采样数不足一轮，无法显示焦散",
+    "Viewport and final render · CUDA or OptiX · Perspective": "视口与终渲 · CUDA 或 OptiX · 透视相机",
+    "Point, Spot, Area, Sun or HDR · Mark light and caster": "点光、聚光、面光、太阳或 HDR · 勾选光源与投射体",
+    "Automatic reception on supported surfaces": "所有支持的表面自动接收焦散",
+    "3D Gaussian · Point / Spot (radius 0)": "3D 高斯引导 · 零半径点光 / 聚光",
+    "Use an ideal mirror or glass caster. Leave the receiving surface unmarked.": "在理想镜面或玻璃上开启投射阴影焦散。接收面无需勾选。",
+    "A static point or spot learns one 3D Gaussian from previous light paths. At least half of the samples keep the original distribution.": "静止的零半径点光或聚光可从前几轮命中位置拟合单个 3D 高斯，至少保留一半基础采样概率。",
+    "In Performance > Memory, choose Before Sampling to preview full-frame caustics. Each tile then shows camera samples and caustics together as it renders.": "在“性能 → 内存”选择“采样前”，先预览全图焦散。随后每个分块会随相机采样更新，实时显示合入焦散的画面。",
+    "For depth of field, set the focus distance and F-Stop on a perspective camera. Direct projection and mirror queries both sample the aperture.": "在透视相机上开启景深，设置对焦距离和光圈值。直视投影和镜中焦散查询都会采样光圈。",
+    "Fog beams need homogeneous fog and a zero-radius point or spot. Photon Fallback Radius does not widen projected fog beams.": "雾中焦散光束需要均匀雾和零半径点光或聚光。调大“光子回退半径”不会加宽雾中投影的光束。",
+    "Without tiling, Light Tracing defaults to Simultaneous. Before Sampling finishes the specified light rounds before camera rendering. The viewport interval has no effect on final renders.": "不分块时，纯灯端投影默认与相机同时采样。选择“采样前”会先完成指定灯端轮次，再渲染场景。视口发射间隔不影响终渲。",
+    "Follow ideal camera reflections to the receiver. Zero-radius point and spot lights also support refraction and multiple ideal bounces": "沿相机侧的理想镜面反射追踪到接收面。零半径点灯和聚光灯还支持折射和多次理想镜面反弹。",
+    "Matching GPUs split the light rounds. Each GPU learns its own guide. The light path budget is shared.": "同型号显卡使用同一后端，按轮次均分工作，各自学习引导。灯端总预算不随卡数增加。",
+    "Longer viewport intervals reduce projection updates and can increase noise. Use the Caustics LPE output.": "视口间隔越长，投影更新越少，噪点可能增加。用 LPE 的焦散输出分离贡献。",
+    "Simple Deep Color distributes projected light over camera coverage. Physical Deep and Deep LPE are unavailable for Light Tracing.": "简单深度颜色按相机样本覆盖率分配投影亮度。纯灯端投影暂不支持物理 Deep 和 Deep LPE。",
+    "Fog beams require a zero-radius point or spot": "雾中焦散光束需零半径点光或聚光",
     "Photon": "光子",
     "Photons per Round": "每轮光子数",
     "Photon Radius": "聚集半径",
@@ -181,10 +221,10 @@ _LABELS_ZH = {
     "Ellipse Scatter Factor": "椭圆散布系数",
     "Photon reception is automatic": "光子焦散自动接收",
     "Emission Interval": "发射间隔",
-    "Use CPU, one CUDA/OptiX GPU, or identical OptiX GPUs": "请选择 CPU、单张 CUDA/OptiX 显卡或同型号 OptiX 多卡",
+    "Use CPU, CUDA or OptiX for photon caustics": "光子焦散支持 CPU、CUDA 或 OptiX",
     "CPU + OptiX test: each device uses the sample budget": "CPU＋OptiX 测试模式：每台设备使用完整采样预算",
     "Each GPU uses the sample budget; results are averaged": "每张显卡使用完整采样预算，结果按样本数平均",
-    "Photon multi-GPU requires identical OptiX GPUs without CPU": "光子多卡渲染要求同型号 OptiX 显卡，不能混用 CPU",
+    "Use matching CUDA or OptiX GPUs without CPU": "光子多卡请使用同型号显卡，统一选择 CUDA 或 OptiX，不混用 CPU",
     "Multi-GPU photon rendering in Deep EXR is not supported": "光子多卡渲染暂不支持 Deep EXR",
     "Rolling shutter is not supported": "暂不支持卷帘快门",
     "Sun photon caustics require bounded mesh or VDB volumes": "日光光子焦散需要有边界的网格或 VDB 体积，请勿使用世界体积",
@@ -227,9 +267,9 @@ _TOOLTIPS_ZH = {
     "How strongly reliable gradients limit radius expansion. 0 is coverage-only reconstruction; does not change photon power": "可靠梯度对半径扩大的限制强度；0 仅按覆盖程度重建，不修改光子功率",
     "Learn photon emission from visible caustics. Currently guides Sun and zero-radius Point/Spot lights; finite lights keep their native proposal": "根据当前相机可见的焦散学习光子发射分布，包含经镜面路径看到的贡献。当前引导日光和零半径点光／聚光，有面积的光源沿用原有发射方式",
     "Render large images in tiles to reduce render buffer memory": "将大图分块渲染以减少渲染缓冲占用",
-    "Calculate photons before native lighting": "先计算光子，再计算常规光照",
-    "Calculate photons after native lighting": "先计算常规光照，再计算光子",
-    "Progress native lighting and photons together": "同时推进常规光照和光子采样；使用平铺时不可用",
+    "Calculate caustics before native lighting": "先计算焦散，再计算常规光照",
+    "Calculate caustics after native lighting": "先计算常规光照，再计算焦散",
+    "Alternate native lighting and caustic samples": "交替推进常规光照和焦散采样，开启分块后不可用",
     "Calculate the photon image first, then add native render tiles": "先计算并显示整图光子贡献，再叠加常规渲染图块",
     "Calculate native render tiles first, then add the photon image": "先计算常规渲染图块，再计算并逐步显示光子贡献",
     'Sample native lighting and photon caustics independently, then combine their normalized estimates': '分别采样常规光照和光子焦散，再合并各自归一化后的结果',
@@ -252,10 +292,30 @@ _TOOLTIPS_ZH = {
         "为启用了阴影焦散的光源和物体选择计算方法",
     "Use manifold next-event estimation for shadow caustics":
         "使用流形下一事件估计（MNEE）计算阴影焦散",
-    "Use biased photon caustics on CPU, CUDA or OptiX; "
-    "unsupported configurations are disabled or reported as errors":
-        "在 CPU、CUDA 或 OptiX 上使用有偏光子焦散；"
-        "不支持的配置将禁用或报错，不会自动切换方法",
+    "Photon reconstruction helps fill broad, reflected and volumetric caustics. "
+    "Small radii can leave gaps and large radii soften edges. Supports CPU, CUDA and OptiX":
+        "光子适合大面积、镜中和雾中焦散，可用重建改善连续性。半径过小易留空洞，过大会模糊边缘。支持 CPU、CUDA 和 OptiX。",
+    "Light Tracing preserves fine lines and sharp edges in directly visible caustics. "
+    "Mirror views and fog can be sparse. Requires CUDA or OptiX and a perspective camera":
+        "纯灯端投影能保留直视焦散的细线和锐边。镜中和雾中焦散可能呈零散亮点。需使用 CUDA 或 OptiX，并选择透视相机。",
+    "Total light paths per projection round in the final render, shared across devices":
+        "终渲每轮发射的灯端路径总数，多张显卡共用这一预算",
+    "Light paths per projection round in the rendered viewport": "渲染视口中每轮投影发射的灯端路径数",
+    "Viewport only. At 1 every camera sample gets a light round. Final renders use the chosen light budget":
+        "仅用于视口。设为 1 时每次相机采样均投影一轮。终渲按指定的灯端预算计算。",
+    "Volume Spread": "体积扩散",
+    "Volume Spread changes the volume radius without widening surface caustics. Start at 5 and check beam edges. Use 1 for the original width.":
+        "体积扩散只调整体积半径，表面焦散保持原宽。建议先用 5 检查光束边缘，设为 1 恢复原始宽度。",
+    "Spread volume caustics only. Photon scales the volume radius. Light Tracing uses a pixel footprint. "
+    "5 is the default. 1 restores the original width. Nonpositive values use 1":
+        "只调整体积焦散。光子模式下按倍率缩放体积半径，纯灯端投影按像素展宽。默认 5，设为 1 恢复原始宽度，非正值按 1 计算。",
+    "Sample ordinary lighting and caustics separately, then combine their normalized estimates":
+        "单独采样常规光照和焦散，分别归一化后合成",
+    "Set the caustic sample limit separately from ordinary lighting": "单独设置焦散采样上限，不跟随常规光照采样数",
+    "Maximum camera samples for Photon or maximum light rounds for Light Tracing":
+        "光子模式下限制焦散相机采样数，纯灯端投影模式下限制灯端轮次",
+    "Mark a receiver for Manifold caustics. Photon and Light Tracing receive automatically":
+        "为流形焦散（MNEE）标记接收物。光子和纯灯端投影会自动接收焦散",
     "Number of light paths attempted in each emission round. "
     "More photons reduce noise at the cost of tracing and gathering time":
         "每轮尝试发射的光路数量。增加光子数可降低噪声，但会增加追踪和聚集耗时",
@@ -301,7 +361,7 @@ _DESCRIPTIONS_ZH = {
     'Independent blue-noise grain strength in differential footprint mode, including circular fallbacks. Not a multiplier of Photon Noise Strength': '微分足迹模式的独立蓝噪声颗粒强度，也作用于退回圆形足迹的情况。该值不是光子噪声强度的乘数',
     'Broaden local footprints around sampled BSDF directions. Preserves native blue-noise query scatter; bounded to four times Photon Radius before adaptive reconstruction. 0 disables widening, not rough BSDF transport': '围绕采样的 BSDF 方向展宽局部足迹，保留蓝噪声查询散布。自适应重建前限制在光子半径的四倍以内。0 关闭展宽，但仍计算粗糙材质的光传输',
     'Camera samples between photon emission rounds. 1 emits a new photon map for every sample; larger values reuse each map longer to reduce emission overhead, but average fewer independent photon maps': '两轮光子发射之间的相机采样数。1 表示每次采样都发射新光子图；较大值延长每张图的复用以降低发射开销，但参与平均的独立光子图更少',
-    'Photon or MNEE caustics including material color, separated from ordinary light components; Combined remains complete': '包含材质颜色的光子或 MNEE 焦散，从常规光照分量中分离；合成通道仍保留完整画面',
+    'Separate Photon, Light Tracing or Manifold caustics with material color. Combined retains the full image': '单独输出包含材质颜色的光子、纯灯端投影或流形焦散。合成通道仍保留完整画面',
 }
 for _text, _translation in _DESCRIPTIONS_ZH.items():
     _ZH[(CONTEXT, _text)] = _translation
@@ -349,8 +409,11 @@ for _label in ('Reconstruction Neighbors', 'Same Light and Receiver', 'Last Inte
 _ZH.update({
     ("*", "Allow this light instance to emit caustic photons independently of other ray visibility"): "允许此灯光实例发射焦散光子，独立于其他射线可见性",
     ("*", "Allow the detected World sun region to emit caustic photons independently of other ray visibility"): "允许检测到的世界环境太阳区域发射焦散光子，独立于其他射线可见性",
-    ("*", "Generate shadow caustics when the object and material allow them. Every instancer in the instance hierarchy must also enable Cast Shadow Caustics. MNEE requires a marked receiver; photons are received globally"): "物体与材质均允许时生成阴影焦散。实例层级中的每个实例对象也必须开启投射阴影焦散。MNEE 需要标记接收物体；光子由全局物体接收",
+    ("*", "Generate shadow caustics when the object and material allow them. Every instancer in the instance hierarchy must also enable Cast Shadow Caustics. Only MNEE requires marked receiving objects"): "物体与材质均允许时生成阴影焦散。实例层级中的每个实例对象也必须开启投射阴影焦散。只有 MNEE 需要标记接收物体。",
+    ("*", "Generate caustics using the selected Shadow Caustics Method. Mark lights and casting objects. Only MNEE requires marked receiving objects"): "勾选光源和投射体后，使用所选方式生成焦散。只有 MNEE 需要标记接收物体。",
+    ("*", "Guide emission in Light Tracing for stationary zero-radius Point and Spot lights. Photon mode also supports Area and Sun lights"): "纯灯端投影可对静止的零半径点光与聚光进行发射引导。光子模式还支持引导面光和太阳。",
     ("*", "Photon:"): "光子：",
+    ("*", "LT:"): "灯光投影：",
     ("*", "Maximum photon evaluations per surface shading point across all lights. 0 evaluates all candidates; a finite limit adds sampling variance while preserving mean energy"): "每个表面着色点跨全部灯光的光子求值数量上限。0 表示评估所有候选；有限上限会增加采样方差，但保持平均能量",
     ("*", "Force Geometry Normals"): "强制使用几何法线",
     ("*", "Ignore material Normal Map and Bump for photon casting, keeping mesh smooth and custom normals. True geometry displacement still applies"): "光子投射忽略材质的法线贴图和凹凸，保留网格平滑与自定义法线；真实几何置换仍然生效",
@@ -495,6 +558,8 @@ for _text, _translation in {
     "No compatible NVIDIA viewport": "没有兼容的 NVIDIA 渲染视口",
     "Estimated extra GPU memory: %.1f MiB": "预计额外显存 %.1f MiB",
     "Query Device": "查询设备", "CPU fallback": "CPU（未使用视口 GPU）",
+    "Light Tracing queries use a compatible viewport or a separate GPU worker.": "纯灯端投影优先使用匹配的渲染视口，否则在独立进程中用 GPU 查询。",
+    "GPU query did not complete": "GPU 查询未完成",
     "Use a compatible NVIDIA viewport, otherwise use CPU": "有兼容的 NVIDIA 渲染视口时使用 GPU，其余情况使用 CPU",
     "Start Contribution Query": "开始贡献查询", "Resume": "继续", "Paused": "已暂停",
     "Start Query": "开始查询", "Pause Query": "暂停查询", "Resume Query": "继续查询",
@@ -506,6 +571,19 @@ for _text, _translation in {
 }.items():
     _ZH[("*", _text)] = _translation
     _ZH[("Operator", _text)] = _translation
+# Blender resolves RNA tooltips in the default context. The guide also
+# displays the same descriptions as labels in the caustics context.
+for _text in (*_TOOLTIPS_ZH, *_DESCRIPTIONS_ZH,
+              "Render the photon estimator once for the full image in a compact buffer, then combine with native render tiles",
+              "Guide emission in Light Tracing for stationary zero-radius Point and Spot lights. Photon mode also supports Area and Sun lights"):
+    _ZH.setdefault((CONTEXT, _text), _ZH[("*", _text)])
+for _text in (
+        "Depth resolution for volume photon lighting in Deep EXR; more layers preserve depth detail and use more memory",
+        "Follow ideal camera reflections to the receiver. Zero-radius point and spot lights also support refraction and multiple ideal bounces",
+        "Scale this light's caustics in Photon and Light Tracing. A value of 1 preserves the physical light power",
+        "Scale this light's final surface and volume photon kernels after reconstruction, preserving their integrated energy",
+        "World-space radius for indirect caustics. Subpixel queries use the projected pixel footprint"):
+    _ZH.setdefault(("*", _text), _LABELS_ZH[_text])
 translations_dict = {"zh_HANS": _ZH, "zh_CN": _ZH}
 
 

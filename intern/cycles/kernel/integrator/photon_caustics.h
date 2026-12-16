@@ -730,6 +730,29 @@ struct PhotonVolumeKey {
   uint signature;
 };
 
+/* Both estimators keep a single photon record per cached scattering site.
+ * Store the medium identity before leaving the light-side volume stack. */
+ccl_device_inline void photon_volume_cache_store(ccl_global KernelPhotonCaustic *photon,
+                                                const PhotonVolumeKey key,
+                                                const float3 position,
+                                                const float3 power,
+                                                const float3 wi,
+                                                const int light)
+{
+  photon->P = position;
+  photon->power = power;
+  photon->direction = packed_normal(wi).value;
+  photon->receiver_object = key.receiver;
+  photon->volume_signature = key.signature;
+  photon->light = light;
+}
+
+ccl_device_inline bool photon_volume_cache_matches(const ccl_global KernelPhotonCaustic *photon,
+                                                  const PhotonVolumeKey key)
+{
+  return photon->receiver_object == key.receiver && photon->volume_signature == key.signature;
+}
+
 #  ifdef __VOLUME__
 ccl_device_inline PhotonVolumeKey photon_volume_key(KernelGlobals kg, ConstIntegratorState state)
 {
@@ -858,20 +881,23 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
     }
     photon = &cache.photons[index];
   }
-  photon->P = sd->P;
-  photon->power = power_sign * spectrum_to_rgb(power);
-  photon->direction = packed_normal(sd->wi).value;
   const packed_normal normal(volume ? make_float3(0.0f, 0.0f, 1.0f) :
                                       photon_caustics_geometric_normal(sd));
-  photon->normal = normal.value;
-  photon->receiver_object = sd->object;
 #  ifdef __VOLUME__
   if (volume) {
-    const PhotonVolumeKey medium = photon_volume_key(kg, state);
-    photon->receiver_object = medium.receiver;
-    photon->volume_signature = medium.signature;
+    photon_volume_cache_store(photon, photon_volume_key(kg, state), sd->P,
+                              power_sign * spectrum_to_rgb(power), sd->wi, light);
   }
+  else
 #  endif
+  {
+    photon->P = sd->P;
+    photon->power = power_sign * spectrum_to_rgb(power);
+    photon->direction = packed_normal(sd->wi).value;
+    photon->normal = normal.value;
+    photon->receiver_object = sd->object;
+    photon->light = light;
+  }
   const bool widened = beam.rough && !volume;
   PhotonDifferential footprint_beam = beam;
   footprint_beam.valid &= widened || kernel_data.integrator.photon_caustics_differentials;
@@ -883,10 +909,11 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
   /* Negative normalization tags a rough footprint without enlarging the cache. */
   if (widened)
     photon->footprint.w = -photon->footprint.w;
-  photon->light = light;
   photon->pad = photon_bounce_pack(glossy, transmission, passthrough) |
                 (spectral ? PHOTON_CAUSTICS_SPECTRAL : 0u);
-  const int3 cell = photon_caustics_cell(sd->P, photon_caustics_cell_size(kg, cache));
+  const float cell_size = photon_caustics_cell_size(kg, cache);
+  const int3 cell = photon_caustics_cell(sd->P, volume ? photon_volume_cell_size(kg, cell_size) :
+                                                       cell_size);
   const uint bucket = photon_caustics_hash(cache, cell);
   const uint record_index = detector ? crossing_index : index;
   ccl_global float4 *pilot_footprints = detector ? cache.detector_pilot_footprints : cache.pilot_footprints;
@@ -2763,7 +2790,7 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
   const KernelPhotonCausticsCache cache = photon_caustics_cache(kg);
   const int camera_group = photon_caustics_camera_group(kg, state, cache);
   const auto camera_response = photon_caustics_camera_spectrum(kg, state, cache, camera_group);
-  const float cell_size = photon_caustics_cell_size(kg, cache);
+  const float cell_size = photon_volume_cell_size(kg, photon_caustics_cell_size(kg, cache));
   const float3 query_P = sd->P;
   const int3 center = photon_caustics_cell(query_P, cell_size);
   /* Accumulate locally before film atomics to preserve small contributions. */
@@ -2772,7 +2799,8 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
     if (!photon_caustics_light_supported(kg, light)) {
       continue;
     }
-    const float size = kernel_data_fetch(lights, light).photon_radius_scale;
+    const float size = kernel_data_fetch(lights, light).photon_radius_scale *
+                       kernel_data.integrator.caustics_volume_spread;
     const float radius = cache.radius * size;
     const float radius_squared = radius * radius;
     /* Integral over the unit ball of (1-r^2) is 8*pi/15. */
@@ -2804,8 +2832,7 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
              * the same bucket. Without it a single photon can be accumulated twice. */
             const int3 photon_cell = photon_caustics_cell(photon->P, cell_size);
             if (photon_cell.x != cell.x || photon_cell.y != cell.y || photon_cell.z != cell.z ||
-                photon->receiver_object != medium.receiver ||
-                photon->volume_signature != medium.signature || photon->light != light ||
+                !photon_volume_cache_matches(photon, medium) || photon->light != light ||
                 !photon_caustics_wavelength_matches(cache, photon, photon_index, camera_group))
             {
               continue;
@@ -2818,7 +2845,7 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
             const float photon_radius_squared = kernel_data.integrator.use_photon_adaptive_radius ?
                                                     sqr(size) / photon->footprint.x :
                                                     radius_squared;
-            if (distance_squared >= photon_radius_squared) {
+            if (distance_squared >= photon_radius_squared || !isfinite_safe(photon_radius_squared)) {
               continue;
             }
             const float photon_normalization = kernel_data.integrator.use_photon_adaptive_radius ?
@@ -2826,6 +2853,9 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
                                                        (photon_radius_squared *
                                                         sqrtf(photon_radius_squared)) :
                                                    normalization;
+            if (!isfinite_safe(photon_normalization)) {
+              continue;
+            }
             const uint glossy = photon_reflection_depth(photon->pad);
             const uint transmission = photon_transmission_depth(photon->pad);
             const uint bounce = INTEGRATOR_STATE(state, path, bounce);

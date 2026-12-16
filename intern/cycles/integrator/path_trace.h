@@ -35,6 +35,7 @@ class DedicatedTaskPool;
 class DisplayDriver;
 class Film;
 struct FullBufferState;
+struct ProjectionCache;
 class RenderBuffers;
 class RenderScheduler;
 class RenderWork;
@@ -98,6 +99,7 @@ class PathTrace {
    * progress_update_cb() callback. */
   void set_progress(Progress *progress);
   PhotonViewportProbe get_photon_viewport_probe() const;
+  void reset_light_tracing();
   void reset_vcm(int paths, int rounds);
 
   /* NOTE: This is a blocking call. Meaning, it will not return until given number of samples are
@@ -253,6 +255,10 @@ class PathTrace {
    * Is separate from `render()` to simplify dealing with the early outputs and keeping
    * `render_cancel_` in the consistent state. */
   void render_pipeline(RenderWork render_work);
+
+  bool render_light_tracing(uint first, uint rounds, bool prepare = false);
+  vector<float> projection_cache_;
+  unique_ptr<ProjectionCache> projection_prepass_;
 
   bool render_vcm(uint first_round = 0, uint round_count = 0);
   bool write_vcm_tile(uint film_samples);

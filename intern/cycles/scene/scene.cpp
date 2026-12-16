@@ -8,6 +8,7 @@
 
 #include "device/device.h"
 #include "device/photon.h"
+#include "kernel/integrator/light_tracing.h"
 
 #include "scene/background.h"
 #include "scene/bake.h"
@@ -249,7 +250,7 @@ static const char *photon_caustics_unavailable_reason(Scene *scene,
                                                       const uint64_t /*kernel_features*/)
 {
   if (!photon_device_supported(scene->device->info)) {
-    return "requires CPU, one CUDA/OptiX GPU, or identical OptiX GPUs (no CPU mixing)";
+    return "requires CPU, identical OptiX GPUs or identical CUDA GPUs (no CPU mixing)";
   }
   if (photon_sample_parallel(scene->device->info) && scene->film->get_use_deep_output()) {
     return "does not yet support multi-GPU photon rendering in Deep EXR";
@@ -541,12 +542,14 @@ static void update_photon_caustics(Scene *scene, Progress &progress)
   kintegrator.photon_caustics_target = zero_float4();
   kintegrator.photon_caustics_sun_distance = 0.0f;
   kintegrator.use_photon_caustics = false;
-  if (!scene->integrator->get_use_photon_caustics()) {
+  kintegrator.light_flags &= ~(LIGHT_TRACING_ACTIVE | LIGHT_TRACING_MIRROR | LIGHT_TRACING_FG);
+  const bool projection = scene->dscene.light_tracing_paths > 0;
+  if (!projection && !scene->integrator->get_use_photon_caustics()) {
     return;
   }
   /* An inactive PHOTON selection must not activate native MNEE. */
   kintegrator.use_caustics = false;
-  if (!scene->integrator->get_caustics_reflective() &&
+  if (!projection && !scene->integrator->get_caustics_reflective() &&
       !scene->integrator->get_caustics_refractive())
   {
     progress.set_warning(reinterpret_cast<const char *>(
@@ -554,7 +557,7 @@ static void update_photon_caustics(Scene *scene, Progress &progress)
     return;
   }
   string roughness_notice;
-  if (!photon_caustics_has_participants(scene, roughness_notice)) {
+  if (!projection && !photon_caustics_has_participants(scene, roughness_notice)) {
     if (!roughness_notice.empty()) {
       roughness_notice += "\n";
     }
@@ -564,8 +567,8 @@ static void update_photon_caustics(Scene *scene, Progress &progress)
   }
   /* Emission estimates and effective light enable flags are only current after shader and
    * light device updates. Checking them in update_kernel_features would read the last frame. */
-  if (const char *reason = photon_caustics_unavailable_reason(scene,
-                                                              scene->dscene.data.kernel_features))
+  if (const char *reason = projection ? nullptr : photon_caustics_unavailable_reason(
+                                                    scene, scene->dscene.data.kernel_features))
   {
     progress.set_error(string("Photon caustics ") + reason + ".");
     return;
@@ -580,14 +583,15 @@ static void update_photon_caustics(Scene *scene, Progress &progress)
     }
     scene_bounds.grow(object->bounds);
     const Geometry *geom = object->get_geometry();
-    if (object->get_is_caustics_caster() && photon_caustics_caster_events_enabled(scene, geom) &&
-        photon_caustics_caster_is_linked(scene, object) && geom->is_mesh() &&
+    if (object->get_is_caustics_caster() &&
+        (projection || (photon_caustics_caster_events_enabled(scene, geom) &&
+                        photon_caustics_caster_is_linked(scene, object))) && geom->is_mesh() &&
         (geom->primitive_type() & PRIMITIVE_TRIANGLE) &&
         static_cast<const Mesh *>(geom)->num_triangles() > 0)
     {
       caster_bounds.grow(object->bounds);
       caster_indices.push_back(make_int2(object->get_device_index(), int(geom->prim_offset)));
-      const string notice = photon_roughness_notice(scene, object);
+      const string notice = projection ? string() : photon_roughness_notice(scene, object);
       if (!notice.empty()) {
         if (!roughness_notice.empty())
           roughness_notice += "\n";
@@ -620,6 +624,23 @@ static void update_photon_caustics(Scene *scene, Progress &progress)
       kintegrator.photon_caustics_caster_count = int(caster_indices.size());
       kintegrator.photon_caustics_target = make_float4(center.x, center.y, center.z, radius);
       kintegrator.photon_caustics_sun_distance = sun_distance;
+      if (projection) {
+        const auto &data = scene->dscene.data;
+        if (data.cam.type == CAMERA_PERSPECTIVE &&
+            (data.cam.aperturesize == 0 || data.cam.focaldistance > 0) &&
+            data.cam.interocular_offset == 0 && data.cam.rolling_shutter_type == Camera::ROLLING_SHUTTER_NONE &&
+            !(data.kernel_features & KERNEL_FEATURE_OSL_SHADING)) {
+          kintegrator.light_flags |= LIGHT_TRACING_ACTIVE;
+          if (scene->dscene.light_tracing_reflections) {
+            kintegrator.light_flags |= LIGHT_TRACING_MIRROR;
+            const char *fg = std::getenv("QCYCLES_LT_FG");
+            if (!fg || string(fg) != "mirror") {
+              kintegrator.light_flags |= LIGHT_TRACING_FG;
+            }
+          }
+        }
+        return;
+      }
       kintegrator.use_photon_caustics = true;
       kintegrator.use_caustics = true;
       progress.set_warning(roughness_notice);
@@ -634,7 +655,9 @@ static void update_photon_caustics(Scene *scene, Progress &progress)
     }
   }
 
-  progress.set_error("Photon caustics require finite, non-empty scene and caster bounds.");
+  if (!projection) {
+    progress.set_error("Photon caustics require finite, non-empty scene and caster bounds.");
+  }
 }
 
 void Scene::device_update(Device *device_, Progress &progress)
@@ -1223,19 +1246,23 @@ void Scene::update_kernel_features()
   }
 
   dscene.data.integrator.use_caustics = false;
-  if (!integrator->get_use_photon_caustics() && device->info.has_mnee() && has_caustics_caster &&
-      has_caustics_receiver && has_caustics_light)
+  dscene.data.integrator.use_photon_caustics = false;
+  /* Reserve the selected estimator before device uploads. Photon eligibility is finalized
+   * later, after shaders, lights and object bounds are current. */
+  if (dscene.light_tracing_selected) {
+    if (dscene.light_tracing_paths > 0 && has_caustics_caster && has_caustics_light) {
+      kernel_features |= KERNEL_FEATURE_LIGHT_TRACING;
+    }
+  }
+  else if (integrator->get_use_photon_caustics()) {
+    if (has_caustics_caster && has_caustics_light && photon_device_supported(device->info)) {
+      kernel_features |= KERNEL_FEATURE_PHOTON_CAUSTICS;
+    }
+  }
+  else if (!dscene.use_vcm && device->info.has_mnee() && has_caustics_caster &&
+           has_caustics_receiver && has_caustics_light)
   {
     dscene.data.integrator.use_caustics = true;
-    kernel_features |= KERNEL_FEATURE_MNEE;
-  }
-
-  dscene.data.integrator.use_photon_caustics = false;
-  /* Reserve the shared caustics kernels before shader/device uploads. Runtime eligibility is
-   * resolved by update_photon_caustics after shaders, lights and object bounds are current. */
-  if (integrator->get_use_photon_caustics() && has_caustics_caster && has_caustics_light &&
-      photon_device_supported(device->info))
-  {
     kernel_features |= KERNEL_FEATURE_MNEE;
   }
 
@@ -1322,6 +1349,8 @@ static void log_kernel_features(const uint64_t features)
   LOG_INFO << "Use Bump " << string_from_bool(features & KERNEL_FEATURE_NODE_BUMP);
   LOG_INFO << "Use Voronoi " << string_from_bool(features & KERNEL_FEATURE_NODE_VORONOI_EXTRA);
   LOG_INFO << "Use Shader Raytrace " << string_from_bool(features & KERNEL_FEATURE_NODE_RAYTRACE);
+  LOG_INFO << "Use Photon Caustics " << string_from_bool(features & KERNEL_FEATURE_PHOTON_CAUSTICS);
+  LOG_INFO << "Use Light Tracing " << string_from_bool(features & KERNEL_FEATURE_LIGHT_TRACING);
   LOG_INFO << "Use MNEE " << string_from_bool(features & KERNEL_FEATURE_MNEE);
   LOG_INFO << "Use Transparent " << string_from_bool(features & KERNEL_FEATURE_TRANSPARENT);
   LOG_INFO << "Use Denoising " << string_from_bool(features & KERNEL_FEATURE_DENOISING);

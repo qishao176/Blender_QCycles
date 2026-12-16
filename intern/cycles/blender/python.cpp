@@ -541,13 +541,14 @@ static PyObject *sync_func(PyObject * /*self*/, PyObject *args)
 static PyObject *prewarm_optix_cache_func(PyObject * /*self*/, PyObject *args)
 {
   const char *device_id;
-  if (!PyArg_ParseTuple(args, "s:prewarm_optix_cache", &device_id)) {
+  int cpu_threads = -2;
+  if (!PyArg_ParseTuple(args, "s|i:prewarm_optix_cache", &device_id, &cpu_threads)) {
     return nullptr;
   }
   string error;
   Py_BEGIN_ALLOW_THREADS;
   try {
-    error = device_optix_prewarm_cache(device_id);
+    error = device_optix_prewarm_cache(device_id, cpu_threads);
   }
   catch (const std::exception &e) {
     Py_BLOCK_THREADS;
@@ -1058,15 +1059,18 @@ static PyObject *lpe_state_budget_func(PyObject *, PyObject *args)
     return Py_BuildValue("(iiO)", budget.minimum, budget.unbound_shadows,
                          budget.dynamic_edits ? Py_True : Py_False);
   };
-  return Py_BuildValue("{s:s,s:i,s:O,s:O,s:O,s:O,s:N,s:N,s:N}",
+  const blender::render::LPEStateBudget unused{};
+  return Py_BuildValue("{s:s,s:i,s:O,s:O,s:O,s:O,s:O,s:N,s:N,s:N,s:N}",
                        "error", status.error.c_str(),
                        "limit", status.limit,
                        "available", status.available ? Py_True : Py_False,
                        "exceeded", status.render_budget_exceeded() ? Py_True : Py_False,
                        "independent_photon", status.independent_photon ? Py_True : Py_False,
+                       "independent_light_tracing", status.independent_light_tracing ? Py_True : Py_False,
                        "weak_lights", status.weak_light_entries.empty() ? Py_False : Py_True,
                        "render", budget_tuple(status.render_budget),
-                       "photon", budget_tuple(status.photon_budget),
+                       "photon", budget_tuple(status.independent_photon ? status.caustics_budget : unused),
+                       "light_tracing", budget_tuple(status.independent_light_tracing ? status.caustics_budget : unused),
                        "viewport", budget_tuple(status.viewport_budget));
 }
 

@@ -233,7 +233,7 @@ bool path_total_caustic_source(const std::vector<const blender::bNodeSocket *> &
 template<typename Resolve>
 vector<KernelLPEState> compile_selection_states(
     const std::vector<const blender::bNodeSocket *> &path,
-    Resolve &&resolve, const bool photon, string &error)
+    Resolve &&resolve, const bool photon, string &error, const bool light_tracing)
 {
   vector<KernelLPEState> steps;
   KernelLPEState terminal = {};
@@ -242,9 +242,9 @@ vector<KernelLPEState> compile_selection_states(
   terminal.flags = LPE_LOOP;
   const int caustics_caster = caustics_caster_index(path);
   const int last_caster = caustics_last_caster_index(path);
-  if (last_caster > caustics_caster && !photon) {
+  if (last_caster > caustics_caster && !photon && !light_tracing) {
     error =
-        "Multiple ordered Caustics outputs require Photon; MNEE supports one caster selection";
+        "Multiple ordered Caustics outputs require Photon or Light Tracing";
     return {};
   }
   const bool caustics = caustics_caster < 0 && !path.empty() && shadow_caustics(*path.back());
@@ -253,7 +253,7 @@ vector<KernelLPEState> compile_selection_states(
      * including receivers visible after camera-side reflection/transmission. */
     KernelLPEState receiver = {};
     receiver.events = LPE_DIFFUSE | LPE_GLOSSY | LPE_TRANSMISSION;
-    if (photon) {
+    if (photon || light_tracing) {
       receiver.events |= LPE_VOLUME;
     }
     receiver.flags = LPE_MNEE_RECEIVER | LPE_LOOP;
@@ -337,7 +337,7 @@ vector<KernelLPEState> compile_selection_states(
                                  !steps.empty() :
                                  (path_index >= caustics_caster && path_index <= last_caster);
       if (is_receiver) {
-        if (!photon && events == LPE_VOLUME) {
+        if (!photon && !light_tracing && events == LPE_VOLUME) {
           error = "MNEE caustics require a surface receiver; use Photon for volume caustics";
         }
         step.flags |= LPE_MNEE_RECEIVER;
@@ -370,7 +370,8 @@ struct LPEPathStates {
 
 template<typename Resolve>
 LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *> &path,
-                                 Resolve &&resolve, const bool photon, string &error)
+                                 Resolve &&resolve, const bool photon, string &error,
+                                 const bool light_tracing = false)
 {
   std::vector<const blender::bNodeSocket *> selection;
   std::set<std::tuple<int, int, bool>> counts;
@@ -388,7 +389,7 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
       selection.push_back(socket);
     }
   }
-  auto steps = compile_selection_states(selection, resolve, photon, error);
+  auto steps = compile_selection_states(selection, resolve, photon, error, light_tracing);
   if (!steps.empty() && requests_caustics(path)) {
     steps.back().flags |= LPE_INCLUDE_RECEIVER_EVALUATION;
   }
@@ -972,25 +973,30 @@ static std::set<string> budget_light_instances(const blender::bNode &source,
   return result;
 }
 
-bool lpe_independent_photon_budget(const blender::Scene &scene, const bool preview, const bool deep_output)
+LPESecondPhase lpe_second_phase(const blender::Scene &scene, const bool preview, const bool deep_output)
 {
   if (preview || deep_output)
-    return false;
+    return LPESecondPhase::None;
   blender::PointerRNA ptr = RNA_id_pointer_create(const_cast<blender::ID *>(&scene.id));
   if (!RNA_struct_find_property(&ptr, "cycles"))
-    return false;
+    return LPESecondPhase::None;
   blender::PointerRNA cycles = RNA_pointer_get(&ptr, "cycles");
-  if (RNA_enum_get(&cycles, "caustics_method") != 1 ||
-      !RNA_boolean_get(&cycles, "photon_caustics_separate_sampling") ||
-      (RNA_enum_get(&cycles, "photon_cache_order") == 2 &&
-       !RNA_boolean_get(&cycles, "use_auto_tile")))
-    return false;
-  return true;
+  const bool tiled = RNA_boolean_get(&cycles, "use_auto_tile");
+  if (RNA_enum_get(&cycles, "integrator_method") != 0 ||
+      (!tiled && RNA_enum_get(&cycles, "photon_cache_order") == 2))
+    return LPESecondPhase::None;
+  /* LT has a separate dispatch even when its round budget follows camera spp. */
+  const int method = RNA_enum_get(&cycles, "caustics_method");
+  if (method == 2)
+    return LPESecondPhase::LightTracing;
+  if (method == 1 && (tiled || RNA_boolean_get(&cycles, "photon_caustics_separate_sampling")))
+    return LPESecondPhase::Photon;
+  return LPESecondPhase::None;
 }
 
-/* -1: coupled matcher, 0: ordinary estimator, 1: photon estimator. Generic
+/* -1: coupled matcher, 0: ordinary estimator, 1: caustic estimator. Generic
  * lighting rules participate in both programs; explicit caustic rules only in
- * the photon program. Path masks and selected shadows stay ordinary-only. */
+ * the caustic program. Path masks and selected shadows stay ordinary-only. */
 static bool lpe_path_in_phase(const std::vector<const blender::bNodeSocket *> &path,
                               const int phase)
 {
@@ -1117,11 +1123,13 @@ blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
         break;
       }
     }
-    status.independent_photon = lpe_independent_photon_budget(*scene, false, deep_output);
+    const auto phase = lpe_second_phase(*scene, false, deep_output);
+    status.independent_photon = phase == LPESecondPhase::Photon;
+    status.independent_light_tracing = phase == LPESecondPhase::LightTracing;
   }
-  if (status.independent_photon) {
+  if (status.split_budget()) {
     status.render_budget = graph_state_counts(graph, 0).render_budget;
-    status.photon_budget = graph_state_counts(graph, 1).render_budget;
+    status.caustics_budget = graph_state_counts(graph, 1).render_budget;
   }
   string viewport_error;
   const LPEGraph viewport_graph = compile_lpe_graph(tree, viewport_error, true);
@@ -1203,11 +1211,11 @@ bool validate_lpe_state_budget(const LPEGraph &graph,
                                const char *view_layer_name,
                                string &error,
                                const size_t edit_states,
-                               const bool independent_photon)
+                               const LPESecondPhase second_phase)
 {
   /* A shadow route occupies a state only when its source, caster and receiver all
    * resolve in the evaluated scene. sync_lpe checks the budget when installing it. */
-  if (independent_photon) {
+  if (second_phase != LPESecondPhase::None) {
     for (const int phase : {0, 1}) {
       const auto counts = graph_state_counts(graph, phase, false);
       if (!counts.error.empty()) {
@@ -1215,7 +1223,8 @@ bool validate_lpe_state_budget(const LPEGraph &graph,
         return false;
       }
       if (counts.render_budget.minimum > int(LPE_MAX_STATES)) {
-        error = "View Layer \"" + string(view_layer_name) + "\" " + (phase ? "photon" : "native") +
+        const char *label = second_phase == LPESecondPhase::LightTracing ? "LT" : "photon";
+        error = "View Layer \"" + string(view_layer_name) + "\" " + (phase ? label : "native") +
                 " phase requires " + std::to_string(counts.render_budget.minimum) +
                 " matcher states; limit is 64 per phase. "
                 "Reduce Repeat iterations or connected outputs.";
@@ -1373,6 +1382,18 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   }
   if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] sync preview=%d reset=%d program=%d edits=%zu\n", int(preview), int(scene->need_reset()), int(bool(scene->film->get_lpe_program())), graph.edits.size());
   Film &film = *scene->film;
+  if (preview && !parameter_tree && graph.program->expressions.empty() &&
+      graph.program->shadow_link_error.empty() && film.lpe_states.empty() &&
+      film.photon_lpe_states.empty() && lpe_synced_resident_keys.empty() &&
+      lpe_synced_sampling_keys.empty() && !lpe_synced_edits)
+  {
+    const auto previous = film.get_lpe_program();
+    if (previous && previous->expressions.empty() && previous->shadow_link_error.empty()) {
+      /* Detaching a render-only graph changes neither the Film nor the sampled plan. */
+      film.set_lpe_program(nullptr);
+      return;
+    }
+  }
   if (preview && !film.get_lpe_program() && graph.program->expressions.empty() &&
       graph.program->shadow_link_error.empty())
   {
@@ -1425,7 +1446,8 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   film.photon_lpe_states.clear();
   film.photon_lpe_pass_names.clear();
   film.photon_lpe_initial = 0;
-  film.lpe_independent_photon = lpe_independent_photon_budget(*b_scene, preview, film.get_use_deep_output());
+  const auto second_phase = lpe_second_phase(*b_scene, preview, film.get_use_deep_output());
+  film.lpe_independent_photon = second_phase != LPESecondPhase::None;
   film.lpe_selections.clear();
   film.lpe_volume_selections.clear();
   film.lpe_pass_names.clear();
@@ -1495,7 +1517,9 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         const Geometry *geometry = object->get_geometry();
         if (!geometry || geometry->is_light() ||
             (role == ShadowSelection::Caster &&
-             !(object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW)))
+             !(object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW)) ||
+            (role == ShadowSelection::Receiver &&
+             !(object->get_visibility() & PATH_RAY_VISIBILITY_CAMERA)))
         {
           continue;
         }
@@ -1544,6 +1568,10 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     else {
       for (const auto &[key, object] : object_map.key_to_scene_data()) {
         if (selection_matches_object(selected, key, *object, lights_only)) {
+          if (shadow == ShadowSelection::Receiver &&
+              !(object->get_visibility() & PATH_RAY_VISIBILITY_CAMERA)) {
+            continue;
+          }
           if (!lights_only && shadow == ShadowSelection::None && has_volume(*object))
             validate_volume(mask, {object, nullptr});
           film.lpe_selections.push_back({object, nullptr});
@@ -1602,6 +1630,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         state.selection_offset = offset;
         state.selection_count = count;
         if ((state.flags & LPE_MNEE_RECEIVER) &&
+            !scene->dscene.light_tracing_selected &&
             !scene->integrator->get_use_photon_caustics()) {
           for (int i = offset; i < offset + count; i++) {
             const LPESelection &selection = film.lpe_selections[i];
@@ -1630,7 +1659,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
           }
         }
       }
-    }, scene->integrator->get_use_photon_caustics(), error);
+    }, scene->integrator->get_use_photon_caustics(), error, scene->dscene.light_tracing_selected);
     if (!error.empty() || compiled.steps.empty()) return -1;
     const auto install = [&](vector<KernelLPEState> &steps, const bool share_terminal) {
       KernelLPEState terminal = steps.back();
@@ -1643,7 +1672,8 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         if (!inserted) shared_terminal = it->second;
       }
       if (base + steps.size() + (shared_terminal < 0 ? 1 : 0) > LPE_MAX_STATES) {
-        error = string("LPE ") + (matcher_phase == 1 ? "photon phase" : "native phase") +
+        const char *label = second_phase == LPESecondPhase::LightTracing ? "LT phase" : "photon phase";
+        error = string("LPE ") + (matcher_phase == 1 ? label : "native phase") +
                 " exceeds the 64 matcher-state limit; reduce outputs or repeat iterations";
         return -1;
       }
@@ -1806,7 +1836,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
    * Check their exact combined budget before creating any matcher states/passes. */
   if (error.empty()) {
     validate_lpe_state_budget(
-        graph, b_view_layer.name, error, edit_states, film.lpe_independent_photon);
+        graph, b_view_layer.name, error, edit_states, second_phase);
   }
   if (error.empty()) {
     if (!preview) {
@@ -1867,6 +1897,8 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     }
     return shader;
   };
+  const uint bsdf_visibility = PATH_RAY_VISIBILITY_DIFFUSE | PATH_RAY_VISIBILITY_GLOSSY |
+                               PATH_RAY_VISIBILITY_TRANSMIT | PATH_RAY_VISIBILITY_VOLUME_SCATTER;
   const auto light_casts_shadow = [&](const Object *object) {
     auto *light = dynamic_cast<Light *>(object->get_geometry());
     if (!light || !light->get_cast_shadow() || light->is_portal_light() ||
@@ -1875,8 +1907,14 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       return false;
     }
     if (light->is_background_light()) {
+      if (!(scene->background->get_visibility() & bsdf_visibility)) {
+        return false;
+      }
       const Shader *world = estimate_emission(scene->background->get_shader(scene));
       return light->get_use_mis() && world && !is_zero(world->emission_estimate);
+    }
+    if (!(object->get_visibility() & bsdf_visibility)) {
+      return false;
     }
     estimate_emission(light->get_shader() ? light->get_shader() : scene->default_light);
     return light->has_contribution(scene, object);
@@ -1889,8 +1927,6 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
      * used by Object::usable_as_light() are only available during device update. */
     for (const Object *object : scene->objects) {
       const Geometry *geometry = object->get_geometry();
-      const uint bsdf_visibility = PATH_RAY_VISIBILITY_DIFFUSE | PATH_RAY_VISIBILITY_GLOSSY |
-                                   PATH_RAY_VISIBILITY_TRANSMIT | PATH_RAY_VISIBILITY_VOLUME_SCATTER;
       if (!geometry || !geometry->is_mesh() || !(object->get_visibility() & bsdf_visibility)) {
         continue;
       }

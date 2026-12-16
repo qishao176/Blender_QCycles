@@ -363,6 +363,23 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
     has_updates_ = true;
   }
 
+  /* A viewport budget edit can reach the evaluated scene without a changed object ID.
+   * Do not let the no-op fast path keep the previous light history alive. */
+  if (b_v3d && !has_updates_ && scene->dscene.light_tracing_viewport_interval) {
+    blender::PointerRNA scene_ptr = RNA_id_pointer_create(&b_scene->id);
+    blender::PointerRNA settings = RNA_pointer_get(&scene_ptr, "cycles");
+    has_updates_ = get_float(settings, "caustics_volume_spread") !=
+                       scene->integrator->get_caustics_volume_spread() ||
+                   get_boolean(settings, "light_tracing_reflections") !=
+                       scene->dscene.light_tracing_reflections ||
+                   get_float(settings, "light_tracing_radius") !=
+                       scene->integrator->get_photon_caustics_radius() ||
+                   get_int(settings, "light_tracing_preview_paths") !=
+                       scene->dscene.light_tracing_paths ||
+                   get_int(settings, "light_tracing_preview_interval") !=
+                       scene->dscene.light_tracing_viewport_interval;
+  }
+
   if (!has_updates_ && !auto_refresh_update) {
     return;
   }
@@ -391,7 +408,7 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
                                 b_view_layer.name,
                                 lpe_error,
                                 0,
-                                lpe_independent_photon_budget(*b_scene, preview, deep_output.needed()));
+                                lpe_second_phase(*b_scene, preview, deep_output.needed()));
     }
     if (!lpe_error.empty()) {
       progress.set_error("LPE: " + lpe_error);
@@ -448,6 +465,28 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   use_adaptive_subdivision = !b_bake_target;
 
   Integrator *integrator = scene->integrator;
+  const bool lt = get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
+                  get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING";
+  const bool active_lt = lt && !b_bake_target && !(b_engine->flag & blender::RE_ENGINE_PREVIEW);
+  const int paths = active_lt ? get_int(cscene, background ? "light_tracing_paths" :
+                                                           "light_tracing_preview_paths") : 0;
+  const int interval = active_lt && !background ? get_int(cscene, "light_tracing_preview_interval") : 0;
+  const bool reflections = active_lt && get_boolean(cscene, "light_tracing_reflections");
+  const bool tiled = background && get_boolean(cscene, "use_auto_tile");
+  const bool separate = get_boolean(cscene, "photon_caustics_separate_sampling");
+  const int order = active_lt && background ? get_enum(cscene, "photon_cache_order") : 0;
+  if (scene->dscene.light_tracing_selected != lt || scene->dscene.light_tracing_paths != paths ||
+      scene->dscene.light_tracing_reflections != reflections ||
+      scene->dscene.light_tracing_order != order ||
+      scene->dscene.light_tracing_viewport_interval != interval)
+  {
+    scene->dscene.light_tracing_selected = lt;
+    scene->dscene.light_tracing_paths = paths;
+    scene->dscene.light_tracing_viewport_interval = interval;
+    scene->dscene.light_tracing_reflections = reflections;
+    scene->dscene.light_tracing_order = order;
+    integrator->tag_modified();
+  }
 
   integrator->set_min_bounce(get_int(cscene, "min_light_bounces"));
   integrator->set_max_bounce(get_int(cscene, "max_bounces"));
@@ -502,11 +541,16 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   integrator->set_photon_caustics_roughness_spread(
       get_float(cscene, "photon_caustics_roughness_spread"));
   integrator->set_photon_caustics_differential_scatter(get_float(cscene, "photon_caustics_differential_scatter"));
-  integrator->set_photon_caustics_radius(get_float(cscene, "photon_caustics_radius"));
+  /* Only one caustic method is active. Keep the two shot settings independent. */
+  integrator->set_photon_caustics_radius(
+      get_float(cscene, active_lt ? "light_tracing_radius" : "photon_caustics_radius"));
+  integrator->set_caustics_volume_spread(get_float(cscene, "caustics_volume_spread"));
+  /* Tiled PT must not own a copy of the emission sequence. Even a shared
+   * budget needs separate Film segments for the full-frame estimator. */
   integrator->set_photon_caustics_separate_sampling(
-      get_boolean(cscene, "photon_caustics_separate_sampling"));
+      separate || (tiled && integrator->get_use_photon_caustics()));
   integrator->set_photon_caustics_independent_samples(
-      get_enum(cscene, "photon_caustics_sampling_budget") == 1);
+      separate && get_enum(cscene, "photon_caustics_sampling_budget") == 1);
   integrator->set_photon_caustics_samples(get_int(cscene, "photon_caustics_samples"));
   integrator->set_photon_caustics_differentials(get_enum(cscene, "photon_caustics_footprint") ==
                                                 1);
@@ -609,14 +653,15 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   bool use_adaptive_sampling = false;
   if (preview) {
     samples = get_int(cscene, "preview_samples");
-    use_adaptive_sampling = RNA_boolean_get(&cscene, "use_preview_adaptive_sampling");
+    use_adaptive_sampling = !active_lt && RNA_boolean_get(&cscene, "use_preview_adaptive_sampling");
     integrator->set_use_adaptive_sampling(use_adaptive_sampling);
     integrator->set_adaptive_threshold(get_float(cscene, "preview_adaptive_threshold"));
     integrator->set_adaptive_min_samples(get_int(cscene, "preview_adaptive_min_samples"));
   }
   else {
     samples = get_int(cscene, "samples");
-    use_adaptive_sampling = RNA_boolean_get(&cscene, "use_adaptive_sampling");
+    use_adaptive_sampling = !scene->dscene.light_tracing_paths &&
+                            RNA_boolean_get(&cscene, "use_adaptive_sampling");
     integrator->set_use_adaptive_sampling(use_adaptive_sampling);
     integrator->set_adaptive_threshold(get_float(cscene, "adaptive_threshold"));
     integrator->set_adaptive_min_samples(get_int(cscene, "adaptive_min_samples"));
@@ -779,7 +824,7 @@ void BlenderSync::sync_film(blender::ViewLayer &b_view_layer,
   }
 
   film->set_exposure(get_float(cscene, "film_exposure"));
-  film->set_filter_type(
+  film->set_filter_type(scene->dscene.light_tracing_paths ? FILTER_BOX :
       (FilterType)get_enum(cscene, "pixel_filter_type", FILTER_NUM_TYPES, FILTER_BLACKMAN_HARRIS));
   const float filter_width = (film->get_filter_type() == FILTER_BOX) ?
                                  1.0f :
@@ -1435,7 +1480,7 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
   if (background) {
     params.use_auto_tile = get_boolean(cscene, "use_auto_tile");
     if (params.use_auto_tile && params.photon_order == SessionParams::PhotonOrder::SIMULTANEOUS) {
-      params.photon_order = SessionParams::PhotonOrder::AFTER;
+      params.photon_order = SessionParams::PhotonOrder::BEFORE;
     }
     params.tile_size = max(get_int(cscene, "tile_size"), 8);
   }
@@ -1443,6 +1488,10 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
     params.use_auto_tile = false;
   }
 
+  if (background && get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
+      get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING") {
+    params.use_resolution_divider = false;
+  }
   if (!(b_engine.flag & blender::RE_ENGINE_PREVIEW) && blender_scene_uses_vcm(b_scene)) {
     params.vcm_paths = get_int(cscene, "vcm_paths_per_round");
     /* Global VCM splats can land anywhere in the camera raster. */
@@ -1526,7 +1575,9 @@ DenoiseParams BlenderSync::get_denoise_params(blender::Scene &b_scene,
       }
     }
 
-    if (denoising.type == DENOISER_DLSS && blender_scene_uses_vcm(b_scene)) {
+    if (denoising.type == DENOISER_DLSS &&
+        (blender_scene_uses_vcm(b_scene) ||
+         get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING")) {
       denoising.use = false;
       return denoising;
     }

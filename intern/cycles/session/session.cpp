@@ -345,6 +345,8 @@ void Session::run_photon_cache()
   }
   const thread_scoped_lock buffers_lock(buffers_mutex_);
   BufferParams photon_params = buffer_params_;
+  LOG_DEBUG << "Full-frame photon estimate for " << tile_manager_.get_num_tiles()
+            << " native tiles";
   const int maximum = scene->dscene.data.integrator.photon_samples;
   photon_params.samples = params.use_sample_subset ?
                               min(maximum, params.sample_subset_offset + params.sample_subset_length) :
@@ -935,6 +937,7 @@ bool Session::delayed_reset_buffer_params()
   path_trace_->release_query_workspace();
 
   params = delayed_reset_.session_params;
+  path_trace_->reset_light_tracing();
   path_trace_->reset_vcm(params.vcm_paths, params.samples);
   buffer_params_ = delayed_reset_.buffer_params;
 
@@ -960,7 +963,7 @@ void Session::update_buffers_for_params()
                           (split_estimator_motion_ ||
                            params.photon_order != SessionParams::PhotonOrder::SIMULTANEOUS);
   photon_before_native_ = !deep && params.photon_order != SessionParams::PhotonOrder::AFTER;
-  photon_cache_enabled_ = sequential && !deep && params.use_photon_cache &&
+  photon_cache_enabled_ = sequential && !deep && (params.use_photon_cache || params.use_auto_tile) &&
                           scene->dscene.data.film.photon_segment_stride &&
                           scene->dscene.data.integrator.use_photon_caustics;
   photon_tile_sequential_ = sequential && !photon_cache_enabled_ &&

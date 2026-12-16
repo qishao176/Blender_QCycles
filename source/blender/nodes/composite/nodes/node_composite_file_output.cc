@@ -219,7 +219,18 @@ static void node_draw_buttons(ui::Layout &layout, bContext * /*context*/, Pointe
   layout.prop(node_pointer, "file_name", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
   PointerRNA format = RNA_pointer_get(node_pointer, "format");
   layout.prop(&format, "media_type", ui::ITEM_R_EXPAND, std::nullopt, ICON_NONE);
-  if (RNA_enum_get(&format, "file_format") == R_IMF_IMTYPE_DEEP_EXR) {
+  const NodeCompositorFileOutput &storage = node_storage(*node_pointer->data_as<bNode>());
+  bool has_deep_output = storage.format.imtype == R_IMF_IMTYPE_DEEP_EXR;
+  if (!has_deep_output && storage.format.imtype != R_IMF_IMTYPE_MULTILAYER) {
+    for (const int i : IndexRange(storage.items_count)) {
+      const auto &item = storage.items[i];
+      if (item.override_node_format && item.format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
+        has_deep_output = true;
+        break;
+      }
+    }
+  }
+  if (has_deep_output) {
     layout.prop(node_pointer, "deep_output_mode", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 }

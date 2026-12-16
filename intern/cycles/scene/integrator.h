@@ -110,6 +110,7 @@ class Integrator : public Node {
   NODE_SOCKET_API(float, photon_caustics_ellipse_noise_strength)
   NODE_SOCKET_API(float, photon_caustics_roughness_spread)
   NODE_SOCKET_API(float, photon_caustics_radius)
+  NODE_SOCKET_API(float, caustics_volume_spread)
   NODE_SOCKET_API(bool, photon_caustics_separate_sampling)
   NODE_SOCKET_API(bool, photon_caustics_independent_samples)
   NODE_SOCKET_API(int, photon_caustics_samples)

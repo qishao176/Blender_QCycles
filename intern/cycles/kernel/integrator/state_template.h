@@ -49,9 +49,9 @@ KERNEL_STRUCT_MEMBER(path, int, mnee_shadow_state, KERNEL_FEATURE_MNEE)
 /* Independent photon estimator: trace camera prefixes without native radiance/NEE. */
 KERNEL_STRUCT_MEMBER(path, uint8_t, photon_only, KERNEL_FEATURE_PATH_TRACING)
 /* Actual supported receiver -> delta caster suffix, separate from MNEE's heuristic flags. */
-KERNEL_STRUCT_MEMBER(path, uint32_t, photon_caustics, KERNEL_FEATURE_MNEE)
+KERNEL_STRUCT_MEMBER(path, uint32_t, photon_caustics, KERNEL_FEATURE_PHOTON_CAUSTICS)
 /* Global pixel ordering for photon blue noise, independent of the scene sampler. */
-KERNEL_STRUCT_MEMBER(path, uint32_t, photon_noise_pixel, KERNEL_FEATURE_MNEE)
+KERNEL_STRUCT_MEMBER(path, uint32_t, photon_noise_pixel, KERNEL_FEATURE_PHOTON_CAUSTICS)
 /* Majorant volume optical depth. */
 KERNEL_STRUCT_MEMBER(path, float, optical_depth, KERNEL_FEATURE_PATH_TRACING)
 /* Multiple importance sampling

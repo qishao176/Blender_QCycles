@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import bpy
 from bpy.types import Operator
-from bpy.props import StringProperty
+from bpy.props import IntProperty, StringProperty
 
 from bpy.app.translations import pgettext_tip as tip_
 
@@ -17,6 +17,12 @@ class CYCLES_OT_prewarm_optix_cache(Operator):
     bl_idname = "cycles.prewarm_optix_cache"
     bl_label = "Prewarm OptiX Render Kernels"
 
+    cpu_threads: IntProperty(
+        name="CPU Threads",
+        description="Compilation threads per device. Negative values reserve that many logical "
+                    "CPUs, zero uses all available CPUs. Driver-managed compilation may differ",
+        default=-2)
+
     device_id: StringProperty(
         name="Device ID",
         description="Cycles OptiX device ID, or leave empty to warm all available OptiX devices")
@@ -24,7 +30,7 @@ class CYCLES_OT_prewarm_optix_cache(Operator):
     def execute(self, context):
         import _cycles
         try:
-            _cycles.prewarm_optix_cache(self.device_id)
+            _cycles.prewarm_optix_cache(self.device_id, self.cpu_threads)
         except RuntimeError as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}

@@ -15,22 +15,53 @@ CCL_NAMESPACE_BEGIN
 
 struct LPEProgram;
 
+/* Lossless, random-access host storage for a completed full-frame estimator.
+ * Counts and other packed Film data must survive even when their float
+ * representation is subnormal. Only all-zero bit patterns may be omitted. */
+class CausticFilm {
+ public:
+  void store(const float *src, size_t count, const char *label);
+  void read(size_t start, size_t count, float *dst) const;
+  size_t size() const { return size_; }
+
+ private:
+  struct Block {
+    uint64_t mask;
+    size_t offset;
+  };
+  size_t size_ = 0;
+  vector<Block> blocks_;
+  vector<float> values_;
+};
+
+struct ProjectionCache {
+  CausticFilm pixels;
+  vector<int> offsets;
+  int width, height, stride;
+  int combined, caustics;
+  float scale;
+
+  void add_to(const BufferParams &slice, float *dst, float samples) const;
+};
+
 /* Host-owned deferred results: no Device or Scene pointer survives in this state.
  * The host retains it across Cycles Session recreation between view layers. */
 struct FullBufferState {
   struct PhotonCacheResult {
     BufferParams params;
-    vector<float> pixels;
+    CausticFilm pixels;
     vector<int> offsets;
     vector<uint> merge;
     KernelFilm native_film;
   };
   map<string, PhotonCacheResult> photons;
+  map<string, ProjectionCache> projections;
   map<string, std::shared_ptr<const LPEProgram>> lpe_programs;
 
   void clear()
   {
     photons.clear();
+    projections.clear();
     lpe_programs.clear();
   }
 };

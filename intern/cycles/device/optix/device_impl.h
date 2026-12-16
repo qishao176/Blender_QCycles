@@ -28,7 +28,7 @@ enum {
   PG_RGEN_INTERSECT_DEDICATED_LIGHT,
   PG_RGEN_INTERSECT_MNEE,
   PG_RGEN_PHOTON_CAUSTICS_EMIT,
-  PG_RGEN_VCM_EMIT,
+  PG_RGEN_LIGHT_TRACING_EMIT,
   PG_RGEN_SHADE_BACKGROUND,
   PG_RGEN_SHADE_LIGHT_NEE,
   PG_RGEN_SHADE_LIGHT_FORWARD,
@@ -88,7 +88,7 @@ static const int CALLABLE_PROGRAM_GROUPS_BASE = PG_CALL_SVM_AO;
 static const int NUM_CALLABLE_PROGRAM_GROUPS = 2;
 
 /* List of OptiX pipelines. */
-enum { PIP_SHADE, PIP_INTERSECT, PIP_PHOTON_CAUSTICS, NUM_PIPELINES };
+enum { PIP_SHADE, PIP_INTERSECT, PIP_CAUSTICS_EMIT, NUM_PIPELINES };
 
 /* A single shader binding table entry. */
 struct SbtRecord {
@@ -102,7 +102,7 @@ class OptiXDevice : public CUDADevice {
   OptixModule optix_module = nullptr;
   OptixModule mnee_module = nullptr;
   OptixModule photon_caustics_module = nullptr;
-  OptixModule vcm_module = nullptr;
+  OptixModule light_tracing_module = nullptr;
   OptixModule shader_raytrace_module = nullptr;
   OptixModule builtin_modules[4] = {};
   OptixPipeline pipelines[NUM_PIPELINES] = {};
@@ -124,7 +124,8 @@ class OptiXDevice : public CUDADevice {
   device_only_memory<KernelParamsOptiX> launch_params;
 
  private:
-  bool load_kernels(uint64_t kernel_features, bool vcm_emission);
+  enum class ModuleLoad { Render, Prewarm, Reuse };
+  bool load_kernels(uint64_t kernel_features, ModuleLoad mode);
   bool prewarm_denoisers();
   OptixTraversableHandle tlas_handle = 0;
   vector<unique_ptr<device_only_memory<char>>> delayed_free_bvh_memory;
@@ -143,7 +144,8 @@ class OptiXDevice : public CUDADevice {
                            OptixModuleCompileOptions &module_options,
                            string &ptx_data,
                            OptixModule &module,
-                           OptixResult &failure_reason);
+                           OptixResult &failure_reason,
+                           const char *label = nullptr);
 
   bool load_kernels(uint64_t kernel_features) override;
   bool prewarm_cache();

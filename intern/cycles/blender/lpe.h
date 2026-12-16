@@ -93,12 +93,13 @@ constexpr size_t LPE_MAX_STATES = 64;
 blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
                                                  const blender::Scene *scene = nullptr,
                                                  const blender::ViewLayer *layer = nullptr);
-bool lpe_independent_photon_budget(const blender::Scene &scene, bool preview, bool deep_output);
+enum class LPESecondPhase { None, Photon, LightTracing };
+LPESecondPhase lpe_second_phase(const blender::Scene &scene, bool preview, bool deep_output);
 bool validate_lpe_state_budget(const LPEGraph &graph,
                                const char *view_layer_name,
                                string &error,
                                size_t edit_states = 0,
-                               bool independent_photon = false);
+                               LPESecondPhase second_phase = LPESecondPhase::None);
 
 std::map<string, std::vector<float>> evaluate_lpe_outputs(const LPEProgram &program,
                                                           const OutputDriver::Tile &tile);

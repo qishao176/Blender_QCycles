@@ -8,6 +8,7 @@
 
 #include "kernel/integrator/path_state.h"
 #include "kernel/integrator/photon_caustics.h"
+#include "kernel/integrator/light_tracing.h"
 #include "kernel/integrator/state_flow.h"
 #include "kernel/light/light.h"
 #include "kernel/light/sample.h"
@@ -46,6 +47,11 @@ ccl_device_inline ShaderEvalResult integrate_light_forward(
   }
 #endif
 
+#ifdef __KERNEL_GPU__
+  if (light_tracing_owns_hit(kg, state, isect.prim)) {
+    return SHADER_EVAL_EMPTY;
+  }
+#endif
   const LightEval light_eval = light_eval_from_intersection(
       kg, &isect, ray_P, ray_D, N, path_flag, INTEGRATOR_STATE(state, ray, time));
   if (light_eval.eval_fac == 0.0f) {

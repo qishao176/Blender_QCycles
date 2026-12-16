@@ -16,9 +16,11 @@ void CUDADeviceKernels::load(CUDADevice *device)
   for (int i = 0; i < (int)DEVICE_KERNEL_NUM; i++) {
     CUDADeviceKernel &kernel = kernels_[i];
 
-    /* Photon emission has a CUDA entry point in addition to its OptiX raygen.
+    /* Photon emission and LT have CUDA entry points in addition to OptiX raygen.
      * Keep the generic GPU predicate unchanged for backends without this implementation. */
     if (!device_kernel_has_gpu_function((DeviceKernel)i) &&
+        !(i == DEVICE_KERNEL_LIGHT_TRACING_EMIT && device->info.type == DEVICE_CUDA &&
+          device->info.use_light_tracing) &&
         i != DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT &&
         i != DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_RECONSTRUCT &&
         i != DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_CELLS &&

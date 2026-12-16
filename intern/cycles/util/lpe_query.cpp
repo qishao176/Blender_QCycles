@@ -23,6 +23,26 @@ bool lpe_query_active()
   return active.load(std::memory_order_relaxed);
 }
 
+bool lpe_query_total_light()
+{
+  return group_events.load(std::memory_order_relaxed);
+}
+
+void lpe_query_publish(const QueryResults &batch)
+{
+  /* Keep per-pixel counts, Combined and all paths in one publication. */
+  std::lock_guard lock(result_mutex);
+  for (const auto &[route, image] : batch.images) {
+    auto &target = results.images[route];
+    for (const auto &[point, rgb] : image) {
+      auto &value = target[point];
+      for (int i = 0; i < 3; ++i) {
+        value[i] += rgb[i];
+      }
+    }
+  }
+}
+
 void lpe_query_set_paused(bool pause)
 {
   {

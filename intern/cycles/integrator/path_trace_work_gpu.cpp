@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include "integrator/path_trace_work_gpu.h"
+#include "integrator/adaptive_sampling.h"
 #include "integrator/photon_guiding.h"
 #include "integrator/photon_spectrum.h"
-#include "kernel/integrator/vcm_types.h"
+#include "kernel/integrator/light_tracing_types.h"
+#include "kernel/integrator/light_tracing.h"
 
 #include <limits>
 #include <cstdlib>
@@ -101,6 +103,7 @@ PathTraceWorkGPU::PathTraceWorkGPU(Device *device,
                                    DeviceScene *device_scene,
                                    const bool *cancel_requested_flag)
     : PathTraceWork(device, film, device_scene, cancel_requested_flag),
+      projection_history_(device, "Light Tracing viewport history"),
       queue_(device->gpu_queue_create()),
       preview_pass_(device, "LPE viewport input", MEM_READ_WRITE),
       integrator_state_soa_kernel_features_(0),
@@ -807,13 +810,21 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
                                (original.integrator.max_bounce + original.integrator.transparent_max_bounce + 2) * 8;
   /* A single receiving point can gather many complete photon chains. Keep the pool when
    * retrying smaller regions so splitting an overflowing tile actually provides more room. */
-  const int capacity = original.integrator.use_photon_caustics ? (1 << 18) :
+  const bool projection = device_scene_->light_tracing_paths > 0 &&
+                          (original.integrator.light_flags & LIGHT_TRACING_ACTIVE);
+  if (projection && (s.x < 0 || s.y < 0 || s.w > s.frame_w - s.x || s.h > s.frame_h - s.y ||
+                     original.integrator.max_bounce < 1 || original.integrator.max_bounce > 64))
+  {
+    out.error = "Invalid Light Tracing query bounds or depth";
+    return;
+  }
+  const int capacity = (original.integrator.use_photon_caustics || projection) ? (1 << 18) :
                         int(std::clamp(event_budget, int64_t(1024), int64_t(1 << 18)));
   /* Emission borrows one state per photon just as it does in the viewport. Preserve its
    * effective photon count so the query also preserves the density and differential footprint. */
   const bool photons = original.integrator.use_photon_caustics;
   const int photon_count = photons ? min(original.integrator.photon_caustics_count, max_num_paths_) : 0;
-  const int slots = max(1024, photon_count);
+  const int slots = projection ? 16384 : max(1024, photon_count);
   const uint64_t features = (original.kernel_features | KERNEL_FEATURE_NODE_AOV) & ~KERNEL_FEATURE_GPU_PATH_GUIDING;
   const size_t soa = estimate_single_state_size(features, original.volume_stack_size, true) * slots;
   out.bytes = soa + capacity * sizeof(KernelQueryRecord) + divide_up(capacity, 128) * sizeof(uint4) +
@@ -828,6 +839,11 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
                               sizeof(KernelPhotonReconstructionMetadata) + sizeof(KernelPhotonBeamMetadata) +
                               sizeof(float4) + 11 * sizeof(uint) + 4 * sizeof(uint2);
     out.bytes += size_t(photon_count) * per_photon + sizeof(uint2) + sizeof(uint);
+  }
+  if (projection) {
+    const size_t paths = device_scene_->light_tracing_paths;
+    out.bytes += paths * (sizeof(LTPath) + 4 * sizeof(uint) +
+                          original.integrator.max_bounce * (sizeof(LTVertex) + sizeof(uint)));
   }
   const bool persistent = photons && s.stream;
   if (persistent && query_workspace_ &&
@@ -860,6 +876,7 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
   PathTraceWorkGPU &scratch = workspace->work;
   local.photon_caustics_revision = device_scene_->photon_caustics_revision;
   local.data = original;
+  local.light_tracing_reflections = device_scene_->light_tracing_reflections;
   local.data.kernel_features = features;
   local.data.integrator.use_gpu_guiding = false;
   local.data.integrator.use_photon_guiding = local.data.integrator.use_photon_area_guiding = false;
@@ -901,6 +918,7 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
   scratch.integrator_state_gpu_.query_pages = (uint4 *)pages.device_pointer;
   scratch.integrator_state_gpu_.query_capacity = capacity;
   scratch.integrator_state_gpu_.query_total_light = s.total_light;
+  uint pt_records = UINT_MAX;
   {
     struct Restore {
       std::function<void()> restore;
@@ -931,6 +949,19 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
     if (!scratch.queue_->synchronize() || is_cancel_requested()) {
       out.error = "GPU contribution query interrupted";
       return;
+    }
+    if (projection) {
+      count.copy_from_device();
+      pt_records = count[0];
+      vector<float> unused;
+      if (pt_records <= uint(capacity) &&
+          !scratch.render_light_rounds(s.sample, s.sample + s.count, 1,
+                                       device_scene_->light_tracing_paths,
+                                       original.integrator.max_bounce, 0, {}, unused, nullptr, &count))
+      {
+        out.error = "Light Tracing contribution query interrupted";
+        return;
+      }
     }
   }
   count.copy_from_device();
@@ -976,7 +1007,14 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
       cursor = v.parent;
     }
     std::reverse(path.begin(), path.end());
-    QueryRGB &sum = out.data.images[{path, photon}][{s.x + rec.pixel % s.w, s.y + rec.pixel / s.w}];
+    const QueryPoint point{s.x + rec.pixel % s.w, s.y + rec.pixel / s.w};
+    if (i >= pt_records) {
+      QueryRGB &lt = out.data.images[{{}, false}][point];
+      lt[0] += rec.r;
+      lt[1] += rec.g;
+      lt[2] += rec.b;
+    }
+    QueryRGB &sum = out.data.images[{path, photon}][point];
     sum[0] += rec.r;
     sum[1] += rec.g;
     sum[2] += rec.b;
@@ -984,7 +1022,10 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
   for (int i = 0; i < pixels; ++i) {
     const float *rgb = scratch.buffers_->buffer.data() + i * p.pass_stride + original.film.pass_combined;
     const QueryPoint point{s.x + i % s.w, s.y + i / s.w};
-    out.data.images[{{}, false}][point] = {rgb[0], rgb[1], rgb[2]};
+    QueryRGB &combined = out.data.images[{{}, false}][point];
+    for (int c = 0; c < 3; ++c) {
+      combined[c] += rgb[c];
+    }
     out.data.images[{{{-1, -1, -1}}, false}][point] = {double(s.count), 0, 0};
     if (photons) {
       out.data.images[{{{-1, -1, -1}}, true}][point] = {double(s.count), 0, 0};
@@ -995,83 +1036,131 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
   }
 }
 
-uint PathTraceWorkGPU::vcm_batch_size(const uint requested) const
+bool PathTraceWorkGPU::apply_viewport_projection(const LTViewport &view,
+                                                 const device_ptr batch)
 {
-  return std::min(requested, uint(std::max(0, max_num_paths_)));
+  device_vector<LTLaunch> args(device_, "Light Tracing viewport update", MEM_READ_ONLY);
+  args.alloc(1);
+  args[0] = {};
+  args[0].viewport = view;
+  args[0].film = reinterpret_cast<float *>(batch);
+  queue_->copy_to_device(args);
+  const int pixels = view.width * view.height;
+  return !device_->have_error() &&
+         queue_->enqueue(DEVICE_KERNEL_LIGHT_TRACING_EMIT,
+                         pixels,
+                         DeviceKernelArguments(&args.device_pointer, &pixels)) &&
+         queue_->synchronize();
 }
 
-bool PathTraceWorkGPU::vcm_emit_batch(const VCMBatch &batch,
-                                      const uint count,
-                                      VCMLightPath *paths,
-                                      VCMVertex *vertices)
+bool PathTraceWorkGPU::projection_routes(vector<int> &offsets, vector<int> &routes) const
 {
-  if (device_->info.type != DEVICE_OPTIX || count > uint(max_num_paths_)) {
-    device_->set_error("VCM capture requires OptiX and enough path-state slots for one batch.");
+  const auto &film = device_scene_->data.film;
+  /* The split table may hold 128 states, but the GPU matcher has 64 slots per phase. */
+  if (film.lpe_state_count < 0 || film.lpe_state_count > 64 || film.lpe_state_offset < 0 ||
+      size_t(film.lpe_state_offset) + film.lpe_state_count > device_scene_->lpe_states.size())
+  {
+    device_->set_error("Invalid Light Tracing LPE phase range.");
     return false;
   }
-  device_vector<VCMLightPath> headers(device_, "vcm_path_headers", MEM_READ_WRITE);
-  device_vector<VCMVertex> events(device_, "vcm_path_events", MEM_READ_WRITE);
-  device_vector<VCMLaunch> launch(device_, "vcm_launch", MEM_READ_ONLY);
-  headers.alloc(count);
-  events.alloc(size_t(count) * batch.max_depth);
-  headers.zero_to_device();
-  events.zero_to_device();
-  launch.alloc(1);
-  launch[0] = {batch,
-               reinterpret_cast<VCMLightPath *>(headers.device_pointer),
-               reinterpret_cast<VCMVertex *>(events.device_pointer)};
-  launch.copy_to_device();
-  for (int attempt = 0; attempt < 16; ++attempt) {
-    if (is_cancel_requested() || device_->have_error() ||
-        !queue_->enqueue(
-            DEVICE_KERNEL_VCM_EMIT, int(count), DeviceKernelArguments(&launch.device_pointer)))
+  routes.assign(film.lpe_state_count, 0);
+  for (int i = 0; i < film.lpe_state_count; ++i) {
+    const KernelLPEState &s = device_scene_->lpe_states[film.lpe_state_offset + i];
+    if ((s.flags & (LPE_MASK_TARGET | LPE_SHADOW | LPE_PHOTON_SOURCE)) ||
+        s.pass_offset == PASS_UNUSED)
     {
-      return false;
-    }
-    queue_->copy_from_device(headers);
-    if (!queue_->synchronize()) {
-      return false;
-    }
-    if (std::any_of(headers.data(), headers.data() + count, [](const VCMLightPath &path) {
-          return path.status == VCM_PATH_CACHE_MISS;
-        })) {
-      /* Fully replay the same IDs after loading the requested texture tiles. */
-      device_->image_load_requested_gpu(*queue_);
       continue;
     }
-    std::copy_n(headers.data(), count, paths);
-    if (std::any_of(paths, paths + count, [](const VCMLightPath &path) { return path.count != 0; })) {
-      queue_->copy_from_device(events);
-      if (!queue_->synchronize()) {
-        return false;
-      }
-      for (uint i = 0; i < count; ++i) {
-        /* Validate a device count before using it as a host copy length. */
-        if (paths[i].count > batch.max_depth) {
-          device_->set_error("VCM emitter returned an invalid vertex count.");
-          return false;
-        }
-        const size_t offset = size_t(i) * batch.max_depth;
-        std::copy_n(events.data() + offset, paths[i].count, vertices + offset);
-      }
+    if (s.pass_offset < 0 || s.pass_offset > film.pass_stride - 3) {
+      device_->set_error("Invalid Light Tracing LPE pass offset.");
+      return false;
     }
-    return !is_cancel_requested();
+    const auto it = std::find(offsets.begin(), offsets.end(), s.pass_offset);
+    routes[i] = int(it - offsets.begin()) + 1;
+    if (it == offsets.end()) {
+      offsets.push_back(s.pass_offset);
+    }
   }
-  device_->set_error("VCM could not resolve texture residency for an emission batch.");
-  return false;
+  return true;
 }
 
-bool PathTraceWorkGPU::vcm_render_rounds(const uint first, const uint end, const uint stride,
-                                         const uint count, const uint depth, const bool area,
-                                         const bool native_bsdf, const int planes, const vector<int> &routes, vector<float> &film)
+bool PathTraceWorkGPU::render_viewport_projection(const uint first_sample,
+                                                  const uint end_sample,
+                                                  const uint interval,
+                                                  const uint count)
+{
+  const uint first = first_sample / interval;
+  const uint end = end_sample / interval;
+  if (!end) {
+    return true;
+  }
+  const KernelData &data = device_scene_->data;
+  const BufferParams &p = effective_buffer_params_;
+  LTViewport view;
+  view.x = p.full_x;
+  view.y = p.full_y;
+  view.width = p.width;
+  view.height = p.height;
+  vector<int> offsets, routes;
+  if (!projection_routes(offsets, routes)) {
+    return false;
+  }
+  view.planes = int(offsets.size());
+  device_vector<int> passes(device_, "Light Tracing viewport LPE", MEM_READ_ONLY);
+  if (view.planes) {
+    passes.alloc(offsets.size());
+    std::copy(offsets.begin(), offsets.end(), passes.data());
+    passes.copy_to_device();
+    view.pass_offsets = reinterpret_cast<const int *>(passes.device_pointer);
+  }
+  const size_t pixels = size_t(p.width) * p.height;
+  const size_t history_size = pixels * 3 * (1 + view.planes);
+  if (!pixels || pixels > INT_MAX || p.pass_stride < 3 ||
+      buffers_->buffer.size() < pixels * p.pass_stride ||
+      (first && projection_history_.data_size != history_size))
+  {
+    device_->set_error("Invalid Light Tracing viewport storage or changed history layout.");
+    return false;
+  }
+  if (!first) {
+    projection_history_.alloc_to_device(history_size);
+    queue_->zero_to_device(projection_history_);
+  }
+  if (device_->have_error() || !projection_history_.device_pointer || !buffers_->buffer.device_pointer) {
+    return false;
+  }
+  view.history = reinterpret_cast<float *>(projection_history_.device_pointer);
+  view.output = reinterpret_cast<float *>(buffers_->buffer.device_pointer);
+  /* Density is in full raster coordinates, even for a cropped camera view.
+   * Film divides by camera samples, while the LT estimator divides by completed rounds. */
+  const double scale = double(data.cam.width) * data.cam.height / count;
+  view.old_scale = first ? float(scale * first_sample / first) : 0.0f;
+  view.new_scale = float(scale * end_sample / end);
+  if (first == end) {
+    return apply_viewport_projection(view, 0);
+  }
+  vector<float> unused;
+  return render_light_rounds(first, end, 1, count, data.integrator.max_bounce,
+                             view.planes, routes, unused, &view);
+}
+
+bool PathTraceWorkGPU::render_light_rounds(const uint first, const uint end, const uint stride,
+                                         const uint count, const uint depth,
+                                         const int planes, const vector<int> &routes,
+                                         vector<float> &film,
+                                         const LTViewport *viewport,
+                                         device_vector<uint> *query_count)
 {
   const KernelData &data = device_scene_->data;
   const size_t pixels = size_t(data.cam.width) * size_t(data.cam.height);
-  const uint lanes = vcm_batch_size(std::min(count, 16384u));
+  const bool reflected = device_scene_->light_tracing_reflections;
+  const uint lanes = std::min(uint(std::max(0, max_num_paths_)), reflected ? 16384u : std::min(count, 16384u));
   const size_t slots = size_t(count) * depth;
-  const size_t film_pixels = pixels * (1 + size_t(planes));
-  if (!lanes || slots > UINT_MAX || film_pixels > INT_MAX) {
-    device_->set_error("OptiX VCM round exceeds the device index range.");
+  const size_t film_pixels = query_count ? 0 : pixels * (1 + size_t(planes));
+  if (!lanes || !stride || !count || count > (1u << 30) || !depth || depth > 64 ||
+      slots > UINT_MAX || pixels > UINT_MAX || film_pixels > INT_MAX)
+  {
+    device_->set_error("Light round exceeds the device index range.");
     return false;
   }
   uint bucket_count = 1;
@@ -1079,50 +1168,88 @@ bool PathTraceWorkGPU::vcm_render_rounds(const uint first, const uint end, const
     bucket_count *= 2;
   }
   const size_t lights = data.integrator.num_lights;
-  if (first < stride || vcm_guide_targets_.size() != lights) {
-    vcm_guide_targets_.assign(lights, zero_float4());
-    vcm_guide_fractions_.assign(lights, 0.0f);
+  const bool guide = data.integrator.use_photon_guiding;
+  if (!guide || first < stride || lt_guide_targets_.size() != lights) {
+    lt_guide_targets_.assign(lights, zero_float4());
+    lt_guide_fractions_.assign(lights, 0.0f);
   }
 
-  device_only_memory<VCMLightPath> paths(device_, "VCM light paths");
-  device_only_memory<VCMVertex> vertices(device_, "VCM light vertices");
-  device_only_memory<VCMConnectionNode> scratch(device_, "VCM camera and light prefixes");
-  device_only_memory<uint> heads(device_, "VCM grid heads"), links(device_, "VCM grid links");
-  device_only_memory<float> staging(device_, "VCM round film");
-  device_vector<float> sum(device_, "VCM film", MEM_READ_WRITE);
-  device_vector<uint> status(device_, "VCM round status", MEM_READ_WRITE);
-  device_vector<VCMGuideMoments> moments(device_, "VCM emission guide moments", MEM_READ_WRITE);
-  device_vector<VCMLaunch> args(device_, "VCM launch", MEM_READ_ONLY);
+  device_only_memory<LTPath> paths(device_, "LT light paths");
+  device_only_memory<LTVertex> vertices(device_, "LT light vertices");
+  device_only_memory<LTScatterEvent> fog(device_, "Light Tracing volume events");
+  device_only_memory<uint> heads(device_, "LT grid heads"), links(device_, "LT grid links");
+  device_only_memory<float> staging(device_, "LT round film");
+  device_vector<float> sum(device_, "LT film", MEM_READ_WRITE);
+  device_vector<uint> status(device_, "LT round status", MEM_READ_WRITE);
+  device_vector<LTGuideMoments> moments(device_, "LT emission guide moments", MEM_READ_WRITE);
+  device_vector<LTLaunch> args(device_, "LT launch", MEM_READ_ONLY);
 
   paths.alloc_to_device(count);
   vertices.alloc_to_device(slots);
-  heads.alloc_to_device(bucket_count);
-  links.alloc_to_device(slots);
-  if (area && !native_bsdf) {
-    scratch.alloc_to_device(size_t(lanes) * 2 * (depth + 1));
+  if (data.integrator.use_volumes) {
+    /* The two methods are exclusive. Reuse the photon allocation, never an
+     * earlier map, and overwrite the event count for every slot each round. */
+    photon_caustics_valid_ = false;
+    photon_caustics_.alloc_to_device(count, false);
+    fog.alloc_to_device(count);
   }
-  staging.alloc_to_device(film_pixels * 3);
+  if (reflected) {
+    heads.alloc_to_device(bucket_count);
+    links.alloc_to_device(slots);
+  }
   const bool adaptive = data.film.pass_adaptive_aux_buffer != PASS_UNUSED;
-  sum.alloc(3 * (film_pixels + (adaptive ? pixels : 0)));
-  queue_->zero_to_device(sum);
+  if (!query_count) {
+    staging.alloc_to_device(film_pixels * 3);
+    sum.alloc(3 * (film_pixels + (adaptive ? pixels : 0)));
+    queue_->zero_to_device(sum);
+  }
   status.alloc(1);
-  moments.alloc(std::max(size_t(1), lights));
+  if (guide) {
+    moments.alloc(std::max(size_t(1), lights));
+  }
   args.alloc(1);
-  VCMLaunch &launch = args[0];
+  LTLaunch &launch = args[0];
   launch = {};
-  launch.paths = reinterpret_cast<VCMLightPath *>(paths.device_pointer);
-  launch.vertices = reinterpret_cast<VCMVertex *>(vertices.device_pointer);
+  if (query_count) {
+    const BufferParams &p = effective_buffer_params_;
+    launch.query = {p.full_x, p.full_y, p.width, p.height, float(double(pixels) / count)};
+  }
+  /* The PT partition and the gather must agree in F12 and in the viewport. */
+  double cell_size = data.integrator.photon_caustics_radius;
+  if (reflected && (data.integrator.light_flags & LIGHT_TRACING_FG)) {
+    launch.fg_mode = 1;
+    if (const char *fg = getenv("QCYCLES_LT_FG")) {
+      if (strcmp(fg, "ris") == 0) {
+        launch.fg_mode = 2;
+      }
+    }
+    /* A coarse hash cell is a search bound, never the reconstruction radius. */
+    const auto &cam = data.cam;
+    const float4 target = data.integrator.photon_caustics_target;
+    const float distance = len(make_float3(target) - transform_point(&cam.cameratoworld, zero_float3())) +
+                           target.w;
+    const float3 a = transform_perspective(&cam.rastertocamera, zero_float3());
+    const float3 b = transform_perspective(&cam.rastertocamera, make_float3(1, 1, 0));
+    cell_size = std::max(cell_size, double(distance * len(b / b.z - a / a.z)));
+    LOG_DEBUG << "Light Tracing gather mode " << int(launch.fg_mode) << ", guide " << guide
+              << ", grid " << cell_size;
+  }
+  launch.fog = reinterpret_cast<LTScatterEvent *>(fog.device_pointer);
+  if (launch.fog) {
+    launch.volume_cache = reinterpret_cast<KernelPhotonCaustic *>(photon_caustics_.device_pointer);
+  }
+  launch.paths = reinterpret_cast<LTPath *>(paths.device_pointer);
+  launch.vertices = reinterpret_cast<LTVertex *>(vertices.device_pointer);
   launch.heads = reinterpret_cast<uint *>(heads.device_pointer);
   launch.links = reinterpret_cast<uint *>(links.device_pointer);
   launch.bucket_mask = bucket_count - 1;
-  device_vector<int> source_routes(device_, "VCM pass routes", MEM_READ_ONLY);
+  device_vector<int> lpe_routes(device_, "LT pass routes", MEM_READ_ONLY);
   if (planes) {
-    source_routes.alloc(routes.size());
-    std::copy(routes.begin(), routes.end(), source_routes.data());
-    source_routes.copy_to_device();
-    launch.source_routes = reinterpret_cast<const int *>(source_routes.device_pointer);
+    lpe_routes.alloc(routes.size());
+    std::copy(routes.begin(), routes.end(), lpe_routes.data());
+    lpe_routes.copy_to_device();
+    launch.lpe_routes = reinterpret_cast<const int *>(lpe_routes.device_pointer);
   }
-  launch.scratch = reinterpret_cast<VCMConnectionNode *>(scratch.device_pointer);
   launch.film = reinterpret_cast<float *>(staging.device_pointer);
 
   if (device_->have_error()) {
@@ -1131,7 +1258,7 @@ bool PathTraceWorkGPU::vcm_render_rounds(const uint first, const uint end, const
   auto enqueue = [&](int n) {
     queue_->copy_to_device(args);
     if (device_->have_error() || !queue_->enqueue(
-            DEVICE_KERNEL_VCM_EMIT, n, DeviceKernelArguments(&args.device_pointer))) {
+            DEVICE_KERNEL_LIGHT_TRACING_EMIT, n, DeviceKernelArguments(&args.device_pointer, &n))) {
       return false;
     }
     /* On mapped memory the kernel reads the host allocation itself. Do not
@@ -1141,41 +1268,63 @@ bool PathTraceWorkGPU::vcm_render_rounds(const uint first, const uint end, const
   };
   for (uint round = first; round < end; round += stride) {
     launch.batch = {0, round, uint(data.integrator.seed), depth};
-    launch.batch.native_bsdf = native_bsdf;
-    for (size_t j = 0; j < lights; ++j) {
+    for (size_t j = 0; guide && j < lights; ++j) {
       const int i = int((round + j) % lights);
-      if (vcm_guide_fractions_[i] > 0) {
+      if (lt_guide_fractions_[i] > 0) {
         launch.batch.guide_light = i;
-        launch.batch.guide_fraction = vcm_guide_fractions_[i];
-        launch.batch.guide_target = make_float3(vcm_guide_targets_[i]);
-        launch.batch.guide_sigma = vcm_guide_targets_[i].w;
+        launch.batch.guide_fraction = lt_guide_fractions_[i];
+        launch.batch.guide_target = make_float3(lt_guide_targets_[i]);
+        launch.batch.guide_sigma = lt_guide_targets_[i].w;
+        if ((round < 3 || (round % 32) == 0)) {
+          LOG_DEBUG << "Light Tracing 3D Gaussian: round " << round << ", light " << i
+                    << ", mixture " << launch.batch.guide_fraction
+                    << ", sigma " << launch.batch.guide_sigma;
+        }
         break;
       }
     }
-    launch.radius = 0.02 * std::pow(round + 1.0, -1.0 / 6.0);
-    launch.eta = count * M_PI * launch.radius * launch.radius;
+    launch.radius = cell_size;
+    /* Retry a missing texture page without retaining its partial query records. */
+    uint checkpoint = 0;
+    if (query_count) {
+      query_count->copy_from_device();
+      checkpoint = (*query_count)[0];
+      if (checkpoint > integrator_state_gpu_.query_capacity) {
+        return true; /* Caller splits an overflowing batch and discards all records. */
+      }
+    }
     bool accepted = false;
     for (int attempt = 0; attempt < 16 && !accepted; ++attempt) {
-      queue_->zero_to_device(heads);
-      queue_->zero_to_device(staging);
+      if (reflected) {
+        queue_->zero_to_device(heads);
+      }
+      if (!query_count) {
+        queue_->zero_to_device(staging);
+      }
       queue_->zero_to_device(status);
-      queue_->zero_to_device(moments);
+      if (guide) {
+        queue_->zero_to_device(moments);
+      }
       launch.status = reinterpret_cast<uint *>(status.device_pointer);
-      launch.moments = reinterpret_cast<VCMGuideMoments *>(moments.device_pointer);
+      launch.moments = reinterpret_cast<LTGuideMoments *>(moments.device_pointer);
       launch.accumulate = nullptr;
-      for (int phase = 0; phase < 2; ++phase) {
-        launch.connect = phase == 1;
-        for (uint offset = 0; offset < count; offset += lanes) {
+      for (int phase = 0; phase < (reflected ? 3 : 2); ++phase) {
+        launch.project = phase == 1;
+        launch.reflected_view = phase == 2;
+        const uint work = launch.reflected_view ?
+                              (query_count ? uint(launch.query.width * launch.query.height) :
+                                             uint(pixels)) : count;
+        for (uint offset = 0; offset < work; offset += lanes) {
           if (is_cancel_requested()) {
             queue_->synchronize();
             return false;
           }
           launch.batch.first = offset;
-          if (!enqueue(int(std::min(lanes, count - offset)))) {
+          if (!enqueue(int(std::min(lanes, work - offset)))) {
             return false;
           }
         }
-        /* A bad emission batch must never be used as a completed photon table. */
+        /* Only project a complete emission batch. */
         queue_->copy_from_device(status);
         if (!queue_->synchronize()) {
           return false;
@@ -1185,28 +1334,36 @@ bool PathTraceWorkGPU::vcm_render_rounds(const uint first, const uint end, const
         }
       }
       if (status[0] & ~1u) {
-        device_->set_error(status[0] & 4u ? "OptiX VCM photon exceeds spatial grid precision." :
-                                       "OptiX VCM encountered an unsupported emitter or surface.");
+        device_->set_error(status[0] & 4u ? "Light path exceeds spatial grid precision." :
+                                            "Light path encountered an unsupported emitter or surface.");
         return false;
       }
       if (status[0]) {
+        if (query_count) {
+          (*query_count)[0] = checkpoint;
+          query_count->copy_to_device();
+        }
         device_->image_load_requested_gpu(*queue_);
         continue;
       }
+      if (query_count) {
+        accepted = true;
+        break;
+      }
       /* Commit only complete rounds; texture page faults replay the same IDs and RNG. */
       launch.accumulate = reinterpret_cast<float *>(sum.device_pointer);
-      launch.adaptive_sum = adaptive && vcm_adaptive_half(round, data.integrator.seed) ? launch.accumulate + 3 * film_pixels : nullptr;
+      launch.adaptive_sum = adaptive && AdaptiveSampling::use_half_round(round, data.integrator.seed) ? launch.accumulate + 3 * film_pixels : nullptr;
       if (!enqueue(int(film_pixels))) {
         return false;
       }
-      if ((!area || native_bsdf) && lights) {
+      if (guide && lights) {
         queue_->copy_from_device(moments);
       }
       if (!queue_->synchronize()) {
         return false;
       }
-      for (size_t i = 0; (!area || native_bsdf) && i < lights; ++i) {
-        const VCMGuideMoments &m = moments[i];
+      for (size_t i = 0; guide && i < lights; ++i) {
+        const LTGuideMoments &m = moments[i];
         if (m.squared_weight <= 0) {
           continue;
         }
@@ -1219,16 +1376,22 @@ bool PathTraceWorkGPU::vcm_render_rounds(const uint first, const uint end, const
         const double d2 = len_squared(mean);
         const float sigma = float(std::sqrt(std::max((m.second/m.weight - d2)/3.0, d2*1e-4)));
         if (isfinite_safe(mean) && std::isfinite(sigma) && sigma > 0) {
-          vcm_guide_targets_[i] = make_float4(mean, sigma);
-          vcm_guide_fractions_[i] = float(0.5 * ess / (ess + 64.0));
+          lt_guide_targets_[i] = make_float4(mean, sigma);
+          lt_guide_fractions_[i] = float(0.5 * ess / (ess + 64.0));
         }
       }
       accepted = true;
     }
     if (!accepted) {
-      device_->set_error("OptiX VCM could not resolve texture residency for this round.");
+      device_->set_error("Could not resolve texture residency for this light round.");
       return false;
     }
+  }
+  if (query_count) {
+    return !is_cancel_requested();
+  }
+  if (viewport) {
+    return !is_cancel_requested() && apply_viewport_projection(*viewport, sum.device_pointer);
   }
   queue_->copy_from_device(sum);
   if (!queue_->synchronize()) {

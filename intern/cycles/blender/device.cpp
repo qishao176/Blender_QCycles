@@ -5,6 +5,7 @@
 #include "blender/device.h"
 #include "blender/session.h"
 #include "blender/util.h"
+#include "device/photon.h"
 
 #include "BKE_scene.hh"
 #include "RNA_prototypes.hh"
@@ -121,12 +122,17 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
   const ComputeDevice compute_device = (ComputeDevice)get_enum(
       cpreferences, "compute_device_type", COMPUTE_DEVICE_NUM, COMPUTE_DEVICE_CPU);
 
-  vector<DeviceInfo> selected_optix;
+  vector<DeviceInfo> light_devices;
   const uint override_mask = BlenderSession::device_override;
-  const bool optix_vcm = blender_scene_uses_vcm(b_scene) &&
-                         (override_mask == DEVICE_MASK_ALL ?
-                              get_enum_identifier(cscene, "device") == "GPU" :
-                              (override_mask & DEVICE_MASK_OPTIX) != 0);
+  const bool light_tracing = !preview &&
+                             get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING" &&
+                             get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING";
+  const bool gpu_requested = override_mask == DEVICE_MASK_ALL ?
+                                 get_enum_identifier(cscene, "device") == "GPU" :
+                                 (override_mask & ~DEVICE_MASK_CPU) != 0;
+  if (!preview && gpu_requested && blender_scene_uses_vcm(b_scene)) {
+    return Device::dummy_device("VCM requires CPU rendering. Select CPU or Path Tracing.");
+  }
   if (compute_device != COMPUTE_DEVICE_CPU) {
     /* Query GPU devices with matching types. */
     uint mask = DEVICE_MASK_CPU;
@@ -162,8 +168,8 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
              * but must not be added to the active render device list. */
             if (info.meets_driver_requirement) {
               used_devices.push_back(info);
-              if (optix_vcm && info.type == DEVICE_OPTIX) {
-                selected_optix.push_back(info);
+              if (light_tracing && (info.type == DEVICE_OPTIX || info.type == DEVICE_CUDA)) {
+                light_devices.push_back(info);
               }
             }
             break;
@@ -186,38 +192,38 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
    * parameters. */
   DeviceInfo device;
 
-  if (optix_vcm && !preview) {
+  if (light_tracing && !gpu_requested) {
+    return Device::dummy_device("Light Tracing requires GPU Compute with CUDA or OptiX.");
+  }
+  if (light_tracing) {
     if (override_mask != DEVICE_MASK_ALL) {
-      if ((override_mask & DEVICE_MASK_OPTIX) == 0 ||
-          (override_mask & ~(DEVICE_MASK_OPTIX | DEVICE_MASK_CPU)) != 0)
-      {
-        return Device::dummy_device("OptiX VCM requires an OptiX GPU.");
+      const uint backend = override_mask & ~DEVICE_MASK_CPU;
+      if (backend != DEVICE_MASK_OPTIX && backend != DEVICE_MASK_CUDA) {
+        return Device::dummy_device("Select either CUDA or OptiX for Light Tracing.");
       }
-      selected_optix.clear();
-      for (const DeviceInfo &info : Device::available_devices(DEVICE_MASK_OPTIX)) {
+      light_devices.clear();
+      for (const DeviceInfo &info : Device::available_devices(backend)) {
         if (info.meets_driver_requirement) {
-          selected_optix.push_back(info);
+          light_devices.push_back(info);
         }
       }
     }
-    if (selected_optix.empty()) {
-      return Device::dummy_device("VCM requires an enabled OptiX GPU in Cycles Preferences.");
+    if (light_devices.empty()) {
+      return Device::dummy_device("Enable a CUDA or OptiX GPU in Cycles Preferences.");
     }
-    for (DeviceInfo &producer : selected_optix) {
-      producer.use_vcm_emission = true;
+    if (!caustics_matching_gpus(light_devices)) {
+      return Device::dummy_device("Light Tracing requires identical CUDA GPUs or identical OptiX GPUs.");
     }
-    /* Each GPU owns complete VCM rounds. */
+    for (DeviceInfo &producer : light_devices) {
+      producer.use_light_tracing = true;
+    }
+    /* Each GPU owns complete light rounds. */
     const int threads = blender_device_threads(b_scene);
-    device = Device::get_multi_device(selected_optix, threads, background);
-    device.use_vcm_emission = true;
+    device = Device::get_multi_device(light_devices, threads, background);
+    device.use_light_tracing = true;
     adjust_device_info(device, cpreferences, preview);
   }
   else if (BlenderSession::device_override != DEVICE_MASK_ALL) {
-    if (!preview && blender_scene_uses_vcm(b_scene) &&
-        BlenderSession::device_override != DEVICE_MASK_CPU)
-    {
-      return Device::dummy_device("VCM requires a CPU or an OptiX GPU.");
-    }
     const vector<DeviceInfo> available_devices = Device::available_devices(
         BlenderSession::device_override);
     vector<DeviceInfo> devices;
