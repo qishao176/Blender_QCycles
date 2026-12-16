@@ -1210,6 +1210,51 @@ if(TEST_SRC_DIR_EXISTS)
   )
 endif()
 
+if(WITH_CYCLES)
+  add_blender_test(
+    lightgroup_lobe_passes
+    --python ${CMAKE_CURRENT_LIST_DIR}/lightgroup_lobe_passes_tests.py
+  )
+  add_blender_test(
+    lightgroup_prerender
+    --python ${CMAKE_CURRENT_LIST_DIR}/lightgroup_prerender_tests.py
+  )
+  add_blender_test(
+    cycles_lightgroup_sss
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lightgroup_sss.py
+  )
+  add_blender_test(
+    cycles_deep_devices
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_deep_devices.py
+  )
+  add_blender_test(
+    deep_exr_output
+    --python ${CMAKE_CURRENT_LIST_DIR}/deep_exr_output_tests.py
+  )
+  add_blender_test(
+    cycles_lpe_query_visibility
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_query_visibility.py
+  )
+  add_blender_test_impl(
+    shadow_color
+    ""
+    "${TEST_BLENDER_EXE}"
+    --background
+    --console-crash-handler
+    --factory-startup
+    --python-exit-code 1
+    --python ${CMAKE_CURRENT_LIST_DIR}/shadow_color_tests.py
+  )
+
+  add_python_test(
+    exr_overscan
+    ${CMAKE_CURRENT_LIST_DIR}/exr_overscan_ctest.py
+    --blender "${TEST_BLENDER_EXE}"
+    --test-script "${CMAKE_CURRENT_LIST_DIR}/exr_overscan_tests.py"
+    --outdir "${TEST_OUT_DIR}/exr_overscan"
+  )
+endif()
+
 if(WITH_GPU_COMPOSITOR_TESTS AND TEST_SRC_DIR_EXISTS)
   set(compositor_tests
     input
@@ -1295,6 +1340,121 @@ add_blender_test(
   compositing_node_group
   --python ${CMAKE_CURRENT_LIST_DIR}/compositing_node_group.py
 )
+
+add_blender_test(
+  bl_lpe_nodes
+  --python ${CMAKE_CURRENT_LIST_DIR}/bl_lpe_nodes.py
+)
+
+if(WITH_CYCLES)
+  add_blender_test(
+    cycles_lpe_authoring
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_authoring.py
+    --
+    --device CPU
+  )
+  add_blender_test(
+    cycles_lpe_shadow_union
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_shadow_union.py
+    --
+    --device CPU
+  )
+  add_blender_test(
+    cycles_lpe_world_shadow_union
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_shadow_union.py
+    --
+    --device CPU --world
+  )
+  add_blender_test(
+    cycles_lpe_instance_emission
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_instance_emission.py
+    --
+    --device CPU
+  )
+  add_blender_test(
+    cycles_lpe_passes
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_passes.py
+    --
+    --device CPU
+  )
+  add_blender_test(
+    cycles_lpe_path_segment
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_path_segment.py
+    --
+    --device CPU --output-dir "${CMAKE_CURRENT_BINARY_DIR}/cycles_lpe_path_segment"
+    --photon --deep --ipr
+  )
+  add_blender_test(
+    cycles_lpe_volume_stack
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_volume_stack.py
+    --
+    --device CPU --output-dir "${TEST_OUT_DIR}/cycles_lpe_volume_stack"
+  )
+  if(WITH_INTERNATIONAL)
+    add_blender_test(
+      cycles_gz_feature_guide
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_gz_feature_guide.py
+    )
+  endif()
+  add_blender_test(
+    cycles_lpe_total_lighting
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_total_lighting.py
+    --
+    --device CPU --output-dir "${CMAKE_CURRENT_BINARY_DIR}/cycles_lpe_total_lighting"
+  )
+  add_blender_test(
+    cycles_lpe_inactive_nodes
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_inactive_nodes.py
+  )
+    add_blender_test(
+      cycles_lpe_state_limits
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_state_limits.py
+      --
+      --device CPU
+    )
+    add_blender_test(
+      cycles_lpe_stage3
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_stage3.py
+      --
+      --device CPU
+    )
+    add_blender_test(
+      cycles_lpe_caustics
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_caustics.py
+      --
+      --device CPU
+    )
+    add_blender_test(
+      cycles_lpe_shadow_catcher
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_shadow_catcher.py
+      --
+      --device CPU
+    )
+    add_blender_test(
+      cycles_lpe_selected_shadow
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_selected_shadow.py
+      --
+      --device CPU
+    )
+    add_blender_test(
+      cycles_lpe_compositor_control
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_compositor_control.py
+    )
+    if(WITH_GPU_COMPOSITOR_TESTS)
+      add_blender_test(
+        cycles_lpe_compositor_control_gpu
+        --python ${CMAKE_CURRENT_LIST_DIR}/cycles_lpe_compositor_control.py
+        -- --compositor-device GPU
+      )
+    endif()
+  foreach(_test IN ITEMS cycles_photon_receiver cycles_photon_receiver_crossings cycles_photon_receiver_prisms cycles_photon_receiver_query)
+    add_blender_test(
+      ${_test}
+      --python ${CMAKE_CURRENT_LIST_DIR}/${_test}.py
+      -- --device CPU --output-dir "${TEST_OUT_DIR}/${_test}"
+    )
+  endforeach()
+endif()
 
 # ------------------------------------------------------------------------------
 # GEOMETRY NODE TESTS
