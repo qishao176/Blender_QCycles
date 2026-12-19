@@ -69,10 +69,8 @@ def selection(tree, data):
 
 
 def emit_output(tree, output, name, socket):
-    if any(link.to_node == output for link in tree.links):
-        output.path_items.new(name)
+    output.path_items.new(name)
     index = len(output.path_items) - 1
-    output.path_items[index].name = name
     tree.links.new(socket, item_input(output, index))
 
 

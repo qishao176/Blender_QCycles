@@ -80,6 +80,7 @@ class Layout:
 def draw_panel(panel, context, *, expand=True):
     layout = Layout(expand=expand)
     panel.draw(SimpleNamespace(layout=layout, topics=getattr(panel, "topics", ()),
+                               _draw_dlss_help=getattr(panel, "_draw_dlss_help", None),
                                notes=getattr(panel, "notes", ()),
                                draw_settings=getattr(panel, "draw_settings", None)), context)
     return layout
@@ -224,7 +225,24 @@ try:
         translate = locale.gettext
     assert translate(guide.bl_info['name']) == 'QCycles制作指南'
     assert translate(guide.GZGUIDE_PT_materials.bl_label) == '物体、灯光与材质'
-    assert translate('Extend a Light Path') == '延伸光路'
+    assert translate('Filter Events on a Light Path') == '筛选光路事件'
+    assert translate(guide.bl_info['description']) != guide.bl_info['description']
+    from cycles.properties import enum_dlss_denoiser
+    if enum_dlss_denoiser(scene.cycles, ctx):
+        settings = scene.cycles
+        saved = settings.use_denoising, settings.denoiser, settings.dlss_animation
+        try:
+            settings.use_denoising = True
+            settings.denoiser = 'DLSS'
+            for animated in (False, True):
+                settings.dlss_animation = animated
+                header = draw_panel(guide.GZGUIDE_PT_photons, ctx)
+                for key in ('dlss_render_density', 'dlss_animation', 'dlss_denoise_passes'):
+                    assert (settings, key) in header.controls, key
+                for key in ('dlss_animation_first_samples', 'dlss_animation_next_samples'):
+                    assert ((settings, key) in header.controls) == animated, key
+        finally:
+            settings.use_denoising, settings.denoiser, settings.dlss_animation = saved
     assert locale.pgettext('Operator', 'Select View Layer') == '选择视图层'
     from cycles import viewport
     tree = bpy.data.node_groups.new('Translated Event', 'LPENodeTree')
@@ -240,8 +258,8 @@ try:
         prefs.use_translate_interface = True
         prefs.use_translate_tooltips = True
         for language_id, segment_name, presence_name, presence_tip in (
-            ('zh_HANS', '路径段', '整条光路至少一次', '所选事件须在整条光路的任意位置出现至少一次，允许夹杂其他事件'),
-            ('zh_HANT', '路徑段', '整條光路至少一次', '所選事件須在整條光路的任意位置出現至少一次，允許夾雜其他事件'),
+            ('zh_HANS', '到相机的连续散射', '至少一次', '整条光路中至少出现一次指定事件，允许夹杂其他事件'),
+            ('zh_HANT', '到相機的連續散射', '至少一次', '整條光路中至少出現一次指定事件，允許夾雜其他事件'),
         ):
             prefs.language = language_id
             tr = bpy.app.translations.pgettext_iface
@@ -276,10 +294,12 @@ try:
                                 assert tr(note, 'CyclesPhotonCaustics') != note, note
             mode = event.bl_rna.properties['mode']
             assert tr(mode.enum_items['PATH_SEGMENT'].name, mode.translation_context) == segment_name
-            presence = mode.enum_items['PATH_PRESENCE']
-            assert tr(presence.name, mode.translation_context) == presence_name
-            assert tip(presence.description, mode.translation_context) == presence_tip
-            event.mode = 'PATH_PRESENCE'
+            count_mode = event.bl_rna.properties['count_mode']
+            presence = count_mode.enum_items['AT_LEAST_ONCE']
+            assert tr(presence.name, count_mode.translation_context) == presence_name
+            assert tip(presence.description, count_mode.translation_context) == presence_tip
+            event.mode = 'PATH_COUNT'
+            event.count_mode = 'AT_LEAST_ONCE'
             assert viewport.link_label(link) == '事件.001 · 光路'
             with ctx.temp_override(area=area), patch('_cycles.lpe_viewport_select') as publish:
                 shading = ctx.space_data.shading.cycles

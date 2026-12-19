@@ -43,7 +43,8 @@ def segment(tree, upstream, event='ANY', repeat='ZERO_OR_MORE'):
 
 def whole_event(tree, upstream, event, count=1, *, presence=False):
     node = tree.nodes.new('LPENodeEvent')
-    node.mode = 'PATH_PRESENCE' if presence else 'PATH_COUNT'
+    node.mode = 'PATH_COUNT'
+    node.count_mode = 'AT_LEAST_ONCE' if presence else 'EXACT'
     node.event = event
     node.count = count
     tree.links.new(upstream, node.inputs['Light Path'])
@@ -576,7 +577,8 @@ def check_ipr(directory, device):
                 assert restored['checksum'] == original['checksum'], (restored, original)
                 before_presence = show('WholeEventMode', restored)
                 assert before_presence['rgb_peak'] > 0, before_presence
-                count.node.mode = 'PATH_PRESENCE'
+                count.node.mode = 'PATH_COUNT'
+                count.node.count_mode = 'AT_LEAST_ONCE'
                 # Queue sync through an uncached overlay before selecting the same pass again.
                 # This supplies the headless viewport notification without forcing a film reset.
                 _cycles.lpe_viewport_select(space.as_pointer(), 'V:0', True)

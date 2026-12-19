@@ -90,8 +90,8 @@ try:
     unused = tree.nodes.new('LPENodeEvent')
     item_input(light).default_value = bpy.data.objects['Light']
     output = tree.nodes.new('LPENodeOutput')
+    output.path_items.new('TestLight')
     output.output_mode = 'RENDER_ONLY'
-    output.path_items[0].name = 'TestLight'
     tree.links.new(light.outputs['Diffuse'], item_input(output))
     unchanged(first, settle())
     bpy.context.view_layer.lpe_node_tree = None

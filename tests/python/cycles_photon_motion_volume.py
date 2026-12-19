@@ -70,7 +70,7 @@ def setup(args):
     item_input(caster).default_value = mirror
     tree.links.new(source.outputs['Total Light'], caster.inputs['Light Path'])
     output = tree.nodes.new('LPENodeOutput')
-    output.path_items[0].name = 'Caustic'
+    output.path_items.new('Caustic')
     tree.links.new(caster.outputs['Caustics'], item_input(output))
     assert [s.name for s in caster.outputs][-4:] == ['Emission', 'Caustics', 'Shadow', 'Mask']
     return scene, mirror, receiver, light, tree, caster, output

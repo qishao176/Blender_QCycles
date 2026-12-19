@@ -258,7 +258,7 @@ def run(directory, device):
     tree.links.new(source.outputs['Total Light'], a.inputs['Light Path'])
     tree.links.new(a.outputs['Shadow'], b.inputs['Light Path'])
     output = tree.nodes.new('LPENodeOutput')
-    output.path_items[0].name = 'SelectedShadow'
+    output.path_items.new('SelectedShadow')
     tree.links.new(b.outputs['Total Light'], item_input(output))
     output.path_items.new('ShadowMask')
     tree.links.new(b.outputs['Mask'], item_input(output, 1))

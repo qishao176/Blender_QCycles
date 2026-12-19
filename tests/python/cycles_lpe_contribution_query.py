@@ -512,6 +512,7 @@ def check_query_outputs(directory):
     row = dict(path=[('LIGHT', light.name, '', 0, 0)], photon=False, total_light=True)
     lpe_query.write_route(layer, row, False)
     output = next(n for n in layer.lpe_node_tree.nodes if n.bl_idname == 'LPENodeOutput')
+    assert len(output.path_items) == 1, list(output.path_items)
     name = output.path_items[0].name
     assert output["cycles_query_light"] == light.data
     assert name == 'Light_%d' % light.data.session_uid

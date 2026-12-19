@@ -34,6 +34,7 @@ def native_apply(directory, device):
     override.use_temperature = True
     override.temperature = 4300
     output = tree.nodes.new('LPENodeOutput')
+    output.path_items.new('Path')
     tree.links.new(source.outputs[0], override.inputs[0])
     tree.links.new(override.outputs[0], item_input(output))
     assert 'Light Edit chain' in tree.state_error, tree.state_error
@@ -187,7 +188,7 @@ def repeat_union(directory, device):
     source = tree.nodes.new('LPENodeLight')
     item_input(source).default_value = light
     output = tree.nodes.new('LPENodeOutput')
-    output.path_items[0].name = 'Repeated'
+    output.path_items.new('Repeated')
 
     def extend(socket):
         for ob in (sphere, ground):

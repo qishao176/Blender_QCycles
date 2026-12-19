@@ -83,7 +83,7 @@ def run(directory, device):
     override.color = (0.2, 0.4, 1)
     manager = tree.nodes.new('LPENodeSceneEdit')
     output = tree.nodes.new('LPENodeOutput')
-    output.path_items[0].name = 'Edited'
+    output.path_items.new('Edited')
     tree.links.new(source.outputs[0], override.inputs[0])
     tree.links.new(override.outputs[0], item_input(manager))
     tree.links.new(manager.outputs[0], item_input(output))

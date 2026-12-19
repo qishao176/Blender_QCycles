@@ -26,7 +26,7 @@ def run(directory, device):
     layer.lpe_node_tree = tree
     shadow = tree.nodes.new('LPENodeShadowCatcher')
     output = tree.nodes.new('LPENodeOutput')
-    output.path_items[0].name = 'Shadow'
+    output.path_items.new('Shadow')
     tree.links.new(shadow.outputs['Shadow'], item_input(output))
     output.path_items.new('Mask')
     tree.links.new(shadow.outputs['Shadow Mask'], item_input(output, 1))

@@ -29,6 +29,7 @@ def shared_instances(directory, device):
         override.power = target_power
         manager = tree.nodes.new('LPENodeSceneEdit')
         output = tree.nodes.new('LPENodeOutput')
+        output.path_items.new('Override')
         tree.links.new(source.outputs[0], override.inputs[0])
         tree.links.new(override.outputs[0], item_input(manager))
         tree.links.new(manager.outputs[0], item_input(output))

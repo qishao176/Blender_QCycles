@@ -259,7 +259,7 @@ def run_world(directory, device):
     second_tree = bpy.data.node_groups.new('Second Layer LPE', 'LPENodeTree')
     second_world = second_tree.nodes.new('LPENodeWorld')
     second_output = second_tree.nodes.new('LPENodeOutput')
-    second_output.path_items[0].name = 'SecondWorld'
+    second_output.path_items.new('SecondWorld')
     second_tree.links.new(second_world.outputs['Total Light'], item_input(second_output))
     second.lpe_node_tree = second_tree
     second.lightgroups.add(name='WorldReference')

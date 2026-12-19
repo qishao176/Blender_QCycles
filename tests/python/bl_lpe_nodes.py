@@ -33,7 +33,25 @@ class LPENodeTests(unittest.TestCase):
             collection.remove(data)
 
     def node(self, suffix):
-        return self.tree.nodes.new('LPENode' + suffix)
+        node = self.tree.nodes.new('LPENode' + suffix)
+        if suffix == 'Output':
+            node.path_items.new('Path')
+        return node
+
+    def test_output_starts_empty_and_event_has_two_filter_families(self):
+        output = self.tree.nodes.new('LPENodeOutput')
+        self.assertEqual(len(output.path_items), 0)
+        self.assertEqual(item_inputs(output), [])
+        self.assertEqual(len(output.inputs), 1)
+        event = self.tree.nodes.new('LPENodeEvent')
+        self.assertEqual((event.mode, event.count_mode), ('PATH_COUNT', 'EXACT'))
+        self.assertEqual(event.bl_rna.properties['mode'].enum_items.keys(), ['PATH_COUNT', 'PATH_SEGMENT'])
+        self.assertEqual(event.bl_rna.properties['count_mode'].enum_items.keys(), ['EXACT', 'AT_LEAST_ONCE'])
+        self.assertEqual(output.inputs[0].bl_idname, 'NodeSocketVirtual')
+        self.tree.links.new(event.outputs[0], output.inputs[0], handle_dynamic_sockets=True)
+        self.assertEqual(len(output.path_items), 1)
+        self.assertTrue(item_inputs(output)[0].is_linked)
+        self.assertEqual(output.inputs[-1].bl_idname, 'NodeSocketVirtual')
 
     def test_light_edit_parameters_support_animation(self):
         scene = bpy.context.scene
@@ -442,6 +460,7 @@ class LPENodeTests(unittest.TestCase):
 
     def test_removed_post_result_interfaces(self):
         output = self.node('Output')
+        self.assertEqual(len(output.path_items), 1)
         self.assertFalse(hasattr(output.path_items[0], 'operations'))
         self.assertFalse(hasattr(bpy.types, 'LPELightOperation'))
         self.assertFalse(hasattr(bpy.context.scene.render, 'lpe_edit_available'))
@@ -838,6 +857,9 @@ class LPENodeTests(unittest.TestCase):
                 node.path_items.new('Saved')
             elif name == 'Event':
                 node.event, node.count = 'CAUSTICS', 0
+                node.count_mode = 'AT_LEAST_ONCE'
+                node.segment_event = 'TRANSMISSION'
+                node.segment_repetition = 'ONE_OR_MORE'
             elif name == 'Merge':
                 node.mode = 'ADD'
         output = next(n for n in self.tree.nodes if n.bl_idname == 'LPENodeOutput')
@@ -867,6 +889,8 @@ class LPENodeTests(unittest.TestCase):
             self.tree = dest.node_groups[0]
         event = next(n for n in self.tree.nodes if n.bl_idname == 'LPENodeEvent')
         self.assertEqual((event.event, event.count), ('CAUSTICS', 0))
+        self.assertEqual((event.count_mode, event.segment_event, event.segment_repetition),
+                         ('AT_LEAST_ONCE', 'TRANSMISSION', 'ONE_OR_MORE'))
         merge = next(n for n in self.tree.nodes if n.bl_idname == 'LPENodeMerge')
         self.assertEqual(merge.mode, 'ADD')
         self.assertEqual(len(self.tree.nodes), len(ALL_NODES) + 2)

@@ -188,7 +188,7 @@ ordinary_tree = bpy.data.node_groups.new('Ordinary light only', 'LPENodeTree')
 ordinary_light = ordinary_tree.nodes.new('LPENodeLight')
 item_input(ordinary_light).default_value = lamp
 ordinary_output = ordinary_tree.nodes.new('LPENodeOutput')
-ordinary_output.path_items[0].name = 'Ordinary'
+ordinary_output.path_items.new('Ordinary')
 ordinary_tree.links.new(ordinary_light.outputs['Total Light'], item_input(ordinary_output))
 layer.lpe_node_tree = ordinary_tree
 ordinary = case('serial_ordinary_lpe_only')
@@ -201,7 +201,7 @@ wildcard_tree = bpy.data.node_groups.new('Caustics from every emitter', 'LPENode
 wildcard = wildcard_tree.nodes.new('LPENodeEvent')
 wildcard.event, wildcard.count = 'CAUSTICS', 1
 wildcard_output = wildcard_tree.nodes.new('LPENodeOutput')
-wildcard_output.path_items[0].name = 'Any'
+wildcard_output.path_items.new('Any')
 wildcard_tree.links.new(wildcard.outputs[0], item_input(wildcard_output))
 layer.lpe_node_tree = wildcard_tree
 all_caustics = case('serial_wildcard_lpe_only')
