@@ -60,7 +60,18 @@ ccl_device_inline float3 photon_cell_fraction(const float3 P, const int3 base, c
 
 ccl_device_inline uint photon_emission_index(const KernelPhotonCausticsCache cache, const uint slot)
 {
-  return cache.dense_detector ? cache.path_indices[slot] : slot;
+  return cache.path_indices ? cache.path_indices[slot] : slot;
+}
+
+/* GPU histories are compacted with the record. CPU paths share an emission row
+ * with all of their detector crossings. */
+ccl_device_inline uint photon_event_row(const KernelPhotonCausticsCache cache, const uint slot)
+{
+#  ifdef __KERNEL_GPU__
+  return slot;
+#  else
+  return photon_emission_index(cache, slot);
+#  endif
 }
 
 ccl_device_inline uint photon_cell_spectrum(const KernelPhotonCausticsCache cache, const uint i)
@@ -110,8 +121,8 @@ ccl_device_inline bool photon_cell_class_equal(KernelGlobals kg,
       return false;
     }
     return photon_path_events_equal(
-        cache.events + size_t(cache.path_indices[a]) * cache.event_stride,
-        cache.events + size_t(cache.path_indices[b]) * cache.event_stride,
+        cache.events + size_t(photon_event_row(cache, a)) * cache.event_stride,
+        cache.events + size_t(photon_event_row(cache, b)) * cache.event_stride,
         length,
         SHADER_MASK);
   }
@@ -167,7 +178,7 @@ ccl_device void photon_cell_build(KernelGlobals kg,
   if (!cache.cell_statistics || stored_index >= *cache.count) {
     return;
   }
-  const uint index = cache.dense_detector ? stored_index : cache.stored_indices[stored_index];
+  const uint index = cache.stored_indices ? cache.stored_indices[stored_index] : stored_index;
   /* A cell key packs one of eight corners and reserves zero for empty. For very large
    * crossing maps use the normal unaccelerated pilot instead of wrapping the key. */
   if (index >= 0x1fffffffu) {

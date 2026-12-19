@@ -14,6 +14,8 @@ struct NVSDK_NGX_CUDADevice;
 
 CCL_NAMESPACE_BEGIN
 
+class Progress;
+
 /* Implementation of denoising API which uses DLSS. */
 class DLSSDenoiser : public DenoiserGPU {
  public:
@@ -21,8 +23,46 @@ class DLSSDenoiser : public DenoiserGPU {
   ~DLSSDenoiser();
 
   static bool is_device_supported(const DeviceInfo &device);
+  static bool pack_layout(const BufferParams &src,
+                          BufferParams &packed,
+                          vector<int> &offsets,
+                          string_view input_pass = "Combined");
+  bool reconstruct_tile(RenderBuffers &input,
+                        int2 size,
+                        vector<float4> &rgba,
+                        bool continue_history = false,
+                        bool readback = true,
+                        int resident_samples = 0,
+                        float2 jitter = make_float2(0.0f));
+
+  static void merge_tile(const vector<float4> &tile,
+                         int2 input,
+                         int2 output,
+                         int2 origin,
+                         int2 end,
+                         int margin,
+                         vector<float4> &rgba);
+
+  /* The merged input stays on its original raster, including its count and LPE passes. */
+  bool reconstruct_film(RenderBuffers &film,
+                        int2 size,
+                        int tile_size,
+                        vector<float4> &rgba,
+                        Progress *progress,
+                        string_view input_pass = "Combined");
+  bool reconstruct_preview(const BufferParams &src,
+                           const BufferParams &dst,
+                           RenderBuffers *buffers,
+                           int samples,
+                           float2 jitter,
+                           const PassAccessor::PassAccessInfo &edits,
+                           bool changed);
 
  private:
+  bool evaluate(const DenoiseContext &context,
+                const DenoisePass &pass,
+                bool reset_history,
+                float2 jitter);
   bool denoise_create_if_needed(DenoiseContext &context) override;
 
   bool denoise_configure_if_needed(DenoiseContext &context) override;
@@ -58,6 +98,10 @@ class DLSSDenoiser : public DenoiserGPU {
 
   int last_width_ = 0;
   int last_height_ = 0;
+  int last_input_width_ = 0;
+  int last_input_height_ = 0;
+  bool previous_edited_ = false;
+  bool edit_changed_ = false;
   float last_upscale_factor_ = 0.0f;
 };
 

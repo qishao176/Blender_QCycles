@@ -46,7 +46,7 @@ ccl_device_inline KernelPhotonCausticsCache photon_caustics_cache(KernelGlobals 
   cache.detector_beam_metadata = kernel_integrator_state.photon_detector_beam_metadata;
   cache.detector_cell_statistics = kernel_integrator_state.photon_detector_cell_statistics;
   cache.dense_detector = false;
-  cache.emission_capacity = kernel_integrator_state.photon_caustics_capacity;
+  cache.emission_capacity = uint(kernel_data.integrator.photon_caustics_count);
   cache.detector_capacity = kernel_integrator_state.photon_detector_capacity;
   cache.collect_detector_crossings = kernel_integrator_state.collect_detector_crossings;
   cache.query_hash = kernel_integrator_state.photon_caustics_query_hash;
@@ -799,6 +799,19 @@ ccl_device_inline Spectrum photon_caustics_evaluate_source(KernelGlobals kg,
 }
 #  endif
 
+/* While tracing, only the active batch needs scratch rows. The prefixes are
+ * immutable after deposit. Crossings can survive even if transport later dies. */
+ccl_device_inline uint photon_scratch_slot(const KernelPhotonCausticsCache cache,
+                                           ConstIntegratorState state,
+                                           const uint emission)
+{
+#  ifdef __KERNEL_GPU__
+  return cache.capacity + uint(state);
+#  else
+  return emission;
+#  endif
+}
+
 ccl_device_inline void photon_caustics_store(KernelGlobals kg,
                                              ConstIntegratorState state,
                                              const KernelPhotonCausticsCache cache,
@@ -817,12 +830,10 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
                                              const int detector_ordinal = -1)
 {
   const bool detector = detector_ordinal >= 0;
-  /* A light path deposits at most once in the transport map. Use its stable emission slot, not the
-   * race-dependent compacted write order, so noise is invariant under thread
-   * scheduling, LPE allocation, sample subsets and render tiles. Only published
-   * hash entries are read; unused slots need no clearing or extra storage. */
-  const uint index = path_index;
-  if (index >= cache.capacity) {
+  /* The original emission ID owns the sample, spectrum and random numbers.
+   * The GPU append index only addresses storage. */
+  uint index = path_index;
+  if (path_index >= cache.emission_capacity) {
     return;
   }
   /* Only an explicitly subtractive light may write negative photon energy.
@@ -873,6 +884,12 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
   }
   else {
     const uint stored_index = atomic_fetch_and_add_uint32(cache.count, 1);
+#  ifdef __KERNEL_GPU__
+    if (stored_index >= cache.capacity) {
+      return; /* Count all deposits. The host discards and replays this map. */
+    }
+    index = stored_index;
+#  endif
     if (volume && cache.count[PHOTON_PROBE_ENABLED]) {
       atomic_fetch_and_add_uint32(&cache.count[PHOTON_PROBE_VOLUME_STORED], 1);
     }
@@ -916,6 +933,27 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
                                                        cell_size);
   const uint bucket = photon_caustics_hash(cache, cell);
   const uint record_index = detector ? crossing_index : index;
+  const uint scratch = photon_scratch_slot(cache, state, path_index);
+#  ifdef __KERNEL_GPU__
+  if (cache.events) {
+    /* Layout: physical rows, crossing rows, then one transient row per lane. */
+    const size_t row = detector ? size_t(cache.capacity) + crossing_index : index;
+    const size_t source = size_t(scratch) + cache.detector_capacity;
+    const uint length = photon_event_count(photon->pad);
+    kernel_assert(length <= cache.event_stride);
+    for (uint i = 0; i < length; ++i) {
+      cache.events[row * cache.event_stride + i] = cache.events[source * cache.event_stride + i];
+    }
+  }
+  if (!detector) {
+    if (cache.guide_hits) {
+      cache.guide_hits[index] = cache.guide_hits[scratch];
+    }
+    if (cache.beam_metadata) {
+      cache.beam_metadata[index] = cache.beam_metadata[scratch];
+    }
+  }
+#  endif
   ccl_global float4 *pilot_footprints = detector ? cache.detector_pilot_footprints : cache.pilot_footprints;
   if (pilot_footprints) {
     if (kernel_data.integrator.photon_reconstruction_method ==
@@ -943,7 +981,7 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
     }
     if (cache.detector_beam_metadata) {
       /* The next optical interface overwrites the same emission slot. */
-      cache.detector_beam_metadata[crossing_index] = cache.beam_metadata[path_index];
+      cache.detector_beam_metadata[crossing_index] = cache.beam_metadata[scratch];
     }
     photon->next = photon_caustics_atomic_exchange(&cache.detector_hash[bucket], crossing_index + 1u);
     if (cache.detector_query_next) {
@@ -954,22 +992,21 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
     return;
   }
   if (cache.reconstruction_metadata) {
-    cache.reconstruction_metadata[index] = metadata;
+    cache.reconstruction_metadata[record_index] = metadata;
   }
   if (cache.path_indices) {
-    cache.path_indices[index] = path_index;
+    cache.path_indices[record_index] = path_index;
   }
   /* Zero is empty; readers run only after all emission tasks/threads finish. */
-  photon->next = photon_caustics_atomic_exchange(&cache.hash[bucket], index + 1u);
+  photon->next = photon_caustics_atomic_exchange(&cache.hash[bucket], record_index + 1u);
   if (cache.query_hash) {
     const uint query_bucket = photon_query_bucket(cache, cell, light, volume);
-    cache.query_next[index] = photon_caustics_atomic_exchange(&cache.query_hash[query_bucket],
-                                                              index + 1u);
+    cache.query_next[record_index] = photon_caustics_atomic_exchange(&cache.query_hash[query_bucket],
+                                                                      record_index + 1u);
   }
 }
 
-/* Physical records have stable emission slots; crossings use dense slots and keep the
- * emission identity separately. Both maps read the same immutable event rows. */
+/* Detector rows follow physical rows on GPU. Each stores just its own prefix. */
 ccl_device_inline KernelPhotonCausticsCache photon_detector_reconstruction_view(
     KernelPhotonCausticsCache cache)
 {
@@ -980,6 +1017,11 @@ ccl_device_inline KernelPhotonCausticsCache photon_detector_reconstruction_view(
   cache.query_next = nullptr;
   cache.path_indices = cache.detector_path_indices;
   cache.count = &cache.count[PHOTON_DETECTOR_CROSSINGS];
+#  ifdef __KERNEL_GPU__
+  if (cache.events) {
+    cache.events += size_t(cache.capacity) * cache.event_stride;
+  }
+#  endif
   cache.capacity = cache.detector_capacity;
   cache.stored_indices = nullptr;
   cache.pilot_footprints = cache.detector_pilot_footprints;
@@ -1313,7 +1355,7 @@ ccl_device_inline void photon_caustics_scatter_differential(KernelGlobals kg,
   /* A two-dimensional angular slice of a four-dimensional emitter/BSDF domain.
    * Radius falls as N^-1/4 with photons per map. More rounds still average the
    * remaining bounded-kernel bias, like the existing photon estimator. */
-  const float h = min(0.25f, spread_scale / sqrtf(sqrtf(float(cache.capacity))));
+  const float h = min(0.25f, spread_scale / sqrtf(sqrtf(float(cache.emission_capacity))));
   float3 angular[2] = {zero_float3(), zero_float3()};
   for (int axis = 0; axis < 2; ++axis) {
     float3 a = random, b = random;
@@ -1394,7 +1436,7 @@ ccl_device_inline void photon_caustics_record_source_power(const KernelPhotonCau
                                                            const Spectrum emitted_power)
 {
   if (cache.area_guide_round_statistics && source_cell < PHOTON_AREA_GUIDE_CELLS) {
-    const float weight = average(spectrum_to_rgb(emitted_power)) * float(cache.capacity);
+    const float weight = average(spectrum_to_rgb(emitted_power)) * float(cache.emission_capacity);
     if (weight > 0.0f && isfinite_safe(weight)) {
       ccl_global float2 *s =
           &cache.area_guide_round_statistics[light * PHOTON_AREA_GUIDE_CELLS + source_cell];
@@ -1413,6 +1455,11 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     return;
   }
   const KernelPhotonCausticsCache cache = photon_caustics_cache(kg);
+  const uint scratch = photon_scratch_slot(cache, state, photon_index);
+  size_t event_row = scratch;
+#  ifdef __KERNEL_GPU__
+  event_row += cache.detector_capacity;
+#  endif
   int num_lights = 0;
   for (int i = 0; i < kernel_data.integrator.num_lights; ++i) {
     num_lights += photon_caustics_light_supported(kg, i);
@@ -1610,7 +1657,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     return;
   }
   photon_path.emission = false;
-  power *= klight->photon_strength * float(num_lights) / float(cache.capacity);
+  power *= klight->photon_strength * float(num_lights) / float(cache.emission_capacity);
   /* Sample subtractive lights by their magnitude, including free flights in volumes.
    * Restore the sign when depositing the photon. */
   const float3 light_strength = make_float3(
@@ -1633,7 +1680,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, path, visibility) = PATH_RAY_VISIBILITY_NONE;
   INTEGRATOR_STATE_WRITE(state, path, flag) = 0;
   PhotonDifferential beam = photon_differential_init(
-      ray.D, beam_area * float(num_lights) / float(cache.capacity), parallel_beam);
+      ray.D, beam_area * float(num_lights) / float(cache.emission_capacity), parallel_beam);
   if (!kernel_data.integrator.use_photon_spectral_differentials) {
     beam.spectral_half_width = -1.0f;
   }
@@ -1947,9 +1994,9 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
         (photon_guide_light_supported(klight) ||
          (cache.area_guide_statistics && klight->type == LIGHT_AREA)))
     {
-      cache.guide_hits[photon_index] = make_float4((sd.P - center) / radius, 0.0f);
+      cache.guide_hits[scratch] = make_float4((sd.P - center) / radius, 0.0f);
       if (cache.area_guide_statistics && source_cell < PHOTON_AREA_GUIDE_CELLS) {
-        ((ccl_global uint *)&cache.guide_hits[photon_index].w)[0] = (source_cell + 1u) << 1;
+        ((ccl_global uint *)&cache.guide_hits[scratch].w)[0] = (source_cell + 1u) << 1;
       }
     }
     /* A straight transparent crossing preserves the receiver of light linking. Portals
@@ -1977,7 +2024,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       if (cache.events) {
         kernel_assert(event_index < cache.event_stride);
         ccl_global KernelPhotonCausticsEvent *event =
-            &cache.events[size_t(photon_index) * cache.event_stride + event_index];
+            &cache.events[event_row * cache.event_stride + event_index];
         event->object = sd.object;
         event->shader = sd.shader;
         event->event = LPE_TRANSMISSION;
@@ -2039,7 +2086,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       if (cache.events) {
         kernel_assert(event_index < cache.event_stride);
         ccl_global KernelPhotonCausticsEvent *event =
-            &cache.events[size_t(photon_index) * cache.event_stride + event_index];
+            &cache.events[event_row * cache.event_stride + event_index];
         event->object = sd.object;
         event->shader = sd.shader;
         event->event = LPE_TRANSPARENT;
@@ -2079,13 +2126,13 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
        * matcher. Preserve every actual scattering event for reverse replay at gather. */
       kernel_assert(event_index < cache.event_stride);
       ccl_global KernelPhotonCausticsEvent *event =
-          &cache.events[size_t(photon_index) * cache.event_stride + event_index];
+          &cache.events[event_row * cache.event_stride + event_index];
       event->object = sd.object;
       event->shader = sd.shader;
       event->event = (label & LABEL_TRANSMIT) ? LPE_TRANSMISSION : LPE_GLOSSY;
     }
     if (cache.beam_metadata) {
-      ccl_global KernelPhotonBeamMetadata *metadata = &cache.beam_metadata[photon_index];
+      ccl_global KernelPhotonBeamMetadata *metadata = &cache.beam_metadata[scratch];
       metadata->previous_position = sd.P;
       metadata->previous_normal = packed_normal(sc->N).value;
       metadata->normal_derivative = zero_float4();
@@ -2135,7 +2182,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
                                          eta,
                                          cache,
                                          &beam,
-                                         photon_index);
+                                         scratch);
     if (sd.runtime_flag & SR_CACHE_MISS) {
       atomic_fetch_and_or_uint32(cache.cache_miss, 1);
       return;
@@ -2339,7 +2386,7 @@ ccl_device_inline void photon_caustics_lpe_accum(KernelGlobals kg,
 {
 #if !defined(__KERNEL_GPU__) || defined(__KERNEL_CUDA__)
   if (!receiver_evaluation && lpe_query_enabled(kg) && cache.events && cache.path_indices) {
-    const uint id = cache.path_indices[photon_index];
+    const uint id = photon_event_row(cache, photon_index);
     const uint count = photon_event_count(photon->pad);
     const Spectrum weight = INTEGRATOR_STATE(state, path, throughput) * INTEGRATOR_STATE(state, path, lpe_weight);
     const int events[] = {LPE_DIFFUSE, LPE_GLOSSY, LPE_TRANSMISSION};
@@ -2398,11 +2445,16 @@ ccl_device_inline void photon_caustics_lpe_accum(KernelGlobals kg,
                   0 :
                   lpe_transition(kg, active, sd->object, sd->shader, LPE_TRANSMISSION, true);
 
-  /* Measurement records retain the emission slot even if the light path never deposits
-   * on an ordinary receiver. Its later events do not belong to this crossing. */
-  const uint path_index = receiver_evaluation ? photon_index : cache.path_indices[photon_index];
+  /* The caller passes a record slot, including for measurement crossings. */
+#  ifdef __KERNEL_GPU__
+  const size_t path_index = (receiver_evaluation ? size_t(cache.capacity) : 0) + photon_index;
+#  else
+  const size_t path_index = receiver_evaluation ? cache.detector_path_indices[photon_index] :
+                                                 cache.path_indices[photon_index];
+#  endif
   const uint chain_length = photon_event_count(photon->pad);
-  kernel_assert(path_index < cache.capacity && chain_length <= cache.event_stride);
+  kernel_assert(photon_index < (receiver_evaluation ? cache.detector_capacity : cache.capacity) &&
+                chain_length <= cache.event_stride);
   for (uint i = chain_length; i > 0; --i) {
     if (!(states[0] | states[1] | states[2])) {
       /* Only LPE classification is pruned; Combined is accumulated independently. */
@@ -2614,7 +2666,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
             const ccl_global KernelPhotonCaustic *photon = receiver_evaluation ?
                 &cache.detector_photons[slot] : &cache.photons[slot];
             const uint emission_index = receiver_evaluation ?
-                cache.detector_path_indices[slot] : slot;
+                cache.detector_path_indices[slot] : photon_emission_index(cache, slot);
             entry = photon->next;
             float peak, weight;
             candidates += photon_caustics_surface_candidate(kg, state, sd, cache, camera_group,
@@ -2657,7 +2709,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
             }
             const uint slot = entry - 1u;
             const uint photon_index = receiver_evaluation ?
-                cache.detector_path_indices[slot] : slot;
+                cache.detector_path_indices[slot] : photon_emission_index(cache, slot);
             const ccl_global KernelPhotonCaustic *photon = receiver_evaluation ?
                 &cache.detector_photons[slot] : &cache.photons[slot];
             entry = query_next ? query_next[slot] : photon->next;
@@ -2708,7 +2760,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
               }
             }
             if (!receiver_evaluation && !bsdf_eval_is_zero(&eval)) {
-              photon_guide_record(kg, state, cache, photon_index, photon);
+              photon_guide_record(kg, state, cache, slot, photon);
             }
             kernel_weight = photon_caustics_noisy_weight(
                 kg, state, cache, photon_index, kernel_weight, kernel_peak, differential);
@@ -2725,7 +2777,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
               total.sum += eval.sum;
               if (lpe_state_count || (!receiver_evaluation && lpe_query_enabled(kg))) {
                 photon_caustics_lpe_accum(
-                    kg, state, sd, cache, photon_index, photon, &eval, lpe_contributions, false,
+                    kg, state, sd, cache, slot, photon, &eval, lpe_contributions, false,
                     receiver_evaluation);
               }
             }
@@ -2825,9 +2877,10 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
             if (entry > cache.capacity) {
               break;
             }
-            const uint photon_index = entry - 1u;
-            const ccl_global KernelPhotonCaustic *photon = &cache.photons[photon_index];
-            entry = cache.query_next ? cache.query_next[photon_index] : photon->next;
+            const uint slot = entry - 1u;
+            const uint photon_index = photon_emission_index(cache, slot);
+            const ccl_global KernelPhotonCaustic *photon = &cache.photons[slot];
+            entry = cache.query_next ? cache.query_next[slot] : photon->next;
             /* Full cell comparison is essential: two of the 27 neighbors may hash to
              * the same bucket. Without it a single photon can be accumulated twice. */
             const int3 photon_cell = photon_caustics_cell(photon->P, cell_size);
@@ -2884,7 +2937,7 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
              * has sigma_s divided out, so evaluate only the normalized phase here. */
             _volume_shader_phase_eval_mis(sd, phases, wi, nullptr, &eval, 0.0f, 0.0f);
             if (!bsdf_eval_is_zero(&eval)) {
-              photon_guide_record(kg, state, cache, photon_index, photon);
+              photon_guide_record(kg, state, cache, slot, photon);
             }
             const float kernel_weight = photon_caustics_noisy_weight(
                 kg,
@@ -2907,7 +2960,7 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
               total.sum += eval.sum;
               if (lpe_state_count || lpe_query_enabled(kg)) {
                 photon_caustics_lpe_accum(
-                    kg, state, sd, cache, photon_index, photon, &eval, lpe_contributions, true);
+                    kg, state, sd, cache, slot, photon, &eval, lpe_contributions, true);
               }
             }
           }

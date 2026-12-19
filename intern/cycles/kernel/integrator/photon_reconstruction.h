@@ -66,8 +66,8 @@ ccl_device_inline bool photon_reconstruction_history_compatible(
       return false;
     }
     return photon_path_events_equal(
-        cache.events + size_t(cache.path_indices[a]) * cache.event_stride,
-        cache.events + size_t(cache.path_indices[b]) * cache.event_stride,
+        cache.events + size_t(photon_event_row(cache, a)) * cache.event_stride,
+        cache.events + size_t(photon_event_row(cache, b)) * cache.event_stride,
         length,
         SHADER_MASK);
   }
@@ -241,7 +241,8 @@ ccl_device void photon_reconstruct_overlap(KernelGlobals kg,
                                       float(kernel_data.integrator.photon_adaptive_neighbors));
   }
   const uint draws = kernel_data.integrator.photon_neighbor_samples;
-  const PhotonNeighborCrossings crossings = {cache.path_indices, cache.detector_ordinals};
+  const PhotonNeighborCrossings crossings = {
+      cache.path_indices, cache.dense_detector ? cache.detector_ordinals : nullptr};
   const uint sample_id = (sampled && cache.dense_detector) ? crossings.sample_id(index) :
                                                              photon_emission_index(cache, index);
   const uint seed = hash_uint3(sample_id, cache.iteration, 0x639d2ef1u);
@@ -299,7 +300,7 @@ ccl_device void photon_reconstruct_overlap(KernelGlobals kg,
               compatible_mass += weight * sqr(max(1.0f - len_squared(delta) / sqr(radius), 0.0f));
             }
             if (sampled && other_index != index) {
-              if (cache.dense_detector) {
+              if (cache.path_indices) {
                 photon_neighbor_offer(&pool, other_index, seed, crossings);
               }
               else {
@@ -342,7 +343,7 @@ ccl_device void photon_reconstruct_overlap(KernelGlobals kg,
     radius = refined;
   }
   if (sampled && pool.size) {
-    if (cache.dense_detector) {
+    if (cache.path_indices) {
       photon_neighbor_sort(&pool, crossings);
     }
     else {
@@ -554,7 +555,7 @@ ccl_device void photon_reconstruct_region(KernelGlobals kg,
 
 /* Analyze only completed maps, one work item per stored photon. A compact list
  * avoids serializing dense hash buckets after guiding concentrates emission.
- * It changes scheduling only: stable emission slots still identify noise and LPEs.
+ * Stable emission IDs identify random samples. GPU event rows follow the compact slots.
  * Neighbors use immutable pilot footprints; resized kernels are never read.
  * Each published slot is processed exactly once after all emission tasks finish.
  * Scaling Q and its peak together preserves each kernel's normalized integral. */
@@ -570,8 +571,7 @@ ccl_device void photon_reconstruct_map(KernelGlobals kg,
                                        const uint stored_index,
                                        const float base_cell_size)
 {
-  if (!kernel_data.integrator.use_photon_adaptive_radius || stored_index >= *cache.count ||
-      (!cache.dense_detector && !cache.stored_indices))
+  if (!kernel_data.integrator.use_photon_adaptive_radius || stored_index >= *cache.count)
   {
     return;
   }
@@ -580,7 +580,7 @@ ccl_device void photon_reconstruct_map(KernelGlobals kg,
   const float strength = kernel_data.integrator.use_photon_gradient_guard ?
                              kernel_data.integrator.photon_gradient_strength :
                              0.0f;
-  const uint index = cache.dense_detector ? stored_index : cache.stored_indices[stored_index];
+  const uint index = cache.stored_indices ? cache.stored_indices[stored_index] : stored_index;
   ccl_global KernelPhotonCaustic *photon = &cache.photons[index];
   const bool volume = photon->receiver_object < 0;
   const float cell_size = volume ? photon_volume_cell_size(kg, base_cell_size) : base_cell_size;

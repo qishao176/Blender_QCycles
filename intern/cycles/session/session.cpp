@@ -21,6 +21,7 @@
 #include "session/deep_buffers.h"
 #include "session/deep_output_driver.h"
 #include "session/display_driver.h"
+#include "session/dlss_tile.h"
 #include "session/output_driver.h"
 #include "session/session.h"
 
@@ -571,6 +572,30 @@ RenderWork Session::run_update_for_next_iteration()
   bool switched_to_new_tile = false;
 
   if (reset_buffers) {
+    /* Tiles and independent estimators must agree on a single integer input grid.
+     * Scale the whole film before cutting tiles, then reconstruct after the merge. */
+    const DenoiseParams denoise = scene->integrator->get_denoise_params();
+    BufferParams &p = buffer_params_;
+    if (params.background && denoise.use && denoise.type == DENOISER_DLSS &&
+        denoise.dlss_progressive &&
+        !scene->film->get_use_deep_output() &&
+        !scene->has_shadow_catcher() && !p.full_x && !p.full_y &&
+        p.width == p.full_width && p.height == p.full_height &&
+        scene->dscene.data.film.pass_sample_count != PASS_UNUSED)
+    {
+      dlss_output_size_ = make_int2(p.width, p.height);
+      p.width = p.full_width = p.window_width = max(1, int(p.width / denoise.upscale_factor));
+      p.height = p.full_height = p.window_height = max(1, int(p.height / denoise.upscale_factor));
+      p.update_offset_stride();
+      const int2 input = make_int2(p.width, p.height);
+      const int2 core = dlss_core(input, dlss_output_size_, params.use_auto_tile ? params.tile_size : 0);
+      tile_manager_.reset_scheduling(p, core);
+      LOG_INFO << "DLSS raster " << input << " output " << dlss_output_size_
+               << " core " << core << " tiles " << tile_manager_.get_num_tiles();
+      LOG_DEBUG << "DLSS film " << p.width << "x" << p.height << " -> "
+                << dlss_output_size_.x << "x" << dlss_output_size_.y;
+    }
+    path_trace_->set_dlss_output_size(dlss_output_size_, params.use_auto_tile ? params.tile_size : 0);
     update_buffers_for_params();
 
     /* After reset make sure the tile manager is at the first big tile. */
@@ -582,7 +607,16 @@ RenderWork Session::run_update_for_next_iteration()
 
   /* Update denoiser settings. */
   {
-    const DenoiseParams denoise_params = scene->integrator->get_denoise_params();
+    DenoiseParams denoise_params = scene->integrator->get_denoise_params();
+    if (params.background && denoise_params.use && denoise_params.type == DENOISER_DLSS &&
+        (dlss_output_size_.x || tile_manager_.has_multiple_tiles() || scene->has_shadow_catcher() ||
+         buffer_params_.full_x || buffer_params_.full_y ||
+         buffer_params_.width != buffer_params_.full_width ||
+         buffer_params_.height != buffer_params_.full_height || scene->film->get_use_deep_output() ||
+         scene->dscene.data.film.pass_sample_count != PASS_UNUSED))
+    {
+      denoise_params.upscale_factor = 1.0f;
+    }
     path_trace_->set_denoiser_params(denoise_params);
   }
 
@@ -602,7 +636,7 @@ RenderWork Session::run_update_for_next_iteration()
     path_trace_->set_guiding_params(guiding_params, guiding_reset);
   }
 
-  const int render_samples = !photon_cache_enabled_ &&
+  const int render_samples = params.background && !photon_cache_enabled_ &&
                                      scene->dscene.data.film.photon_segment_stride &&
                                      scene->dscene.data.integrator.use_photon_caustics ?
                                  max(params.samples,
@@ -621,6 +655,12 @@ RenderWork Session::run_update_for_next_iteration()
   }
 
   while (have_tiles) {
+    /* Camera RR has its own clock even without auxiliary passes or tiles. */
+    if (params.background && dlss_output_size_.x && !params.use_sample_subset &&
+        !params.time_limit && (!photon_tile_sequential_ || photon_tile_second_))
+    {
+      render_scheduler_.set_limit_samples_per_update(path_trace_->dlss_samples_until_update());
+    }
     render_work = render_scheduler_.get_render_work();
     if (render_work) {
       break;
@@ -937,6 +977,7 @@ bool Session::delayed_reset_buffer_params()
   path_trace_->release_query_workspace();
 
   params = delayed_reset_.session_params;
+  dlss_output_size_ = make_int2(0, 0);
   path_trace_->reset_light_tracing();
   path_trace_->reset_vcm(params.vcm_paths, params.samples);
   buffer_params_ = delayed_reset_.buffer_params;
@@ -963,7 +1004,8 @@ void Session::update_buffers_for_params()
                           (split_estimator_motion_ ||
                            params.photon_order != SessionParams::PhotonOrder::SIMULTANEOUS);
   photon_before_native_ = !deep && params.photon_order != SessionParams::PhotonOrder::AFTER;
-  photon_cache_enabled_ = sequential && !deep && (params.use_photon_cache || params.use_auto_tile) &&
+  photon_cache_enabled_ = sequential && !deep &&
+                          (params.use_photon_cache || params.use_auto_tile) &&
                           scene->dscene.data.film.photon_segment_stride &&
                           scene->dscene.data.integrator.use_photon_caustics;
   photon_tile_sequential_ = sequential && !photon_cache_enabled_ &&
@@ -977,8 +1019,9 @@ void Session::update_buffers_for_params()
   photon_cache_completed_ = false;
   photon_native_time_limit_ = params.time_limit * 0.5;
   path_trace_->set_photon_cache_native(photon_cache_enabled_);
-  tile_manager_.set_force_file(photon_cache_enabled_);
-  const int samples = !photon_cache_enabled_ && scene->dscene.data.film.photon_segment_stride &&
+  tile_manager_.set_force_file(photon_cache_enabled_ || dlss_output_size_.x != 0);
+  const int samples = params.background && !photon_cache_enabled_ &&
+                              scene->dscene.data.film.photon_segment_stride &&
                               scene->dscene.data.integrator.use_photon_caustics ?
                           max(params.samples, scene->dscene.data.integrator.photon_samples) :
                           params.samples;
@@ -991,7 +1034,28 @@ void Session::update_buffers_for_params()
 
   /* Update for new state of scene and passes. */
   buffer_params_.update_passes(scene->passes);
-  tile_manager_.update(buffer_params_, scene.get());
+  /* Disk replay divides the public sample-count pass by this metadata value. The
+   * merged film uses camera counts, except for a photon-only sample subset. Keep
+   * the longer scheduling sequence separate from this normalization. */
+  BufferParams disk_params = buffer_params_;
+  if (dlss_output_size_.x && scene->dscene.data.film.photon_segment_stride &&
+      scene->dscene.data.integrator.use_photon_caustics)
+  {
+    const int native = scene->dscene.data.integrator.photon_native_samples;
+    const int offset = params.use_sample_subset ? params.sample_subset_offset : 0;
+    const int budget = offset < native ? native : scene->dscene.data.integrator.photon_samples;
+    disk_params.samples = params.use_sample_subset ?
+                              clamp(budget - offset, 1, max(1, params.sample_subset_length)) :
+                              max(1, budget);
+  }
+  tile_manager_.update(disk_params, scene.get());
+  if (dlss_output_size_.x && tile_manager_.get_num_tiles() > 1 &&
+      !params.time_limit && !params.use_sample_subset)
+  {
+    const int2 input = make_int2(buffer_params_.width, buffer_params_.height);
+    tile_manager_.set_dlss_overscan(dlss_margin(
+        input, dlss_output_size_, dlss_core(input, dlss_output_size_, params.tile_size)));
+  }
 
   /* Update temp directory on reset.
    * This potentially allows to finish the existing rendering with a previously configure
@@ -1184,7 +1248,7 @@ bool Session::update_scene(const bool reset_samples)
    *
    * NOTE: Unless reset was requested only allow increasing number of samples. */
   int sequence_samples = params.samples;
-  if (scene->integrator->get_use_photon_caustics() &&
+  if (params.background && scene->integrator->get_use_photon_caustics() &&
       scene->integrator->get_photon_caustics_separate_sampling() &&
       scene->integrator->get_photon_caustics_independent_samples() &&
       !scene->film->get_use_deep_output())
@@ -1204,8 +1268,15 @@ bool Session::update_scene(const bool reset_samples)
    * edge coverage after sorting deep hits by depth.
    * The separate photon film requests its own count passes. A previous render's
    * forced cache file must not change the pass layout after allocating these buffers. */
-  scene->film->set_use_sample_count(tile_manager_.get_num_tiles() > 1 ||
-                                    scene->film->get_use_deep_output());
+  /* Shrinking the raster can turn a scheduled multi-tile render into one tile.
+   * Keep its original count socket and stride until the merged film has been read. */
+  if (!dlss_output_size_.x) {
+    const DenoiseParams denoise = scene->integrator->get_denoise_params();
+    scene->film->set_use_sample_count((params.background && denoise.use &&
+                                       denoise.type == DENOISER_DLSS) ||
+                                      tile_manager_.get_num_tiles() > 1 ||
+                                      scene->film->get_use_deep_output());
+  }
 
   const bool reset = scene->need_reset(false);
 
@@ -1237,7 +1308,7 @@ void Session::update_status_time(bool show_pause, bool show_done)
   const int num_samples = render_scheduler_.get_num_samples();
 
   /* TIle. */
-  if (tile_manager_.has_multiple_tiles()) {
+  if (num_tiles > 1) {
     substatus = status_append(substatus,
                               string_printf("Rendered %d/%d Tiles", current_tile, num_tiles));
   }
@@ -1292,6 +1363,11 @@ void Session::collect_statistics(RenderStats *render_stats)
 /* --------------------------------------------------------------------
  * Full-frame on-disk storage.
  */
+
+bool Session::begin_dlss_animation_frame(const int frame, const string &key)
+{
+  return path_trace_->begin_dlss_animation_frame(frame, key);
+}
 
 void Session::set_full_buffer_state(std::shared_ptr<FullBufferState> state)
 {

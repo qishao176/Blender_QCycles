@@ -330,9 +330,9 @@ def enum_preview_denoiser(self, context):
 
 
 def enum_denoiser(self, context):
-    items = []
-    items += enum_optix_denoiser(self, context)
+    items = enum_optix_denoiser(self, context)
     items += enum_openimagedenoise_denoiser(self, context)
+    items += enum_dlss_denoiser(self, context)
     return items
 
 
@@ -471,17 +471,32 @@ def photon_render_order_items(self, context):
 
 def photon_render_order_get(self):
     value = self.get('photon_cache_order', 2 if self.caustics_method == 'LIGHT_TRACING' else 0)
-    return 0 if self.use_auto_tile and value == 2 else value
+    if self.use_auto_tile and value == 2:
+        return 0
+    return value
 
 
 def photon_render_order_set(self, value):
-    self['photon_cache_order'] = 0 if self.use_auto_tile and value == 2 else value
+    self['photon_cache_order'] = value
 
 
 def caustics_participation_update(self, context):
     # Persistent Data must reevaluate the owner's Cycles properties before the next render.
     owner = self.id_data
     owner.update_tag(refresh={'OBJECT'} if isinstance(owner, bpy.types.Object) else set())
+
+
+def dlss_preview_density_get(settings):
+    # Preserve the pixel count chosen by older .blend files until the slider is edited.
+    if "dlss_preview_density" in settings:
+        return settings["dlss_preview_density"]
+    return {'NONE': 100.0, 'QUALITY': 100.0 * 4 / 9, 'BALANCED': 33.64,
+            'PERFORMANCE': 25.0, 'ULTRA_PERFORMANCE': 100.0 / 9}.get(
+                settings.preview_denoising_upscale_quality, 33.64)
+
+
+def dlss_preview_density_set(settings, value):
+    settings["dlss_preview_density"] = value
 
 
 class CyclesRenderSettings(bpy.types.PropertyGroup):
@@ -596,6 +611,53 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         name="Denoise Preview on GPU",
         description="Perform denoising on GPU devices configured in the system tab in the user preferences. This is significantly faster than on CPU, but requires additional GPU memory. When large scenes need more GPU memory, this option can be disabled",
         default=True,
+    )
+    dlss_progressive: BoolProperty(
+        update=caustics_participation_update,
+        name="Progressive Accumulation",
+        description="Use real-time DLSS while navigating and accumulate samples when still. "
+                    "With this off, Light Edit restarts viewport sampling instead of reusing samples",
+        default=False,
+    )
+    dlss_reduce_navigation: BoolProperty(
+        update=caustics_participation_update,
+        name="Reduce Density During Navigation",
+        default=False,
+    )
+    dlss_navigation_density: FloatProperty(
+        update=caustics_participation_update,
+        name="Navigation Density", subtype='PERCENTAGE', min=1, max=100, default=15,
+    )
+    dlss_preview_density: FloatProperty(
+        update=caustics_participation_update,
+        name="Sampling Density", subtype='PERCENTAGE', min=1, max=100, default=33.64,
+        description="Percentage of output pixels traced per sample before DLSS reconstruction",
+        get=dlss_preview_density_get, set=dlss_preview_density_set,
+    )
+    dlss_render_density: FloatProperty(
+        name="Sampling Density", subtype='PERCENTAGE', min=1, max=100, default=100,
+        description="Percentage of output pixels traced per sample. Final renders always accumulate samples before DLSS reconstruction",
+    )
+    dlss_animation: BoolProperty(
+        name="DLSS Animation Rendering",
+        description="Reuse history across consecutive animation frames. Large jumps on the same camera are not detected. Render those shots separately or switch cameras",
+        default=False, options=set(),
+    )
+    dlss_animation_first_samples: IntProperty(
+        name="First Frame Samples",
+        description="Camera samples when starting an animation, changing cameras or skipping frames",
+        min=1, max=(1 << 24), default=64,
+    )
+    dlss_animation_next_samples: IntProperty(
+        name="Subsequent Frame Samples",
+        description="Camera samples for each consecutive frame with valid history. Increase for fast motion or newly visible detail",
+        min=1, max=(1 << 24), default=8,
+    )
+    dlss_denoise_passes: BoolProperty(
+        name="DLSS Denoise Passes",
+        description="Reconstruct lighting passes, light groups and LPE contributions using DLSS Combined. Deep EXR samples stay raw",
+        default=False,
+        update=caustics_participation_update,
     )
     preview_denoising_upscale_quality: EnumProperty(
         name="Viewport Denoising Upscale Quality",
@@ -767,15 +829,18 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         name="Reflective Caustics",
         description="Use reflective caustics, resulting in a brighter image (more noise but added realism)",
         default=True,
+        update=caustics_participation_update,
     )
 
     caustics_refractive: BoolProperty(
         name="Refractive Caustics",
         description="Use refractive caustics, resulting in a brighter image (more noise but added realism)",
         default=True,
+        update=caustics_participation_update,
     )
 
     caustics_method: EnumProperty(
+        update=caustics_participation_update,
         name="Shadow Caustics Method",
         translation_context=photon_caustics_context,
         description="Method for lights and objects with Shadow Caustics enabled",
@@ -919,7 +984,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
     use_photon_beam_continuity: BoolProperty(
         name="Previous Interface Continuity",
         translation_context=photon_caustics_context,
-        description="Weight regional neighbors by last-interface position, normal derivatives and scattering identity; adds an optional 48-byte record per emission slot",
+        description="Weight regional neighbors by last-interface position, normal derivatives and scattering identity. Uses 48 bytes per reserved record and GPU scratch lane",
         default=False,
     )
     photon_reconstruction_filter: EnumProperty(
@@ -963,6 +1028,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
 
     photon_caustics_separate_sampling: BoolProperty(
         name="Separate Photon Sampling",
+        update=caustics_participation_update,
         translation_context=photon_caustics_context,
         description="Sample ordinary lighting and caustics separately, then combine their normalized estimates",
         default=True,
@@ -970,6 +1036,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
 
     photon_caustics_sampling_budget: EnumProperty(
         name="Photon Sampling Budget",
+        update=caustics_participation_update,
         translation_context=photon_caustics_context,
         items=(
             ('SHARED', "Shared Maximum Samples", "Use the native maximum sample count for both estimators", 0),
@@ -980,6 +1047,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
 
     photon_caustics_samples: IntProperty(
         name="Maximum Photon Samples",
+        update=caustics_participation_update,
         translation_context=photon_caustics_context,
         description="Maximum camera samples for Photon or maximum light rounds for Light Tracing",
         min=1, max=16777216, soft_max=4096, default=256,
@@ -990,7 +1058,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         translation_context=photon_caustics_context,
         description="Number of light paths attempted in each emission round. "
         "More photons reduce noise at the cost of tracing and gathering time",
-        min=1024, max=4 * 1024 * 1024, soft_max=262144,
+        min=1024, max=0x1fffffff, soft_max=262144,  # PHOTON_MAX_EMISSIONS
         default=65536,
     )
 
@@ -1612,7 +1680,34 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         min=0, max=1024,
     )
 
+    # Display the effective final-render policy without overwriting the saved or viewport settings.
+    ui_dlss_tiling: BoolProperty(
+        name="Use Tiling", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: False,
+        description="DLSS needs a single history for the whole frame. Turn off render DLSS to use tiling",
+    )
+    ui_dlss_tile_size: IntProperty(
+        name="Tile Size", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: self.tile_size,
+        description="DLSS needs a single history for the whole frame. Turn off render DLSS to use tiling",
+    )
+    ui_dlss_separate: BoolProperty(
+        name="Separate Caustic Sampling", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: False,
+        description="DLSS samples caustics with the scene using the camera sample limit. Turn off render DLSS to sample separately",
+    )
+    ui_tiled_separate: BoolProperty(
+        name="Separate Caustic Sampling", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: True,
+        description="Tiling computes caustics separately once for the whole frame and shares the cache across tiles. Turn off tiling to change this",
+    )
+    ui_dlss_cache: BoolProperty(
+        name="Use Photon Cache", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: False,
+        description="DLSS samples photons with the scene and does not use a separate full-frame photon cache",
+    )
+    ui_dlss_order: EnumProperty(
+        name="Render Calculation Order", translation_context="CyclesPhotonCaustics",
+        description="DLSS samples caustics and the scene together. Turn off render DLSS to change the order",
+        items=_PHOTON_RENDER_ORDERS, options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: 2,
+    )
     use_auto_tile: BoolProperty(
+        update=caustics_participation_update,
         name="Use Tiling",
         translation_context="CyclesPhotonCaustics",
         description="Render large images in tiles to reduce render buffer memory",
@@ -1628,6 +1723,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         name="Render Calculation Order",
         translation_context="CyclesPhotonCaustics",
         items=photon_render_order_items,
+        update=caustics_participation_update,
         get=photon_render_order_get,
         set=photon_render_order_set,
     )

@@ -197,6 +197,7 @@ class Session {
   /* Read given full-frame file from disk, perform needed processing and write it to the software
    * via the write callback. */
   void set_full_buffer_state(std::shared_ptr<FullBufferState> state);
+  bool begin_dlss_animation_frame(int frame, const string &key);
   void process_full_buffer_from_disk(string_view filename);
 
  protected:
@@ -293,6 +294,7 @@ class Session {
 
   TileManager tile_manager_;
   BufferParams buffer_params_;
+  int2 dlss_output_size_ = make_int2(0, 0);
 
   /* Manages when image cache eviction happens. */
   CacheEvictionManager eviction_manager_;

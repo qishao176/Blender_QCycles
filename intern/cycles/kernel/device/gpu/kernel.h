@@ -83,12 +83,14 @@ ccl_gpu_kernel_postfix
 /* The host launches this prepass before camera paths use the borrowed SoA slots.
  * CUDA uses the ordinary inline BVH; OptiX retains its separate raygen entry point. */
 ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
-    ccl_gpu_kernel_signature(integrator_photon_caustics_emit)
+    ccl_gpu_kernel_signature(integrator_photon_caustics_emit, const int offset, const int count)
 {
   const uint photon_index = ccl_gpu_global_id_x();
-  if (photon_index < kernel_integrator_state.photon_caustics_capacity) {
-    integrator_photon_caustics_emit(
-        nullptr, photon_index, photon_index, kernel_integrator_state.photon_caustics_iteration);
+  if (photon_index < uint(count)) {
+    integrator_photon_caustics_emit(nullptr,
+                                   photon_index,
+                                   uint(offset) + photon_index,
+                                   kernel_integrator_state.photon_caustics_iteration);
   }
 }
 ccl_gpu_kernel_postfix

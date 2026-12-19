@@ -303,8 +303,15 @@ static bool configure_image_spec_from_buffer(ImageSpec *image_spec,
     DCHECK_GT(tile_size.x, 0);
     DCHECK_GT(tile_size.y, 0);
 
-    image_spec->tile_width = min(TileManager::IMAGE_TILE_SIZE, tile_size.x);
-    image_spec->tile_height = min(TileManager::IMAGE_TILE_SIZE, tile_size.y);
+    const auto file_tile = [](int span) {
+      int n = min(TileManager::IMAGE_TILE_SIZE, span);
+      while (span % n) {
+        --n;
+      }
+      return n;
+    };
+    image_spec->tile_width = file_tile(tile_size.x);
+    image_spec->tile_height = file_tile(tile_size.y);
   }
 
   return true;
@@ -366,9 +373,16 @@ void TileManager::update(const BufferParams &params, const Scene *scene)
   if (has_multiple_tiles()) {
     /* TODO(sergey): Proper Error handling, so that if configuration has failed we don't attempt to
      * write to a partially configured file. */
-    configure_image_spec_from_buffer(&write_state_.image_spec, buffer_params_, tile_size_);
-
     const DenoiseParams denoise_params = scene->integrator->get_denoise_params();
+    /* A full-frame DLSS replay is a single write starting at (0, 0). OIIO pads
+     * its two outer edges, so no internal boundary needs to divide the raster.
+     * Otherwise a 362px input produces thousands of 2px EXR blocks. */
+    const int2 storage_tile = denoise_params.use && denoise_params.type == DENOISER_DLSS &&
+                                      get_num_tiles() == 1 ?
+                                  make_int2(IMAGE_TILE_SIZE, IMAGE_TILE_SIZE) :
+                                  tile_size_;
+    configure_image_spec_from_buffer(&write_state_.image_spec, buffer_params_, storage_tile);
+
     const AdaptiveSampling adaptive_sampling = scene->integrator->get_adaptive_sampling();
 
     node_to_image_spec_atttributes(

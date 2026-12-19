@@ -436,7 +436,7 @@ PassAccessor::PassAccessInfo PathTraceWork::get_display_pass_access_info(PassMod
     return display_name.empty() ? params.get_actual_display_pass(film_->get_display_pass(), mode) :
                                   params.get_actual_display_pass(buffer_name, mode);
   };
-  const BufferPass *display_pass = !lpe_preview->pass.empty() ?
+  const BufferPass *display_pass = pass_mode == PassMode::NOISY && !lpe_preview->pass.empty() ?
                                       params.find_pass(lpe_preview->pass.string()) :
                                       find_display_pass(pass_mode);
   if (!display_pass && lpe_preview->pass.empty()) {
@@ -452,6 +452,8 @@ PassAccessor::PassAccessInfo PathTraceWork::get_display_pass_access_info(PassMod
    * global direct/color pass when showing a raw group lobe. */
   PassAccessor::PassAccessInfo pass_access_info(*display_pass);
   for (const auto &term : lpe_preview->terms) {
+    /* DLSS has already applied these terms at input resolution. */
+    if (pass_mode == PassMode::DENOISED) break;
     if (lpe_preview->combined && display_pass->type != PASS_COMBINED) break;
     const BufferPass *input = params.find_pass(term.pass.string());
     if (!input || input->offset == PASS_UNUSED) return PassAccessor::PassAccessInfo();

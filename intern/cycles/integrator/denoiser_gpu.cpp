@@ -390,6 +390,9 @@ void DenoiserGPU::denoise_color_read(const DenoiseContext &context, const Denois
   pass_access_info.type = pass.type;
   pass_access_info.mode = PassMode::NOISY;
   pass_access_info.offset = pass.noisy_offset;
+  if (preview_color_ && pass.type == PASS_COMBINED) {
+    pass_access_info.lpe_terms = preview_color_->lpe_terms;
+  }
 
   /* Denoiser operates on passes which are used to calculate the approximation, and is never used
    * on the approximation. The latter is not even possible because OptiX does not support

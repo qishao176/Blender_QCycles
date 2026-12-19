@@ -9822,12 +9822,17 @@ static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 
   static const EnumPropertyItem modes[] = {
-      {NODE_LPE_EVENT_PATH_COUNT, "PATH_COUNT", 0, "Whole Path Count",
-       "Filter the entire selected path by an exact event count"},
-      {NODE_LPE_EVENT_PATH_PRESENCE, "PATH_PRESENCE", 0, "Whole Path Presence",
+      {NODE_LPE_EVENT_PATH_COUNT, "PATH_COUNT", 0, "Path Event Count",
+       "Count the selected event anywhere between the light and camera, even when other events intervene"},
+      {NODE_LPE_EVENT_PATH_SEGMENT, "PATH_SEGMENT", 0, "Scattering to Camera",
+       "After the last selected object or material, every remaining scattering step toward the camera must match"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem count_modes[] = {
+      {NODE_LPE_COUNT_EXACT, "EXACT", 0, "Exact Count",
+       "Match exactly this many occurrences on the entire path. Set zero to exclude the event"},
+      {NODE_LPE_COUNT_AT_LEAST_ONCE, "AT_LEAST_ONCE", 0, "At Least Once",
        "Require the event at least once anywhere along the selected path, allowing other events"},
-      {NODE_LPE_EVENT_PATH_SEGMENT, "PATH_SEGMENT", 0, "Path Segment",
-       "Match consecutive scattering events after the selected path, toward the camera"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem scattering[] = {
@@ -9841,8 +9846,10 @@ static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
       {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem repetitions[] = {
-      {0, "ZERO_OR_MORE", 0, "Zero or More", "Include the selected path with no extra scattering"},
-      {1, "ONE_OR_MORE", 0, "One or More", "Require at least one extra scattering event"},
+      {0, "ZERO_OR_MORE", 0, "Allow Direct View",
+       "Include paths that reach the camera directly, as well as paths with matching extra scattering"},
+      {1, "ONE_OR_MORE", 0, "Require Further Scattering",
+       "Exclude direct views. At least one scattering step must follow the selection and every step must match"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   RNA_def_struct_sdna_from(srna, "NodeLPE", "storage");
@@ -9850,14 +9857,18 @@ static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_enum_items(prop, modes);
   RNA_def_property_ui_text(prop, "Mode", "Where to apply the event filter");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  prop = RNA_def_property(srna, "count_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, count_modes);
+  RNA_def_property_ui_text(prop, "Condition", "How to test the number of events on the entire path");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
   prop = RNA_def_property(srna, "segment_event", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, scattering);
-  RNA_def_property_ui_text(prop, "Event", "Scattering event allowed at every step of the segment");
+  RNA_def_property_ui_text(prop, "Event", "Scattering allowed at every step between the selection and the camera");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
   prop = RNA_def_property(srna, "segment_repetition", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "segment_minimum");
   RNA_def_property_enum_items(prop, repetitions);
-  RNA_def_property_ui_text(prop, "Repetitions", "How many consecutive scattering events to match");
+  RNA_def_property_ui_text(prop, "Direct View", "Whether the selection can reach the camera without further scattering");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 

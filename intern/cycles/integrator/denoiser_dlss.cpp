@@ -10,7 +10,13 @@
 
 #  include "device/cuda/device_impl.h"
 
+#  include "session/dlss_tile.h"
 #  include "util/path.h"
+#  include "util/log.h"
+#  include "util/progress.h"
+#  include "util/scoped_defer.h"
+#  include "util/task.h"
+#  include "util/tbb.h"
 
 #  define NVSDK_NGX_HEADER_ONLY
 #  include <nvsdk_ngx.h>
@@ -146,6 +152,14 @@ DLSSDenoiser::~DLSSDenoiser()
 
 bool DLSSDenoiser::is_device_supported(const DeviceInfo &device)
 {
+  if (device.type == DEVICE_MULTI) {
+    for (const auto &sub : device.multi_devices) {
+      if ((sub.denoisers & DENOISER_DLSS) && is_device_supported(sub)) {
+        return true;
+      }
+    }
+    return false;
+  }
   if (device.type != DEVICE_CUDA && device.type != DEVICE_OPTIX) {
     return false;
   }
@@ -185,10 +199,301 @@ bool DLSSDenoiser::is_device_supported(const DeviceInfo &device)
   }
 }
 
+bool DLSSDenoiser::reconstruct_preview(const BufferParams &src,
+                                       const BufferParams &dst,
+                                       RenderBuffers *buffers,
+                                       const int samples,
+                                       const float2 jitter,
+                                       const PassAccessor::PassAccessInfo &edits,
+                                       const bool changed)
+{
+  preview_color_ = &edits;
+  edit_changed_ = changed;
+  SCOPED_DEFER({
+    preview_color_ = nullptr;
+    edit_changed_ = false;
+  });
+  return denoise_buffer(src, dst, buffers, samples, false, jitter);
+}
+
+bool DLSSDenoiser::reconstruct_film(RenderBuffers &film,
+                                    const int2 size,
+                                    const int tile_size,
+                                    vector<float4> &rgba,
+                                    Progress *progress,
+                                    const string_view input_pass)
+{
+  const BufferParams &src = film.params;
+  const BufferPass *input_buffer_pass = input_pass == "Combined" ?
+                                            src.find_pass(PASS_COMBINED, PassMode::NOISY) :
+                                            src.find_pass(input_pass);
+  if (input_pass != "Combined" &&
+      (!input_buffer_pass || input_buffer_pass->mode != PassMode::NOISY ||
+       input_buffer_pass->offset == PASS_UNUSED ||
+       input_buffer_pass->get_info().num_components != 3))
+  {
+    LOG_INFO << "DLSS pass probe input unavailable " << input_pass << " found "
+             << (input_buffer_pass != nullptr) << " mode "
+             << (input_buffer_pass ? int(input_buffer_pass->mode) : -1) << " offset "
+             << (input_buffer_pass ? input_buffer_pass->offset : PASS_UNUSED) << " channels "
+             << (input_buffer_pass ? input_buffer_pass->get_info().num_components : 0);
+  }
+  if (input_pass != "Combined") {
+    for (const BufferPass &pass : src.passes) {
+      LOG_INFO << "DLSS pass probe available " << pass.name << " mode " << int(pass.mode)
+               << " type " << int(pass.type) << " offset " << pass.offset << " channels "
+               << pass.get_info().num_components;
+    }
+  }
+  if (src.full_x || src.full_y || src.width < 1 || src.height < 1 ||
+      src.width > size.x || src.height > size.y ||
+      film.buffer.size() < size_t(src.width) * src.height * src.pass_stride ||
+      src.get_pass_offset(PASS_COMBINED, PassMode::DENOISED) == PASS_UNUSED ||
+      !input_buffer_pass || input_buffer_pass->mode != PassMode::NOISY ||
+      input_buffer_pass->offset == PASS_UNUSED ||
+      (input_pass != "Combined" && input_buffer_pass->get_info().num_components != 3) ||
+      (input_pass == "Combined" && get_actual_display_pass_type(src) != PASS_COMBINED))
+  {
+    return false;
+  }
+  BufferParams packed;
+  vector<int> offsets;
+  if (!pack_layout(src, packed, offsets, input_pass)) {
+    LOG_INFO << "DLSS pass probe layout unavailable " << input_pass;
+    return false;
+  }
+
+  const int2 raster = make_int2(src.width, src.height);
+  const int2 core = dlss_core(raster, size, tile_size);
+  const int margin = dlss_margin(raster, size, core);
+  LOG_INFO << "DLSS grid " << divide_up(src.width, core.x) << "x" << divide_up(src.height, core.y)
+           << " input core " << core << " margin " << margin;
+  RenderBuffers input(denoiser_device_);
+  vector<float4> tile;
+  rgba.clear();
+  for (int y0 = 0; y0 < src.height; y0 += core.y) {
+    for (int x0 = 0; x0 < src.width; x0 += core.x) {
+      if (progress && progress->get_cancel()) {
+        return false;
+      }
+      const int x1 = min(x0 + core.x, src.width), y1 = min(y0 + core.y, src.height);
+      const int sx = max(0, x0 - margin), sy = max(0, y0 - margin);
+      const int ex = min(src.width, x1 + margin), ey = min(src.height, y1 + margin);
+      const int w = ex - sx, h = ey - sy;
+      const int2 extent = make_int2(dlss_boundary(ex, src.width, size.x) -
+                                        dlss_boundary(sx, src.width, size.x),
+                                    dlss_boundary(ey, src.height, size.y) -
+                                        dlss_boundary(sy, src.height, size.y));
+      packed.full_width = packed.window_width = packed.width = w;
+      packed.full_height = packed.window_height = packed.height = h;
+      packed.window_x = packed.window_y = 0;
+      packed.update_offset_stride();
+      input.reset(packed);
+      if (!input.buffer.data()) {
+        return false;
+      }
+      parallel_for(0, h, [&](const int y) {
+        const float *p = film.buffer.data() + (size_t(sy + y) * src.width + sx) * src.pass_stride;
+        float *q = input.buffer.data() + size_t(y) * w * packed.pass_stride;
+        for (int x = 0; x < w; ++x, p += src.pass_stride, q += packed.pass_stride) {
+          for (size_t k = 0; k < offsets.size(); ++k) {
+            q[k] = offsets[k] == PASS_UNUSED ? 0.0f : p[offsets[k]];
+          }
+        }
+      });
+      if (!reconstruct_tile(input, extent, tile)) {
+        return false;
+      }
+      if (core == raster) {
+        rgba.swap(tile);
+        return true;
+      }
+      merge_tile(tile, raster, size, make_int2(x0, y0), make_int2(x1, y1), margin, rgba);
+    }
+  }
+  return true;
+}
+
+/* Use the same half-open raster for the live and deferred paths. The two
+ * ramps at each internal edge sum to one. Never fold external padding back
+ * into the image or change the normalization of the raw Film. */
+void DLSSDenoiser::merge_tile(const vector<float4> &tile,
+                               const int2 input,
+                               const int2 output,
+                               const int2 origin,
+                               const int2 end,
+                               const int margin,
+                               vector<float4> &rgba)
+{
+  if (rgba.empty()) {
+    rgba.assign(size_t(output.x) * output.y, zero_float4());
+  }
+  const auto project = [&](int2 p) {
+    return make_int2(dlss_boundary(clamp(p.x, 0, input.x), input.x, output.x),
+                     dlss_boundary(clamp(p.y, 0, input.y), input.y, output.y));
+  };
+  const int2 d = make_int2(margin, margin);
+  const int2 start = project(origin - d), stop = project(end + d);
+  const int2 a = project(origin), b = project(end);
+  const int feather = min(12, min(int(int64_t(margin) * output.x / input.x),
+                                  int(int64_t(margin) * output.y / input.y)) / 2);
+  const auto ramp = [&](int x, int low, int high, int total) {
+    if (!feather) {
+      return 1.0f;
+    }
+    const int edge = min(low ? x - low : feather, high < total ? high - 1 - x : feather);
+    return min(1.0f, (float(edge + feather) + 0.5f) / (2 * feather));
+  };
+  LOG_DEBUG << "DLSS region " << a << " to " << b << " context " << start << " to " << stop
+            << " feather " << feather;
+  assert(tile.size() == size_t(stop.x - start.x) * (stop.y - start.y));
+  parallel_for(max(0, a.y - feather), min(output.y, b.y + feather), [&](int y) {
+    const float wy = ramp(y, a.y, b.y, output.y);
+    for (int x = max(0, a.x - feather); x < min(output.x, b.x + feather); ++x) {
+      const float weight = wy * ramp(x, a.x, b.x, output.x);
+      rgba[size_t(y) * output.x + x] +=
+          tile[size_t(y - start.y) * (stop.x - start.x) + x - start.x] * weight;
+    }
+  });
+}
+
+/* Copy only Combined and its camera features, never raw estimator segments or AOVs. */
+bool DLSSDenoiser::pack_layout(const BufferParams &src,
+                               BufferParams &packed,
+                               vector<int> &offsets,
+                               const string_view input_pass)
+{
+  const BufferPass *output = src.find_pass(PASS_COMBINED, PassMode::DENOISED);
+  const BufferPass *input_buffer_pass = input_pass == "Combined" ?
+                                            src.find_pass(PASS_COMBINED, PassMode::NOISY) :
+                                            src.find_pass(input_pass);
+  if (!output || output->offset == PASS_UNUSED || !input_buffer_pass ||
+      input_buffer_pass->offset == PASS_UNUSED || input_buffer_pass->mode != PassMode::NOISY ||
+      (input_pass != "Combined" && input_buffer_pass->get_info().num_components != 3) ||
+      (input_pass == "Combined" && get_actual_display_pass_type(src) != PASS_COMBINED))
+  {
+    return false;
+  }
+  packed = src;
+  packed.passes.clear();
+  offsets.clear();
+  for (const PassType type : {PASS_COMBINED, PASS_DENOISING_ALBEDO,
+                              PASS_DENOISING_SPECULAR_ALBEDO, PASS_DENOISING_NORMAL,
+                              PASS_DENOISING_ROUGHNESS, PASS_DENOISING_DEPTH,
+                              PASS_DENOISING_BACKWARD_MOTION, PASS_DENOISING_SPECULAR_MOTION,
+                              PASS_SAMPLE_COUNT})
+  {
+    const BufferPass *pass = type == PASS_COMBINED ? input_buffer_pass :
+                                                     src.find_pass(type, PassMode::NOISY);
+    if (!pass || pass->offset == PASS_UNUSED) {
+      if (type == PASS_SAMPLE_COUNT) {
+        continue;
+      }
+      return false;
+    }
+    packed.passes.push_back(*pass);
+    if (type == PASS_COMBINED) {
+      /* Pack the requested contribution as the color signal while preserving camera guides.
+       * NGX still sees its expected Combined input slot. */
+      packed.passes.back().type = PASS_COMBINED;
+      packed.passes.back().name = ustring("Combined");
+      packed.passes.back().lightgroup = ustring();
+    }
+    packed.passes.back().offset = int(offsets.size());
+    for (int c = 0; c < pass->get_info().num_components; ++c) {
+      offsets.push_back(pass->offset + c);
+    }
+    if (type == PASS_COMBINED && pass->get_info().num_components == 3) {
+      /* Contribution passes are RGB. Supply opaque alpha in DLSS's RGBA Combined slot. */
+      offsets.push_back(PASS_UNUSED);
+    }
+  }
+  packed.passes.push_back(*output);
+  packed.passes.back().offset = int(offsets.size());
+  packed.update_passes();
+  if (packed.pass_stride != int(offsets.size()) + 4) {
+    LOG_INFO << "DLSS pass probe stride mismatch " << input_pass << " packed "
+             << packed.pass_stride << " expected " << offsets.size() + 4;
+    return false;
+  }
+  return true;
+}
+
+bool DLSSDenoiser::reconstruct_tile(RenderBuffers &input,
+                                   const int2 size,
+                                   vector<float4> &rgba,
+                                   const bool continue_history,
+                                   const bool readback,
+                                   const int resident_samples,
+                                   const float2 jitter)
+{
+  /* A single local GPU already owns the camera Film. Use its denoised scratch slot
+   * directly, including for overscan, without a host round trip through all AOVs. */
+  BufferParams src = input.params;
+  DenoisePass pass(PASS_COMBINED, src);
+  if (resident_samples != 0) {
+    if (resident_samples < 1 || src.stride != src.width || pass.denoised_offset < 0 ||
+        pass.noisy_offset < 0 || pass.noisy_offset > src.pass_stride - 4)
+    {
+      return false;
+    }
+    src.samples = resident_samples;
+    src.full_x = src.full_y = src.window_x = src.window_y = 0;
+    src.full_width = src.window_width = src.width;
+    src.full_height = src.window_height = src.height;
+    src.update_offset_stride();
+  }
+  BufferParams dst = src;
+  dst.full_width = dst.window_width = dst.width = size.x;
+  dst.full_height = dst.window_height = dst.height = size.y;
+  dst.update_offset_stride();
+
+  if (resident_samples == 0) {
+    denoiser_queue_->copy_to_device(input.buffer);
+  }
+  /* The scheduler uses scale 1 for an already reduced Film. Select SR just as
+   * at deferred replay, without changing the PT resolution divider. */
+  DenoiseParams settings = params_;
+  if (settings.upscale_factor == 1.0f && (size.x > src.width || size.y > src.height)) {
+    settings.upscale_factor = max(float(size.x) / src.width, float(size.y) / src.height);
+  }
+  DenoiseContext context(denoiser_device_, settings, src, dst, &input,
+                         max(1, src.samples), false, make_float2(0.0f));
+  if (!denoise_ensure(context) || !denoise_filter_guiding_preprocess(context)) {
+    return false;
+  }
+  denoise_color_read(context, pass);
+  if (!denoise_filter_color_preprocess(context, pass) ||
+      !evaluate(context, pass, params_.dlss_progressive && !continue_history, jitter) ||
+      !denoiser_queue_->synchronize())
+  {
+    return false;
+  }
+  if (!readback) {
+    return true;
+  }
+  /* NGX returns normalized RGBA. Do not multiply it by a sample count from another
+   * pixel or allocate a second, output-sized copy of every raw pass. */
+  CUDADevice *cuda = static_cast<CUDADevice *>(denoiser_device_);
+  const CUDAContextScope scope(cuda);
+  rgba.resize(size_t(size.x) * size.y);
+  CUDA_MEMCPY2D copy = {};
+  copy.srcMemoryType = CU_MEMORYTYPE_ARRAY;
+  copy.srcArray = static_cast<CUarray>(tex_output_.array);
+  copy.dstMemoryType = CU_MEMORYTYPE_HOST;
+  copy.dstHost = rgba.data();
+  copy.dstPitch = copy.WidthInBytes = size_t(size.x) * sizeof(float4);
+  copy.Height = size.y;
+  cuda_device_assert(cuda, cuMemcpy2D(&copy));
+  return !cuda->have_error();
+}
+
 bool DLSSDenoiser::denoise_create_if_needed(DenoiseContext &context)
 {
   const bool recreate_denoiser = last_width_ != context.denoised_buffer_params.width ||
                                  last_height_ != context.denoised_buffer_params.height ||
+                                 last_input_width_ != context.buffer_params.width ||
+                                 last_input_height_ != context.buffer_params.height ||
                                  last_upscale_factor_ != context.denoise_params.upscale_factor;
   if (handle_ != nullptr && !recreate_denoiser) {
     return true;
@@ -301,6 +606,8 @@ bool DLSSDenoiser::denoise_create_if_needed(DenoiseContext &context)
 
   last_width_ = context.denoised_buffer_params.width;
   last_height_ = context.denoised_buffer_params.height;
+  last_input_width_ = context.buffer_params.width;
+  last_input_height_ = context.buffer_params.height;
   last_upscale_factor_ = context.denoise_params.upscale_factor;
 
   return !cuda_device->have_error();
@@ -347,6 +654,34 @@ bool DLSSDenoiser::denoise_filter_color_postprocess(const DenoiseContext &contex
 
   /* Output params. */
   const BufferParams &buffer_params = context.denoised_buffer_params;
+
+  /* Test-only readback before the display transform. This path is used by
+   * progressive viewport rendering, not the deferred F12 reconstruction. */
+  if (const char *capture = getenv("CYCLES_DLSS_TEST_VIEWPORT_RGBA")) {
+    const char *sample = getenv("CYCLES_DLSS_TEST_VIEWPORT_SAMPLE");
+    if (sample && atoi(sample) == context.num_samples && params_.dlss_progressive &&
+        pass.type == PASS_COMBINED && denoiser_queue_->synchronize())
+    {
+      CUDADevice *cuda = static_cast<CUDADevice *>(denoiser_device_);
+      const CUDAContextScope scope(cuda);
+      vector<float4> pixels(size_t(buffer_params.width) * buffer_params.height);
+      CUDA_MEMCPY2D copy = {};
+      copy.srcMemoryType = CU_MEMORYTYPE_ARRAY;
+      copy.srcArray = static_cast<CUarray>(tex_output_.array);
+      copy.dstMemoryType = CU_MEMORYTYPE_HOST;
+      copy.dstHost = pixels.data();
+      copy.dstPitch = copy.WidthInBytes = size_t(buffer_params.width) * sizeof(float4);
+      copy.Height = buffer_params.height;
+      if (cuMemcpy2D(&copy) == CUDA_SUCCESS) {
+        if (FILE *f = path_fopen(capture, "wb")) {
+          const size_t written = fwrite(pixels.data(), sizeof(float4), pixels.size(), f);
+          fclose(f);
+          LOG_INFO << "DLSS viewport test pixels " << written << " exposure "
+                   << buffer_params.exposure;
+        }
+      }
+    }
+  }
 
   const int work_size = buffer_params.width * buffer_params.height;
 
@@ -415,6 +750,16 @@ bool DLSSDenoiser::denoise_filter_guiding_preprocess(DenoiseContext &context)
 
 bool DLSSDenoiser::denoise_run(const DenoiseContext &context, const DenoisePass &pass)
 {
+  /* Progressive viewport input is a centered accumulation. */
+  return evaluate(context, pass, params_.dlss_progressive,
+                  params_.dlss_progressive ? make_float2(0.0f) : context.pixel_jitter);
+}
+
+bool DLSSDenoiser::evaluate(const DenoiseContext &context,
+                           const DenoisePass &pass,
+                           const bool reset_history,
+                           const float2 jitter)
+{
   if (pass.type != get_actual_display_pass_type(context.buffer_params)) {
     return true;
   }
@@ -427,10 +772,12 @@ bool DLSSDenoiser::denoise_run(const DenoiseContext &context, const DenoisePass 
   CUDADevice *const cuda_device = static_cast<CUDADevice *>(denoiser_device_);
   const CUDAContextScope scope(cuda_device);
 
-  params->Set(NVSDK_NGX_Parameter_Reset, 0);
-
-  params->Set(NVSDK_NGX_Parameter_Jitter_Offset_X, context.pixel_jitter.x);
-  params->Set(NVSDK_NGX_Parameter_Jitter_Offset_Y, context.pixel_jitter.y);
+  const bool progressive = params_.dlss_progressive;
+  const bool edited = preview_color_ != nullptr;
+  const bool reset = reset_history || edit_changed_ || previous_edited_ != edited;
+  params->Set(NVSDK_NGX_Parameter_Reset, reset ? 1 : 0);
+  params->Set(NVSDK_NGX_Parameter_Jitter_Offset_X, jitter.x);
+  params->Set(NVSDK_NGX_Parameter_Jitter_Offset_Y, jitter.y);
 
   params->Set(NVSDK_NGX_Parameter_Color, &tex_color_.texture_handle);
   params->Set(NVSDK_NGX_Parameter_Depth, &tex_depth_.texture_handle);
@@ -450,10 +797,20 @@ bool DLSSDenoiser::denoise_run(const DenoiseContext &context, const DenoisePass 
   params->Set(NVSDK_NGX_Parameter_DLSS_Indicator_Invert_Y_Axis, 1);
 
   const NVSDK_NGX_Result result = NVSDK_NGX_CUDA_EvaluateFeature(handle_, params, nullptr);
+  previous_edited_ = edited;
 
   NVSDK_NGX_CUDA_DestroyParameters(params);
 
-  return NVSDK_NGX_SUCCEED(result);
+  LOG_DEBUG << "DLSS RR " << (progressive ? "progressive" : "realtime") << " "
+            << context.num_samples << " spp " << context.buffer_params.width << "x"
+            << context.buffer_params.height << " -> " << context.denoised_buffer_params.width
+            << "x" << context.denoised_buffer_params.height << " result " << int(result)
+            << " reset " << reset << " scale " << context.denoise_params.upscale_factor;
+  if (NVSDK_NGX_FAILED(result)) {
+    set_error("DLSS Ray Reconstruction failed. Try increasing sampling density.");
+    return false;
+  }
+  return true;
 }
 
 CCL_NAMESPACE_END

@@ -7,8 +7,11 @@
 #include "DEG_depsgraph_query.hh"
 #include "RE_pipeline.h"
 #include "blender/lpe.h"
+#include "blender/util.h"
+#include "session/dlss_tile.h"
 #include "scene/bake.h"
 #include "scene/film.h"
+#include "scene/integrator.h"
 #include "scene/scene.h"
 
 #include "BLI_listbase.hh"
@@ -79,8 +82,19 @@ bool BlenderOutputDriver::update_render_tile(const Tile &tile)
   /* Don't highlight full-frame tile. */
   if (!(tile.size == tile.full_size)) {
     RE_engine_tile_highlight_clear_all(&b_engine_);
-    RE_engine_tile_highlight_set(
-        &b_engine_, tile.offset.x, tile.offset.y, tile.size.x, tile.size.y, true);
+    int2 offset = tile.offset, size = tile.size;
+    if (scene_.integrator->get_use_denoise() &&
+        scene_.integrator->get_denoiser_type() == DENOISER_DLSS &&
+        !(b_scene_.r.mode & blender::R_BORDER) && tile.full_size.x && tile.full_size.y)
+    {
+      const auto boundary = [&](int2 p) {
+        return make_int2(dlss_boundary(p.x, tile.full_size.x, render_resolution_x(b_scene_.r)),
+                         dlss_boundary(p.y, tile.full_size.y, render_resolution_y(b_scene_.r)));
+      };
+      offset = boundary(tile.offset);
+      size = boundary(tile.offset + tile.size) - offset;
+    }
+    RE_engine_tile_highlight_set(&b_engine_, offset.x, offset.y, size.x, size.y, true);
   }
 
   return false;

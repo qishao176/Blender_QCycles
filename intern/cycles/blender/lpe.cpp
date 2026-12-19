@@ -45,9 +45,12 @@ namespace {
 
 bool lpe_is_path_presence(const blender::bNode &node)
 {
-  return STREQ(node.idname, "LPENodeEvent") && node.storage &&
-         static_cast<const blender::NodeLPE *>(node.storage)->mode ==
-             blender::NODE_LPE_EVENT_PATH_PRESENCE;
+  if (!STREQ(node.idname, "LPENodeEvent") || !node.storage) {
+    return false;
+  }
+  const auto &settings = *static_cast<const blender::NodeLPE *>(node.storage);
+  return settings.mode == blender::NODE_LPE_EVENT_PATH_COUNT &&
+         settings.count_mode == blender::NODE_LPE_COUNT_AT_LEAST_ONCE;
 }
 
 int event_for_socket(const blender::bNodeSocket &socket)
@@ -674,6 +677,7 @@ bool rebind_lpe_program(LPEGraph &graph, const LPEProgram &sampled,
   graph.program->sampling_bindings = sampled.sampling_bindings;
   graph.program->shadow_preview = sampled.shadow_preview;
   graph.program->sample_clamped = sampled.sample_clamped;
+  graph.program->resample_light_edits = sampled.resample_light_edits;
   return update_lpe_edit_terms(*graph.program, tree, error, clamp_missing);
 }
 
@@ -973,7 +977,10 @@ static std::set<string> budget_light_instances(const blender::bNode &source,
   return result;
 }
 
-LPESecondPhase lpe_second_phase(const blender::Scene &scene, const bool preview, const bool deep_output)
+LPESecondPhase lpe_second_phase(const blender::Scene &scene,
+                                const bool preview,
+                                const bool deep_output,
+                                const blender::ViewLayer *layer)
 {
   if (preview || deep_output)
     return LPESecondPhase::None;
@@ -982,7 +989,8 @@ LPESecondPhase lpe_second_phase(const blender::Scene &scene, const bool preview,
     return LPESecondPhase::None;
   blender::PointerRNA cycles = RNA_pointer_get(&ptr, "cycles");
   const bool tiled = RNA_boolean_get(&cycles, "use_auto_tile");
-  if (RNA_enum_get(&cycles, "integrator_method") != 0 ||
+  if (BlenderSync::use_dlss_render(scene, layer) ||
+      RNA_enum_get(&cycles, "integrator_method") != 0 ||
       (!tiled && RNA_enum_get(&cycles, "photon_cache_order") == 2))
     return LPESecondPhase::None;
   /* LT has a separate dispatch even when its round budget follows camera spp. */
@@ -1123,7 +1131,7 @@ blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
         break;
       }
     }
-    const auto phase = lpe_second_phase(*scene, false, deep_output);
+    const auto phase = lpe_second_phase(*scene, false, deep_output, active_layer);
     status.independent_photon = phase == LPESecondPhase::Photon;
     status.independent_light_tracing = phase == LPESecondPhase::LightTracing;
   }
@@ -1278,7 +1286,8 @@ void configure_lpe_preview(Film &film, std::shared_ptr<const LPEProgram> program
       return std::any_of(expression.edit_terms.begin(), expression.edit_terms.end(),
                          [](const LPEEditTerm &term) { return term.manager_node != 0; });
     });
-    if (enabled && program && (managed || !program->combined_terms.empty())) {
+    if (enabled && program &&
+        ((managed && !program->resample_light_edits) || !program->combined_terms.empty())) {
       vector<Film::LPEPreview::Term> terms;
       for (const auto &term : program->combined_terms)
         terms.push_back({ustring(term.global_pass), term.multiplier - one_float3()});
@@ -1346,7 +1355,7 @@ LPEPreviewUpdate update_lpe_preview_plan(Film &film, LPEGraph graph, const blend
   LPEGraph full = graph;
   full.program = std::make_shared<LPEProgram>(*graph.program);
   string error;
-  if (rebind_lpe_program(full, *sampled, tree, error, true)) {
+  if (rebind_lpe_program(full, *sampled, tree, error, !sampled->resample_light_edits)) {
     /* Rebinding preserves the sampled buffers and their shared shadow validation. Compare
      * the resulting public outputs and image operations, including active Viewer errors. */
     const LPEProgram &next = *full.program;
@@ -1358,6 +1367,28 @@ LPEPreviewUpdate update_lpe_preview_plan(Film &film, LPEGraph graph, const blend
                                         next.viewer_denoising == sampled->viewer_denoising)))
     {
       return LPEPreviewUpdate::Unchanged;
+    }
+    /* Rebind display-only changes as usual. Never publish new light multipliers
+     * against real-time DLSS history, including when removing the last edit. */
+    if (sampled->resample_light_edits) {
+      const auto edits = [](const LPEProgram &program) {
+        vector<const LPEEditTerm *> terms;
+        for (const auto &expr : program.expressions) {
+          for (const auto &term : expr.edit_terms) {
+            terms.push_back(&term);
+          }
+        }
+        return terms;
+      };
+      const auto before = edits(*sampled);
+      const auto after = edits(next);
+      if (next.combined_terms != sampled->combined_terms ||
+          !std::equal(before.begin(), before.end(), after.begin(), after.end(),
+                      [](const auto *a, const auto *b) { return *a == *b; }))
+      {
+        if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] real-time DLSS -> resample lights\n");
+        return LPEPreviewUpdate::NeedsSampling;
+      }
     }
     film.set_lpe_program(full.program);
     configure_lpe_preview(film, full.program, true);
@@ -1382,6 +1413,10 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   }
   if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] sync preview=%d reset=%d program=%d edits=%zu\n", int(preview), int(scene->need_reset()), int(bool(scene->film->get_lpe_program())), graph.edits.size());
   Film &film = *scene->film;
+  const Integrator *integrator = scene->integrator;
+  graph.program->resample_light_edits = preview && integrator->get_use_denoise() &&
+                                       integrator->get_denoiser_type() == DENOISER_DLSS &&
+                                       !integrator->get_dlss_progressive();
   if (preview && !parameter_tree && graph.program->expressions.empty() &&
       graph.program->shadow_link_error.empty() && film.lpe_states.empty() &&
       film.photon_lpe_states.empty() && lpe_synced_resident_keys.empty() &&
@@ -1446,7 +1481,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   film.photon_lpe_states.clear();
   film.photon_lpe_pass_names.clear();
   film.photon_lpe_initial = 0;
-  const auto second_phase = lpe_second_phase(*b_scene, preview, film.get_use_deep_output());
+  const auto second_phase = lpe_second_phase(*b_scene, preview, film.get_use_deep_output(), &b_view_layer);
   film.lpe_independent_photon = second_phase != LPESecondPhase::None;
   film.lpe_selections.clear();
   film.lpe_volume_selections.clear();
@@ -1839,9 +1874,10 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         graph, b_view_layer.name, error, edit_states, second_phase);
   }
   if (error.empty()) {
-    if (!preview) {
-      /* Offline renders sample the edited emission, including native passes,
-       * light groups and the light-tree PDF. IPR keeps its immutable samples. */
+    const bool sample_edits = !preview || graph.program->resample_light_edits;
+    if (sample_edits) {
+      /* Sample virtual emission once, including native passes, light groups and the
+       * light-tree PDF. Progressive previews instead keep the original samples. */
       std::map<string, LPELightParameters> targets;
       for (const auto &expression : graph.program->expressions) {
         for (const auto &term : expression.edit_terms) {
@@ -1882,7 +1918,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       }
     }
     if (error.empty())
-      update_lpe_edit_terms(*graph.program, *parameter_tree, error, preview);
+      update_lpe_edit_terms(*graph.program, *parameter_tree, error, !sample_edits);
   }
 
   /* Objects and their required attributes are already synchronized. Use the same folded

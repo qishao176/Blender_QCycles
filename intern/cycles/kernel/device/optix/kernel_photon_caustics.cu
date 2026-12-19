@@ -13,10 +13,12 @@
 extern "C" __global__ void __raygen__kernel_optix_integrator_photon_caustics_emit()
 {
   /* This prepass borrows the main-path SoA slots before camera paths are initialized.
-   * Its ABI uses the launch size and shared integrator state, not path_index_array. */
+   * The queue advances the first emission ID on the same stream between launches. */
   const uint photon_index = optixGetLaunchIndex().x;
-  if (photon_index < kernel_integrator_state.photon_caustics_capacity) {
-    integrator_photon_caustics_emit(
-        nullptr, photon_index, photon_index, kernel_integrator_state.photon_caustics_iteration);
+  if (photon_index < kernel_integrator_state.photon_batch_size) {
+    integrator_photon_caustics_emit(nullptr,
+                                   photon_index,
+                                   kernel_integrator_state.photon_batch_offset + photon_index,
+                                   kernel_integrator_state.photon_caustics_iteration);
   }
 }

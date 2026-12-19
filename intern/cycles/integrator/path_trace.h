@@ -18,6 +18,7 @@
 
 #include "session/buffers.h"
 #include "session/deep_output_driver.h"
+#include "session/full_buffer.h"
 
 #include "util/guiding.h"  // IWYU pragma: keep
 #include "util/half.h"
@@ -134,6 +135,9 @@ class PathTrace {
   /* Set denoiser parameters.
    * Use this to configure the denoiser before rendering any samples. */
   void set_denoiser_params(const DenoiseParams &params);
+  void set_dlss_output_size(int2 size, int tile_size);
+  bool begin_dlss_animation_frame(int frame, const string &key);
+  int dlss_samples_until_update() const;
 
   /* Set parameters used for adaptive sampling.
    * Use this to configure the adaptive sampler before rendering any samples. */
@@ -417,6 +421,39 @@ class PathTrace {
 
   /* Render buffer parameters of the full frame and current big tile. */
   BufferParams full_params_;
+  int2 dlss_output_size_ = make_int2(0, 0);
+  int dlss_tile_size_ = 0;
+  /* Survives a Film reset. Only a complete full-frame camera observation can seed
+   * the next frame. Previews use a different NGX handle. */
+  struct AnimationHistory {
+    unique_ptr<Denoiser> denoiser;
+    string key;
+    int frame = 0;
+    bool reuse = false;
+    bool complete = false;
+  } animation_;
+  /* Progressive DLSS history is independent of the renderer's linear accumulation. */
+  struct SampleHistory;
+  struct TemporalProbe {
+    unique_ptr<SampleHistory> history;
+    unique_ptr<RenderBuffers> input;
+    vector<int> offsets;
+    vector<float> weights;
+    vector<float4> output;
+    map<int, unique_ptr<Denoiser>> group_tests;
+    int calls = 0;
+    double last_preview = 0;
+    bool preview = false;
+  };
+  vector<float4> temporal_frame_;
+  int temporal_tiles_ = 0;
+  FullBufferState::JointHistory joint_frame_;
+  unique_ptr<TemporalProbe> temporal_probe_;
+  bool update_joint_history(const BufferParams &p, const float *src, int samples, int2 size);
+  int dlss_history_batch() const;
+  void trace_history_test(RenderWork &work);
+  bool denoise_temporal(const RenderWork &render_work);
+  bool display_temporal(const RenderWork &render_work);
   BufferParams big_tile_params_;
 
   /* Denoiser which takes care of denoising the big tile. */
@@ -520,6 +557,10 @@ class PathTrace {
   /* State of the full frame processing and writing to the software. */
   struct {
     RenderBuffers *render_buffers = nullptr;
+    int2 output_size = make_int2(0, 0);
+    const float4 *reconstruction = nullptr;
+    bool denoise_passes = false;
+    const FullBufferState::JointHistory *joint = nullptr;
   } full_frame_state_;
 };
 

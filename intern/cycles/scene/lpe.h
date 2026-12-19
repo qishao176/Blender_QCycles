@@ -96,6 +96,8 @@ struct LPEProgram {
   /* Edits transform the sampled contribution. With sample clamping this is
    * post-clamp grading, not a prediction of a newly clamped physical render. */
   bool sample_clamped = false;
+  /* Real-time DLSS samples edited emission. Its latest batch cannot be relit in place. */
+  bool resample_light_edits = false;
   std::vector<LPEExpression> expressions;
   std::vector<LPEOutput> outputs;
   /* Connected Light Edit sockets can be observed without registering render passes. */

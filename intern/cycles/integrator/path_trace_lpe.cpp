@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include "integrator/path_trace.h"
+#include "integrator/denoiser_dlss.h"
 #include "integrator/path_trace_display.h"
 #include "integrator/path_trace_tile.h"
 #include "integrator/render_scheduler.h"
@@ -312,7 +313,75 @@ bool PathTrace::update_lpe_denoised_preview(const RenderWork &render_work)
   const auto plan = film_->get_lpe_preview();
   const bool active = plan->combined || plan->evaluate || !plan->terms.empty() || !plan->pass.empty();
   const bool enabled = plan->combined ? lpe_denoise_params_.use : plan->denoise;
-  if (!active || !enabled) {
+  /* Linear light edits share the resident camera guides. Feed the edited color directly
+   * into RR before display, including paused edits, without filtering the raw LPE passes. */
+#ifdef WITH_DLSS
+  if (active && enabled && !render_scheduler_.is_background() && denoiser_ &&
+      denoiser_->get_params().type == DENOISER_DLSS && !plan->evaluate &&
+      path_trace_works_.size() == 1 && get_num_samples_in_buffer() > 0 &&
+      film_->get_display_pass() == PASS_COMBINED)
+  {
+    lpe_denoise_pending_ = false;
+    lpe_denoised_rgba_.clear();
+    if (plan == lpe_denoised_plan_ && lpe_denoised_revision_ == lpe_buffer_revision_) {
+      return true;
+    }
+    const BufferParams &src = render_state_.effective_big_tile_params;
+    const BufferParams &dst = render_state_.effective_denoised_big_tile_params;
+    const int combined = src.get_pass_offset(PASS_COMBINED);
+    if (combined == PASS_UNUSED || !src.width || !src.height ||
+        src.get_actual_display_pass(PASS_COMBINED, PassMode::DENOISED) == nullptr ||
+        src.get_actual_display_pass(PASS_COMBINED, PassMode::DENOISED)->type != PASS_COMBINED)
+    {
+      return false;
+    }
+    PassAccessor::PassAccessInfo edits;
+    auto add = [&](const ustring &name, const float3 weight) {
+      const BufferPass *pass = src.find_pass(name.string());
+      if (!pass || pass->offset == PASS_UNUSED || pass->get_info().num_components < 3) {
+        return false;
+      }
+      edits.lpe_terms.push_back({pass->offset, weight});
+      return true;
+    };
+    if (!plan->combined) {
+      /* Viewer RGB is a replacement for Combined, not another contribution. */
+      edits.lpe_terms.push_back({combined, make_float3(-1.0f)});
+      if (!plan->pass.empty() && !add(plan->pass, make_float3(1.0f))) {
+        return false;
+      }
+    }
+    for (const auto &term : plan->terms) {
+      if (!add(term.pass, term.weight)) {
+        return false;
+      }
+    }
+    if (edits.lpe_terms.size() > 64 || (!plan->combined && edits.lpe_terms.size() == 1)) {
+      return false;
+    }
+    auto *dlss = static_cast<DLSSDenoiser *>(denoiser_.get());
+    const bool ok = dlss->reconstruct_preview(src,
+                                               dst,
+                                               path_trace_works_.front()->get_render_buffers(),
+                                               get_num_samples_in_buffer(),
+                                               device_scene_->data.integrator.pixel_jitter,
+                                               edits,
+                                               plan != lpe_denoised_plan_);
+    if (!ok || film_->get_lpe_preview() != plan) {
+      lpe_denoised_plan_.reset();
+      return false;
+    }
+    lpe_denoised_plan_ = plan;
+    lpe_denoised_revision_ = lpe_buffer_revision_;
+    if (getenv("LPE_TRACE")) {
+      fprintf(stderr, "[LPE] DLSS edit combined=%d terms=%zu samples=%d\n",
+              int(plan->combined), edits.lpe_terms.size(), get_num_samples_in_buffer());
+    }
+    return true;
+  }
+#endif
+  /* Nonlinear expression previews have no matching DLSS feature buffer. */
+  if (!active || !enabled || lpe_denoise_params_.type == DENOISER_DLSS) {
     lpe_denoise_pending_ = false;
     lpe_denoised_plan_.reset();
     lpe_denoised_rgba_.clear();

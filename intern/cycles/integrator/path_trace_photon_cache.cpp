@@ -8,10 +8,12 @@
 
 #include "integrator/path_trace.h"
 #include "integrator/render_scheduler.h"
+#include "scene/integrator.h"
 #include "scene/lightgroup_pass.h"
 #include "scene/lpe.h"
 #include "scene/scene.h"
 #include "session/full_buffer.h"
+#include "session/tile.h"
 #include "util/log.h"
 #include "util/math.h"
 #include "util/progress.h"
@@ -166,6 +168,7 @@ static KernelFilm compact_photon_film(const KernelFilm &source,
   film.pass_denoising_roughness = remap(source.pass_denoising_roughness);
   film.pass_denoising_depth = remap(source.pass_denoising_depth);
   film.pass_denoising_backward_motion = remap(source.pass_denoising_backward_motion);
+  film.pass_denoising_specular_motion = remap(source.pass_denoising_specular_motion);
   film.pass_aov_color = remap(source.pass_aov_color);
   film.pass_aov_value = remap(source.pass_aov_value);
   film.pass_lightgroup = remap(source.pass_lightgroup);

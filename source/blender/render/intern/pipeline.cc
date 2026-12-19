@@ -2197,6 +2197,10 @@ static void render_init_depsgraph(Render *re)
 /* Free data only needed during rendering operation. */
 static void render_pipeline_free(Render *re)
 {
+  if (re->engine) {
+    /* Persistent engines may be used for a still or an unrelated sequence next. */
+    re->engine->flag &= ~(RE_ENGINE_ANIMATION | RE_ENGINE_KEEP_ANIMATION);
+  }
   if (re->engine && !RE_engine_use_persistent_data(re->engine)) {
     RE_engine_free(re->engine);
     re->engine = nullptr;

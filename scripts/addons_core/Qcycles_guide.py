@@ -8,7 +8,7 @@ bl_info = {
     "version": (1, 5, 1),
     "blender": (5, 3, 0),
     "location": "3D Viewport > Sidebar > QCycles",
-    "description": "Settings and guidance for QCycles caustics, light paths, materials, Deep EXR and motion blur",
+    "description": "QCycles caustics, DLSS final rendering, LPE light paths, materials, Deep EXR and motion blur",
     "category": "Render",
 }
 
@@ -112,6 +112,8 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
         methods = scene.cycles.bl_rna.properties["caustics_method"].enum_items
         box.menu("CYCLES_MT_caustics_method", text=methods[scene.cycles.caustics_method].name,
                  text_ctxt=ctxt)
+        self._draw_dlss_help(box, scene)
+
         warning = (ui.light_tracing_device_warning(context) if projection else
                    ui.photon_caustics_unavailable_reason(context) if photon else None)
         if warning:
@@ -138,6 +140,28 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
                     "Enable reflection or refraction on the casting material. Photon Strength, mesh normals and zero roughness affect light-side caustics only.",
                     "For separate reflection and transmission LPEs, match the glass as a caustic caster. Keep camera mirrors and glass as ordinary path events.")
 
+
+    @staticmethod
+    def _draw_dlss_help(layout, scene):
+        c = scene.cycles
+        if not c.use_denoising or c.denoiser != 'DLSS':
+            return
+        box = layout.box()
+        box.label(text="DLSS Render", text_ctxt="*")
+        box.prop(c, "dlss_render_density", slider=True)
+        box.prop(c, "dlss_animation")
+        if c.dlss_animation:
+            box.prop(c, "dlss_animation_first_samples")
+            box.prop(c, "dlss_animation_next_samples")
+        box.prop(c, "dlss_denoise_passes")
+        box.label_multiline(
+            text="DLSS renders the full frame. Tiling is temporarily disabled", icon='INFO')
+        box.label_multiline(
+            text="DLSS shares the camera budget and caustics are sampled with the scene",
+            icon='INFO')
+        box.label_multiline(
+            text="DLSS animation reuses history between consecutive frames. Camera cuts or large jumps should be rendered as separate segments",
+            icon='INFO')
 
 def _projection_notes(layout, *lines):
     from cycles.ui import photon_caustics_context
@@ -339,7 +363,8 @@ class GZGUIDE_PT_sampling_help(PhotonHelpPanel, bpy.types.Panel):
     bl_parent_id = "GZGUIDE_PT_photon_sampling"
     topics = (
         ("photon_caustics_count",
-         "Sets the number of light paths attempted per emission round. Deposits depend on hitting a caster and then a receiver. Raise this first when individual rounds leave large gaps. More paths require more tracing, map memory and gathering."),
+         "Sets the number of light paths attempted per emission round. Paths that miss a caster or receiver leave no photon record. Raise this when individual rounds leave gaps.",
+         "CUDA and OptiX trace batches and size the map from actual deposits. A full map is grown and retraced with the same seed. CPU still reserves per attempt. If few photons reach a receiver, check occlusion and emitter coverage before increasing the budget."),
         ("photon_caustics_update_interval",
          "Camera samples between new maps. At 1 each sample gets a fresh emission round. At 4 up to four samples share a map. A longer interval amortizes emission, but a static pattern takes more samples to average away."),
         ("use_photon_ser",
@@ -361,7 +386,9 @@ class GZGUIDE_PT_schedule_help(PhotonHelpPanel, bpy.types.Panel):
         ("use_photon_cache",
          "Tiled renders automatically share one full-frame caustic pass. Its result is compressed before reuse. Untiled photon renders can disable caching. Deep output retains combined sampling."),
         ("photon_cache_order",
-         "Before Sampling shows caustics first. After Sampling shows ordinary lighting first. Simultaneous interleaves both estimators and is available with tiling off. The order affects when each part appears in the render window."),
+         "Before Sampling shows caustics first. After Sampling shows ordinary lighting first. Simultaneous interleaves both estimators when tiling is off. With tiling on, the full-frame caustic cache is built once before the tiles use it."),
+        ("use_auto_tile",
+         "Photon and Light Tracing caustics are computed once for the full frame, compressed, and reused by native tiles. DLSS disables tiling because it needs one full-frame history."),
         ("deep_photon_samples",
          "In Simple Deep Color output, sets the depth resolution used for volume photon lighting. More layers help preserve separation along the camera ray and use more memory. Compare after a Deep merge at the depth of the beam."),
     )
@@ -474,11 +501,11 @@ class GZGUIDE_PT_lpe(GuidePanel, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         _help(layout, "editor", "Create a Light Path",
-              "Switch an area to the LPE Node Editor.", "Create a node tree and connect a light to an output.",
+              "Switch an area to the LPE Node Editor.", "New outputs start empty. Connect a light to the spare input to create the first pass.",
               closed=False)
-        _help(layout, "segment", "Extend a Light Path",
-              "Branch from the last selection toward the camera and connect Event in Path Segment mode to a separate output.",
-              "Choose Any Scattering to allow mixed types. Zero or More includes the exact path.")
+        _help(layout, "segment", "Filter Events on a Light Path",
+              "Use Path Event Count as the parent filter, then choose Exact Count or At Least Once.",
+              "Scattering to Camera checks every step after the last selected object or material. Allow Direct View includes the original path. Require Further Scattering excludes it.")
         _help(layout, "viewer", "Preview a Light Path",
               "Ctrl-Shift-click a node to connect the viewer.", "The rendered viewport shows the contribution from the selected socket.")
         _help(layout, "edit", "Edit Lights Live",

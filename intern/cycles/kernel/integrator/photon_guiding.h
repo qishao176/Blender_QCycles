@@ -87,7 +87,7 @@ ccl_device_inline void photon_guide_record(KernelGlobals kg,
 {
   if ((!cache.guide && !cache.area_guide_statistics) || !cache.guide_hits ||
       (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_DIFFUSE_ANCESTOR) ||
-      (hash_uint2(index, cache.iteration) & 15u) ||
+      (hash_uint2(cache.path_indices ? cache.path_indices[index] : index, cache.iteration) & 15u) ||
       is_zero(INTEGRATOR_STATE(state, path, throughput)))
   {
     return;
@@ -104,7 +104,7 @@ ccl_device_inline void photon_guide_record(KernelGlobals kg,
     return;
   }
   const float3 p = make_float3(hit->x, hit->y, hit->z);
-  const float weight = average(fabs(float3(photon->power))) * float(cache.capacity);
+  const float weight = average(fabs(float3(photon->power))) * float(cache.emission_capacity);
   if (!(weight > 0.0f) || !isfinite_safe(weight * (1.0f + len_squared(p)))) {
     return;
   }

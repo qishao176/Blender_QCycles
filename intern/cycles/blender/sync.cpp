@@ -73,6 +73,28 @@ BlenderDeepOutputRequirements BlenderSync::get_deep_output_requirements(
   };
 }
 
+/* The final Film, its LPE program and the light scheduler must agree even when
+ * an older blend file still requests tiles and an independent light budget. */
+bool BlenderSync::use_dlss_render(const blender::Scene &scene, const blender::ViewLayer *layer)
+{
+  auto ptr = RNA_id_pointer_create(const_cast<blender::ID *>(&scene.id));
+  auto settings = RNA_pointer_get(&ptr, "cycles");
+  if (!get_boolean(settings, "use_denoising") ||
+      get_enum(settings, "denoiser") != DENOISER_DLSS ||
+      get_enum(settings, "integrator_method") != 0)
+  {
+    return false;
+  }
+  if (layer) {
+    auto view = RNA_pointer_create_id_subdata(const_cast<blender::ID &>(scene.id),
+                                             blender::RNA_ViewLayer,
+                                             const_cast<blender::ViewLayer *>(layer));
+    auto layer_settings = RNA_pointer_get(&view, "cycles");
+    return get_boolean(layer_settings, "use_denoising");
+  }
+  return true;
+}
+
 /* Constructor */
 
 BlenderSync::BlenderSync(blender::RenderEngine &b_engine,
@@ -153,6 +175,22 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
               blender::ID *,
               b_id)
   {
+    /* Viewer mute also tags PARAMETERS after update_lpe_sessions() has rebound
+     * the display plan. Sampling changes explicitly request a sync or tag the
+     * owning scene. Keep animation and unrelated ID updates on the normal path. */
+    constexpr int lpe_display_flags = blender::ID_RECALC_SYNC_TO_EVAL |
+                                      blender::ID_RECALC_PARAMETERS;
+    if (preview && lpe_synced_tree && !viewport_pass_resample_pending &&
+        b_id->id_type() == blender::ID_NT && (b_id->recalc & ~lpe_display_flags) == 0 &&
+        lpe_synced_revision == blender::DEG_get_render_data_update_count())
+    {
+      const auto *tree = blender::DEG_get_original(blender::id_cast<blender::bNodeTree *>(b_id));
+      if (tree->type == blender::NTREE_LPE && tree->id.session_uid == lpe_synced_tree &&
+          !tree->adt)
+      {
+        continue;
+      }
+    }
     /* TODO(sergey): Can do more selective filter here. For example, ignore changes made to
      * screen data-block. Note that sync_data() needs to be called after object deletion, and
      * currently this is ensured by the scene ID tagged for update, which sets the `has_updates_`
@@ -365,6 +403,21 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
 
   /* A viewport budget edit can reach the evaluated scene without a changed object ID.
    * Do not let the no-op fast path keep the previous light history alive. */
+  if (b_v3d && !has_updates_ &&
+      (scene->dscene.light_tracing_viewport_interval ||
+       scene->integrator->get_use_photon_caustics()))
+  {
+    blender::PointerRNA scene_ptr = RNA_id_pointer_create(&b_scene->id);
+    blender::PointerRNA settings = RNA_pointer_get(&scene_ptr, "cycles");
+    const bool separate = get_boolean(settings, "photon_caustics_separate_sampling");
+    const bool independent = separate && get_enum(settings, "photon_caustics_sampling_budget") == 1;
+    const int cap = get_int(settings, "preview_samples");
+    const int light = get_int(settings, "photon_caustics_samples");
+    has_updates_ = separate != scene->integrator->get_photon_caustics_separate_sampling() ||
+                   independent != scene->integrator->get_photon_caustics_independent_samples() ||
+                   (independent && (cap ? min(cap, light) : light) !=
+                                       scene->integrator->get_photon_caustics_samples());
+  }
   if (b_v3d && !has_updates_ && scene->dscene.light_tracing_viewport_interval) {
     blender::PointerRNA scene_ptr = RNA_id_pointer_create(&b_scene->id);
     blender::PointerRNA settings = RNA_pointer_get(&scene_ptr, "cycles");
@@ -408,7 +461,7 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
                                 b_view_layer.name,
                                 lpe_error,
                                 0,
-                                lpe_second_phase(*b_scene, preview, deep_output.needed()));
+                                lpe_second_phase(*b_scene, preview, deep_output.needed(), &b_view_layer));
     }
     if (!lpe_error.empty()) {
       progress.set_error("LPE: " + lpe_error);
@@ -422,6 +475,9 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
 
   sync_scene_attributes();
   sync_view_layer(b_view_layer);
+  /* Deep capture also affects the denoising policy. Use this layer's current
+   * requirements before syncing the integrator, including compositor outputs. */
+  scene->film->set_use_deep_output(deep_output.needed());
   sync_integrator(b_view_layer, background, denoise_device_info, !lpe_graph.program->expressions.empty());
   sync_film(b_view_layer, b_screen, b_v3d, deep_output.needed());
   sync_shaders(b_depsgraph, b_screen, b_v3d, auto_refresh_update, frame_update);
@@ -436,14 +492,27 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
   /* Shader sync done at the end, since object sync uses it.
    * false = don't delete unused shaders, not supported. */
   shader_map.post_sync(false);
-  sync_lpe(b_view_layer, std::move(lpe_graph));
+  /* Sampling the previous and next frames can rebuild the evaluated view layer
+   * and its ID properties. Never dereference the pre-motion layer here. */
+  blender::ViewLayer &current_layer = *DEG_get_evaluated_view_layer(&b_depsgraph);
+  if (!preview && current_layer.lpe_node_tree && scene->need_motion() != Scene::MOTION_NONE) {
+    /* LPE paths contain socket pointers. Rebind them on the restored center frame. */
+    current_layer.lpe_node_tree->ensure_topology_cache();
+    lpe_graph = compile_lpe_graph(*current_layer.lpe_node_tree, lpe_error, false, "", vcm);
+    if (!lpe_error.empty()) {
+      progress.set_error("LPE: " + lpe_error);
+      return;
+    }
+  }
+  sync_lpe(current_layer, std::move(lpe_graph));
   sync_deep_lpe(deep_output.compositor_passes);
   if (!progress.get_error()) {
     synced_deep_passes = deep_output.compositor_passes;
     lpe_synced_revision = blender::DEG_get_render_data_update_count();
     lpe_synced_scene = blender::DEG_get_original(b_scene)->id.session_uid;
-    lpe_synced_tree = b_view_layer.lpe_node_tree ? blender::DEG_get_original(b_view_layer.lpe_node_tree)->id.session_uid : 0;
-    lpe_synced_layer = b_view_layer.name;
+    lpe_synced_tree = current_layer.lpe_node_tree ?
+                          blender::DEG_get_original(current_layer.lpe_node_tree)->id.session_uid : 0;
+    lpe_synced_layer = current_layer.name;
   }
 
   LOG_INFO << "Total time spent synchronizing data: " << timer.get_time();
@@ -467,14 +536,24 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   Integrator *integrator = scene->integrator;
   const bool lt = get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
                   get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING";
-  const bool active_lt = lt && !b_bake_target && !(b_engine->flag & blender::RE_ENGINE_PREVIEW);
+  /* Keep the selection to exclude MNEE, but skip LT work when neither event is allowed. */
+  const bool active_lt = lt && blender_caustics_events_enabled(cscene) && !b_bake_target &&
+                         !(b_engine->flag & blender::RE_ENGINE_PREVIEW);
   const int paths = active_lt ? get_int(cscene, background ? "light_tracing_paths" :
                                                            "light_tracing_preview_paths") : 0;
   const int interval = active_lt && !background ? get_int(cscene, "light_tracing_preview_interval") : 0;
   const bool reflections = active_lt && get_boolean(cscene, "light_tracing_reflections");
-  const bool tiled = background && get_boolean(cscene, "use_auto_tile");
-  const bool separate = get_boolean(cscene, "photon_caustics_separate_sampling");
-  const int order = active_lt && background ? get_enum(cscene, "photon_cache_order") : 0;
+  const bool dlss = background && !b_bake_target && !(b_engine->flag & blender::RE_ENGINE_PREVIEW) &&
+                    !scene->film->get_use_deep_output() && use_dlss_render(*b_scene, &b_view_layer);
+  const bool tiled = background && !dlss && get_boolean(cscene, "use_auto_tile");
+  const bool separate = !dlss && (tiled || get_boolean(cscene, "photon_caustics_separate_sampling"));
+  int order = active_lt && background ? get_enum(cscene, "photon_cache_order") : 0;
+  if (dlss) {
+    order = 2;
+  }
+  else if (tiled && order == 2) {
+    order = 0;
+  }
   if (scene->dscene.light_tracing_selected != lt || scene->dscene.light_tracing_paths != paths ||
       scene->dscene.light_tracing_reflections != reflections ||
       scene->dscene.light_tracing_order != order ||
@@ -547,11 +626,15 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   integrator->set_caustics_volume_spread(get_float(cscene, "caustics_volume_spread"));
   /* Tiled PT must not own a copy of the emission sequence. Even a shared
    * budget needs separate Film segments for the full-frame estimator. */
-  integrator->set_photon_caustics_separate_sampling(
-      separate || (tiled && integrator->get_use_photon_caustics()));
+  integrator->set_photon_caustics_separate_sampling(separate);
   integrator->set_photon_caustics_independent_samples(
       separate && get_enum(cscene, "photon_caustics_sampling_budget") == 1);
-  integrator->set_photon_caustics_samples(get_int(cscene, "photon_caustics_samples"));
+  /* An independent offline budget must never extend a finite viewport session. */
+  const int light_samples = get_int(cscene, "photon_caustics_samples");
+  const int viewport_limit = background ? 0 : get_int(cscene, "preview_samples");
+  integrator->set_photon_caustics_samples(viewport_limit > 0 ?
+                                              min(light_samples, viewport_limit) :
+                                              light_samples);
   integrator->set_photon_caustics_differentials(get_enum(cscene, "photon_caustics_footprint") ==
                                                 1);
   integrator->set_use_photon_spectral_differentials(
@@ -717,11 +800,20 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
 
   /* No denoising support for vertex color baking, vertices packed into image
    * buffer have no relation to neighbors. */
-  if (is_vertex_baking) {
+  if (is_vertex_baking || (background && scene->film->get_use_deep_output() &&
+                           denoise_params.type == DENOISER_DLSS)) {
     denoise_params.use = false;
   }
 
   integrator->set_use_denoise(denoise_params.use);
+  if (background && (active_lt || integrator->get_use_photon_caustics())) {
+    LOG_INFO << "Caustic render policy DLSS " << dlss << " tiled " << tiled
+             << " separate " << separate << " LT order " << order;
+  }
+  scene->dscene.dlss_denoise_passes = background && denoise_params.use &&
+                                     denoise_params.type == DENOISER_DLSS && !b_bake_target &&
+                                     !(b_engine->flag & blender::RE_ENGINE_PREVIEW) &&
+                                     get_boolean(cscene, "dlss_denoise_passes");
 
   /* Only update denoiser parameters if the denoiser is actually used. This allows to tweak
    * denoiser parameters before enabling it without render resetting on every change. The downside
@@ -734,6 +826,17 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
     integrator->set_denoiser_prefilter(denoise_params.prefilter);
     integrator->set_denoiser_quality(denoise_params.quality);
     integrator->set_denoiser_upscale_factor(denoise_params.upscale_factor);
+    integrator->set_dlss_progressive(denoise_params.dlss_progressive);
+    if (denoise_params.dlss_progressive) {
+      integrator->set_use_pixel_jitter(false);
+      const float density = get_float(cscene, "dlss_navigation_density");
+      integrator->set_dlss_navigation_scale(
+          !background && get_boolean(cscene, "dlss_reduce_navigation") ?
+              sqrtf(100.0f / clamp(density, 1.0f, 100.0f)) : 1.0f);
+    }
+    else {
+      integrator->set_dlss_navigating(false);
+    }
   }
 
   float scrambling_distance = get_float(cscene, "scrambling_distance");
@@ -1258,8 +1361,9 @@ void BlenderSync::free_data_after_sync(blender::Depsgraph &b_depsgraph)
 
   const bool is_interface_locked = engine_render_get(b_engine) &&
                                    engine_render_get(b_engine)->use_lock_interface;
-  const bool is_persistent_data = engine_render_get(b_engine) &&
-                                  engine_render_get(b_engine)->mode & blender::R_PERSISTENT_DATA;
+  const bool is_persistent_data = (engine_render_get(b_engine) &&
+                                   engine_render_get(b_engine)->mode & blender::R_PERSISTENT_DATA) ||
+                                  (b_engine->flag & blender::RE_ENGINE_KEEP_ANIMATION);
   const bool can_free_caches =
       (BlenderSession::headless || is_interface_locked) &&
       /* Baking re-uses the depsgraph multiple times, clearing crashes
@@ -1478,8 +1582,18 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
   params.deep_tile_budget_mb = max(get_int(cscene, "deep_tile_budget_mb"), 0);
 
   if (background) {
-    params.use_auto_tile = get_boolean(cscene, "use_auto_tile");
-    if (params.use_auto_tile && params.photon_order == SessionParams::PhotonOrder::SIMULTANEOUS) {
+    const auto *layer = b_engine.depsgraph ? DEG_get_evaluated_view_layer(b_engine.depsgraph) :
+                                              nullptr;
+    const bool dlss = !(b_engine.flag & blender::RE_ENGINE_PREVIEW) &&
+                      use_dlss_render(b_scene, layer) &&
+                      !(b_engine.depsgraph &&
+                        get_deep_output_requirements(b_engine, *b_engine.depsgraph, false).needed());
+    params.use_auto_tile = !dlss && get_boolean(cscene, "use_auto_tile");
+    if (dlss) {
+      params.use_photon_cache = false;
+      params.photon_order = SessionParams::PhotonOrder::SIMULTANEOUS;
+    }
+    else if (params.use_auto_tile && params.photon_order == SessionParams::PhotonOrder::SIMULTANEOUS) {
       params.photon_order = SessionParams::PhotonOrder::BEFORE;
     }
     params.tile_size = max(get_int(cscene, "tile_size"), 8);
@@ -1489,7 +1603,9 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
   }
 
   if (background && get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
-      get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING") {
+      get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING" &&
+      blender_caustics_events_enabled(cscene))
+  {
     params.use_resolution_divider = false;
   }
   if (!(b_engine.flag & blender::RE_ENGINE_PREVIEW) && blender_scene_uses_vcm(b_scene)) {
@@ -1574,21 +1690,19 @@ DenoiseParams BlenderSync::get_denoise_params(blender::Scene &b_scene,
         denoising.use = false;
       }
     }
+  }
 
-    if (denoising.type == DENOISER_DLSS &&
-        (blender_scene_uses_vcm(b_scene) ||
-         get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING")) {
+  if (denoising.type == DENOISER_DLSS) {
+    /* Final renders reconstruct the accumulated film. Only the viewport has a realtime mode. */
+    denoising.dlss_progressive = background || get_boolean(cscene, "dlss_progressive");
+    if (blender_scene_uses_vcm(b_scene) ||
+        !Denoiser::is_device_supported(denoising.type, denoise_device_info))
+    {
       denoising.use = false;
       return denoising;
     }
-    if (denoising.type == DENOISER_DLSS) {
-      /* Disable denoising when DLSS is not supported. */
-      if (!Denoiser::is_device_supported(denoising.type, denoise_device_info)) {
-        denoising.use = false;
-      }
-
-      denoising.start_sample = 0;
-
+    denoising.start_sample = 0;
+    if (!denoising.dlss_progressive) {
       switch ((DenoiserUpscaleQuality)get_enum(cscene,
                                                "preview_denoising_upscale_quality",
                                                DENOISER_UPSCALE_NUM,
@@ -1616,12 +1730,17 @@ DenoiseParams BlenderSync::get_denoise_params(blender::Scene &b_scene,
           denoising.upscale_factor = 3.0f;
           break;
       }
-
-      denoising.passes = DENOISER_PASS_ALBEDO | DENOISER_PASS_SPECULAR_ALBEDO |
-                         DENOISER_PASS_NORMAL | DENOISER_PASS_ROUGHNESS | DENOISER_PASS_DEPTH |
-                         DENOISER_PASS_BACKWARD_MOTION | DENOISER_PASS_SPECULAR_MOTION;
-      return denoising;
     }
+    else {
+      denoising.use_gpu = true;
+      const float density = get_float(cscene, background ? "dlss_render_density" :
+                                                         "dlss_preview_density");
+      denoising.upscale_factor = sqrtf(100.0f / clamp(density, 1.0f, 100.0f));
+    }
+    denoising.passes = DENOISER_PASS_ALBEDO | DENOISER_PASS_SPECULAR_ALBEDO |
+                       DENOISER_PASS_NORMAL | DENOISER_PASS_ROUGHNESS | DENOISER_PASS_DEPTH |
+                       DENOISER_PASS_BACKWARD_MOTION | DENOISER_PASS_SPECULAR_MOTION;
+    return denoising;
   }
 
   if (blender_scene_uses_vcm(b_scene)) {

@@ -49,7 +49,7 @@ void RenderScheduler::set_denoiser_params(const DenoiseParams &params)
 {
   denoiser_params_ = params;
 
-  if (is_denoiser_interactive()) {
+  if (params.use && params.type == DENOISER_DLSS) {
     state_.resolution_divider = pixel_size_;
   }
 }
@@ -1196,8 +1196,8 @@ bool RenderScheduler::work_need_rebalance()
 
 void RenderScheduler::update_start_resolution_divider()
 {
-  if (is_denoiser_interactive()) {
-    start_resolution_divider_ = 1;
+  if (denoiser_params_.use && denoiser_params_.type == DENOISER_DLSS) {
+    start_resolution_divider_ = denoiser_params_.dlss_progressive ? pixel_size_ : 1;
     return;
   }
 
@@ -1284,7 +1284,8 @@ bool RenderScheduler::is_denoise_active_during_update() const
 
 bool RenderScheduler::is_denoiser_interactive() const
 {
-  return denoiser_params_.use && denoiser_params_.type == DENOISER_DLSS;
+  return denoiser_params_.use && denoiser_params_.type == DENOISER_DLSS &&
+         !denoiser_params_.dlss_progressive;
 }
 
 bool RenderScheduler::work_is_usable_for_first_render_estimation(const RenderWork &render_work)

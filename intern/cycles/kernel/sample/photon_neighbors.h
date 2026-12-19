@@ -17,9 +17,8 @@ struct PhotonNeighborPool {
   uint count, size, worst;
 };
 
-/* The ordinary map is indexed by emission. Detector crossings occupy atomic
- * append slots, so use their transport identities for sampling and ordering
- * while keeping the pool's IDs usable as array indices. */
+/* Candidate addresses may be append slots. Order them by transport identity
+ * so scheduler and batch boundaries cannot change the selected neighbors. */
 struct PhotonNeighborSlots {
   ccl_device_inline_method uint sample_id(const uint slot) const
   {
@@ -39,14 +38,14 @@ struct PhotonNeighborCrossings {
   ccl_device_inline_method uint sample_id(const uint slot) const
   {
     const uint emission = emissions[slot];
-    const uint ordinal = ordinals[slot];
+    const uint ordinal = ordinals ? ordinals[slot] : 0u;
     return ordinal == 0 ? emission : hash_uint2(emission, ordinal);
   }
 
   ccl_device_inline_method bool less(const uint a, const uint b) const
   {
     return emissions[a] < emissions[b] ||
-           (emissions[a] == emissions[b] && ordinals[a] < ordinals[b]);
+           (ordinals && emissions[a] == emissions[b] && ordinals[a] < ordinals[b]);
   }
 };
 

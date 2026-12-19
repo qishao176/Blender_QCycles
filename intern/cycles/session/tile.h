@@ -76,6 +76,8 @@ class TileManager {
   /* Keep native results on disk until the full-frame photon estimator completes. */
   void set_force_file(const bool force) { force_file_ = force; }
 
+  void set_dlss_overscan(int margin) { overscan_ = margin; }
+
   int get_tile_overscan() const
   {
     return overscan_;

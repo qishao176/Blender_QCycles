@@ -56,12 +56,27 @@ struct FullBufferState {
   };
   map<string, PhotonCacheResult> photons;
   map<string, ProjectionCache> projections;
+  struct JointHistory {
+    /* Normalized RGB estimates at sampling density. Keyed by original Film
+     * offset so independent, overlapping LPEs use exactly the same weights. */
+    map<int, int> offsets;
+    vector<float> pixels;
+  };
+  struct DLSSOutput {
+    int2 size;
+    int tile_size;
+    vector<float4> temporal;
+    bool denoise_passes = false;
+    JointHistory joint;
+  };
+  map<string, DLSSOutput> dlss_outputs;
   map<string, std::shared_ptr<const LPEProgram>> lpe_programs;
 
   void clear()
   {
     photons.clear();
     projections.clear();
+    dlss_outputs.clear();
     lpe_programs.clear();
   }
 };

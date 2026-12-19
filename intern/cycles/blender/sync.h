@@ -152,6 +152,7 @@ class BlenderSync {
   void free_data_after_sync(blender::Depsgraph &b_depsgraph);
 
   /* get parameters */
+  static bool use_dlss_render(const blender::Scene &scene, const blender::ViewLayer *layer);
   static SceneParams get_scene_params(blender::UserDef &b_preferences,
                                       blender::Main &b_data,
                                       blender::Scene &b_scene,

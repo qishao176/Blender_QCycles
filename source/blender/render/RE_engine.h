@@ -73,6 +73,8 @@ enum RenderEngineFlag {
   RE_ENGINE_VIEW_PAUSED_AUTO = (1 << 8),
   /** Pause state the engine was last notified about. */
   RE_ENGINE_VIEW_PAUSED_NOTIFIED = (1 << 9),
+  /** The renderer needs temporal state until the current animation job ends. */
+  RE_ENGINE_KEEP_ANIMATION = (1 << 10),
 };
 
 extern ListBaseT<RenderEngineType> R_engines;

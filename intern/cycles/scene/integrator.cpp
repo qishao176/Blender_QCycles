@@ -17,6 +17,7 @@
 #include "scene/tabulated_sobol.h"
 #include "scene/volume.h"
 
+#include "kernel/sample/photon_probe.h"
 #include "kernel/types.h"
 
 #include "util/hash.h"
@@ -237,6 +238,9 @@ NODE_DEFINE(Integrator)
   SOCKET_BOOLEAN(denoise_use_gpu, "Denoise on GPU", true);
   SOCKET_ENUM(denoiser_quality, "Denoiser Quality", denoiser_quality_enum, DENOISER_QUALITY_HIGH);
   SOCKET_FLOAT(denoiser_upscale_factor, "Denoiser Upscale Factor", 1.0f);
+  SOCKET_BOOLEAN(dlss_progressive, "Progressive DLSS", false);
+  SOCKET_BOOLEAN(dlss_navigating, "DLSS Navigation", false);
+  SOCKET_FLOAT(dlss_navigation_scale, "DLSS Navigation Scale", 1.0f);
 
   return type;
 }
@@ -258,7 +262,8 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   });
 
   if (use_denoise && denoiser_type == DENOISER_DLSS) {
-    use_pixel_jitter = true;
+    /* Progressive Film already integrates the pixel filter over its sample sequence. */
+    use_pixel_jitter = !dlss_progressive || dlss_navigating;
   }
 
   KernelIntegrator *kintegrator = &dscene->data.integrator;
@@ -321,7 +326,7 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   kintegrator->caustics_refractive = caustics_refractive;
   /* Scene device update validates the photon method after shaders, lights and geometry are
    * current. Do not overwrite its effective use_photon_caustics flag with the user preference. */
-  kintegrator->photon_caustics_count = clamp(photon_caustics_count, 1024, 4 * 1024 * 1024);
+  kintegrator->photon_caustics_count = clamp(photon_caustics_count, 1024, int(PHOTON_MAX_EMISSIONS));
   kintegrator->photon_caustics_gather_max = clamp(photon_caustics_gather_max, 0, 1 << 20);
   kintegrator->photon_caustics_update_interval = clamp(photon_caustics_update_interval, 1, 4096);
   kintegrator->photon_caustics_scatter = isfinite_safe(photon_caustics_scatter) ?
@@ -716,6 +721,15 @@ DenoiseParams Integrator::get_denoise_params() const
   denoise_params.prefilter = denoiser_prefilter;
   denoise_params.quality = denoiser_quality;
   denoise_params.upscale_factor = denoiser_upscale_factor;
+  if (denoiser_type == DENOISER_DLSS && dlss_progressive) {
+    denoise_params.dlss_progressive = !dlss_navigating;
+    if (dlss_navigating) {
+      denoise_params.upscale_factor = max(denoiser_upscale_factor, dlss_navigation_scale);
+    }
+    const float scale = denoise_params.upscale_factor;
+    denoise_params.quality = scale >= 2.0f ? DENOISER_QUALITY_FAST :
+                            scale > 1.51f ? DENOISER_QUALITY_BALANCED : DENOISER_QUALITY_HIGH;
+  }
 
   if (scene_has_shadow_catcher_) {
     /* Disable upscaling with shadow catcher, since not all passes required for shadow catcher

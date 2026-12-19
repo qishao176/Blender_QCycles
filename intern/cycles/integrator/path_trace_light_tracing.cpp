@@ -176,7 +176,8 @@ bool PathTrace::render_light_tracing(const uint first, const uint rounds, const 
     return false;
   }
   auto *gpu = static_cast<PathTraceWorkGPU *>(path_trace_works_.front().get());
-  const BufferParams &params = interval ? render_state_.effective_big_tile_params : full_params_;
+  /* Precomputed and simultaneous projections must use the same camera raster as PT. */
+  const BufferParams &params = tiled ? full_params_ : render_state_.effective_big_tile_params;
   const int combined = params.get_pass_offset(PASS_COMBINED);
   const int caustics = params.get_pass_offset(PASS_CAUSTICS);
   if (interval) {
@@ -241,9 +242,10 @@ bool PathTrace::render_light_tracing(const uint first, const uint rounds, const 
   const uint count = device_scene_->light_tracing_paths;
   if (interval && devices == 1) {
     const bool ok = gpu->render_viewport_projection(first, end, interval, count);
-    if (ok && end / interval > first / interval) {
+    const uint budget = uint(data.integrator.photon_samples);
+    if (ok && min(end / interval, budget) > min(first / interval, budget)) {
       LOG_DEBUG << "Light Tracing viewport: camera samples " << end << ", rounds "
-                << end / interval << ", paths/round " << count;
+                << min(end / interval, budget) << ", paths/round " << count;
     }
     return ok;
   }
@@ -257,7 +259,7 @@ bool PathTrace::render_light_tracing(const uint first, const uint rounds, const 
   const uint native = std::max(1, data.integrator.photon_native_samples);
   const uint budget = std::max(1, data.integrator.photon_samples);
   const auto light_end = [&](uint sample) -> uint {
-    return interval ? sample / interval : uint((uint64_t(sample) * budget + native - 1) / native);
+    return interval ? min(sample / interval, budget) : uint((uint64_t(sample) * budget + native - 1) / native);
   };
   const uint base = interval ? 0 : light_end(offset);
   const uint start = order == 2 ? light_end(first) : base;
@@ -285,7 +287,8 @@ bool PathTrace::render_light_tracing(const uint first, const uint rounds, const 
         device_->set_error("Invalid Light Tracing camera slice.");
         return false;
       }
-      projection_prepass_->add_to(slice, work->get_render_buffers()->buffer.data(), float(rounds));
+      projection_prepass_->add_to(
+          slice, work->get_render_buffers()->buffer.data(), float(rounds));
       if (!work->copy_render_buffers_to_device()) {
         return false;
       }
@@ -349,6 +352,7 @@ bool PathTrace::render_light_tracing(const uint first, const uint rounds, const 
       const double batch_start = time_dt();
       uint limit = stop;
       if (preview) {
+        scheduler.set_limit_samples_per_update(stop - begin);
         work = scheduler.get_render_work();
         if (!work.path_trace.num_samples || uint(work.path_trace.start_sample) != begin) {
           device_->set_error("Inconsistent Light Tracing preview schedule.");
@@ -410,10 +414,10 @@ bool PathTrace::render_light_tracing(const uint first, const uint rounds, const 
           }
         }
       }
-      if (!preview) {
-        break;
-      }
       begin = limit;
+      if (!preview) {
+        continue;
+      }
       scheduler.report_path_trace_time(work, time_dt() - batch_start, false);
       scheduler.set_limit_samples_per_update(0);
       if ((display_ || capture) && (work.display.update || begin == stop || begin == start + 1 ||

@@ -22,6 +22,7 @@ from bl_ui.properties_view_layer import (
 from bl_ui.properties_object import has_geometry_visibility
 from bpy.app.translations import (
     pgettext_rpt as rpt_,
+    pgettext_iface as iface_,
 )
 from .engine import use_vcm, vcm_fallback_reason, vcm_lpe_outputs
 from .translations import CONTEXT as photon_caustics_context
@@ -185,6 +186,13 @@ def show_preview_dlss_active(context):
             has_dlss_gpu_devices(context) and not use_vcm(context.scene, context.view_layer))
 
 
+def final_dlss_active(scene):
+    cscene = scene.cycles
+    return (cscene.use_denoising and cscene.denoiser == 'DLSS' and
+            cscene.integrator_method == 'PATH_TRACING' and
+            bpy.context.view_layer.cycles.use_denoising and not photon_caustics_uses_deep_output(scene))
+
+
 def get_effective_preview_denoiser(context, has_oidn_gpu):
     scene = context.scene
     cscene = scene.cycles
@@ -286,7 +294,14 @@ class CYCLES_RENDER_PT_sampling_viewport_denoise(CyclesButtonsPanel, Panel):
                 col.label(text="VCM viewport denoising requires OptiX or Open Image Denoise", icon='INFO')
                 return
             if has_dlss_gpu_devices(context):
-                col.prop(cscene, "preview_denoising_upscale_quality", text="Upscale Mode")
+                if not cscene.dlss_progressive:
+                    col.prop(cscene, "preview_denoising_upscale_quality", text="Upscale Mode")
+                col.prop(cscene, "dlss_progressive")
+                if cscene.dlss_progressive:
+                    col.prop(cscene, "dlss_preview_density", slider=True)
+                    col.prop(cscene, "dlss_reduce_navigation")
+                    if cscene.dlss_reduce_navigation:
+                        col.prop(cscene, "dlss_navigation_density", slider=True)
             else:
                 col.label_multiline(
                     text=rpt_("Requires NVIDIA GPU with compute capability %s and NVIDIA driver version %s or newer.") %
@@ -367,6 +382,52 @@ class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
         sub = col.column()
         sub.active = show_denoise_active(context)
         sub.prop(cscene, "denoiser", text="Denoiser")
+        if cscene.denoiser == 'DLSS':
+            if not has_dlss_gpu_devices(context) or use_vcm(scene, context.view_layer):
+                col.label(text="DLSS requires a supported NVIDIA GPU and path tracing", icon='ERROR')
+                return
+            col.prop(cscene, "dlss_render_density", slider=True)
+            if cscene.dlss_render_density >= 100:
+                col.label_multiline(text="100% uses native resolution without upscaling. Consider regular rendering",
+                                    icon='INFO')
+            deep = photon_caustics_uses_deep_output(scene)
+            dlss = final_dlss_active(scene)
+            if dlss:
+                col.label_multiline(text="DLSS renders the full frame. Tiling is temporarily disabled", icon='INFO')
+            animation = col.box()
+            animation.use_property_split = False
+            animation.enabled = dlss
+            animation.prop(cscene, "dlss_animation")
+            if cscene.dlss_animation:
+                rd = scene.render
+                settings = animation.column()
+                settings.use_property_split = True
+                settings.prop(cscene, "dlss_animation_first_samples")
+                settings.prop(cscene, "dlss_animation_next_samples")
+                if (deep or rd.use_border or (rd.use_motion_blur and context.view_layer.use_motion_blur) or rd.use_multiview or
+                        len(scene.view_layers) > 1 or cscene.use_sample_subset or cscene.time_limit or
+                        cscene.use_overscan):
+                    animation.label_multiline(
+                        text="Use one full frame and view layer, fixed samples, no motion blur or overscan. Unsupported outputs use regular samples",
+                        icon='ERROR')
+                else:
+                    animation.label_multiline(
+                        text="Animation only. Fixed camera samples with a new seed per frame. Camera changes and frame gaps restart history",
+                        icon='INFO')
+                if scene.frame_step > 1:
+                    animation.label_multiline(text="Frame Step above 1 restarts history on each frame", icon='INFO')
+            passes = col.row()
+            passes.active = not deep and not scene.render.use_border
+            passes.prop(cscene, "dlss_denoise_passes")
+            if deep:
+                col.label_multiline(text="Deep EXR keeps original samples without DLSS reconstruction", icon='INFO')
+            if cscene.dlss_render_density < 100 and not cscene.dlss_denoise_passes:
+                col.label_multiline(
+                    text="DLSS reconstructs Combined progressively. Raw passes keep the sampling resolution",
+                    icon='INFO')
+                if scene.render.use_border or photon_caustics_uses_deep_output(scene):
+                    col.label_multiline(text="Deep output and cropped renders use native resolution", icon='INFO')
+            return
 
         if use_vcm(scene, context.view_layer):
             col.label(text="Denoising input: color")
@@ -914,12 +975,19 @@ def draw_caustic_sampling(layout, scene):
     cscene = scene.cycles
     lt = cscene.caustics_method == 'LIGHT_TRACING'
     deep = photon_caustics_uses_deep_output(scene)
+    dlss = final_dlss_active(scene)
+    tiled = cscene.use_auto_tile and not dlss and not deep
     sampling = layout.column(align=True)
     sampling.enabled = not deep
-    sampling.prop(cscene, "photon_caustics_separate_sampling",
-                  text="Separate Caustic Sampling" if lt else "Separate Photon Sampling",
-                  text_ctxt=photon_caustics_context)
-    if cscene.photon_caustics_separate_sampling:
+    label = "Separate Caustic Sampling" if lt else "Separate Photon Sampling"
+    separate = sampling.row()
+    separate.enabled = not (dlss or tiled)
+    prop = ("ui_dlss_separate" if dlss else "ui_tiled_separate" if tiled else
+            "photon_caustics_separate_sampling")
+    separate.prop(cscene, prop, text=label, text_ctxt=photon_caustics_context)
+    if dlss:
+        return
+    if cscene.photon_caustics_separate_sampling or tiled:
         sampling.prop(cscene, "photon_caustics_sampling_budget",
                       text="Caustic Sampling Budget" if lt else "Photon Sampling Budget",
                       text_ctxt=photon_caustics_context)
@@ -927,8 +995,17 @@ def draw_caustic_sampling(layout, scene):
             sampling.prop(cscene, "photon_caustics_samples",
                           text="Maximum Light Rounds" if lt else "Maximum Photon Samples",
                           text_ctxt=photon_caustics_context)
-    elif not cscene.use_auto_tile and not deep and (not lt or cscene.photon_cache_order == 'SIMULTANEOUS'):
-        sampling.label(text="Alternate with camera samples", text_ctxt=photon_caustics_context)
+            if not deep and cscene.preview_samples and cscene.photon_caustics_separate_sampling:
+                maximum = (cscene.preview_samples // cscene.light_tracing_preview_interval
+                           if lt else cscene.preview_samples)
+                sampling.label(text=iface_("Viewport limit", photon_caustics_context) +
+                               f"  {min(maximum, cscene.photon_caustics_samples)}", translate=False)
+    if tiled:
+        sampling.label_multiline(text="Tiling automatically separates caustics and shares one full-frame cache", icon='INFO')
+    elif not deep and not cscene.photon_caustics_separate_sampling:
+        sampling.label(text="Using camera sample limit", text_ctxt=photon_caustics_context, icon='INFO')
+    elif not deep and cscene.photon_caustics_sampling_budget == 'SHARED':
+        sampling.label_multiline(text="Shared keeps the camera limit. Select Independent Maximum Samples to set a different limit", icon='INFO')
     if deep:
         layout.label(text="Deep output uses combined convergence", text_ctxt=photon_caustics_context, icon='INFO')
 
@@ -1053,7 +1130,10 @@ def _photon_ipr_budget(cscene):
     # own sample limit even when the offline render is configured for Deep EXR.
     independent = (cscene.photon_caustics_separate_sampling and
                    cscene.photon_caustics_sampling_budget == 'INDEPENDENT')
-    return independent, cscene.photon_caustics_samples if independent else cscene.preview_samples
+    limit = cscene.preview_samples
+    if independent:
+        limit = min(limit, cscene.photon_caustics_samples) if limit else cscene.photon_caustics_samples
+    return independent, limit
 
 
 def _photon_size_probe(context):
@@ -1158,7 +1238,7 @@ def _photon_hint_values(scene, probe, tr):
         else:
             values["Probe status"] = tr("Mixed surface coverage")
 
-    limit = min(max_emission, 4 * 1024 * 1024)
+    limit = max_emission
     if capacity < requested or requested >= limit:
         values["Suggested photons / round"] = tr("At capacity")
     elif radius_first:
@@ -1561,20 +1641,20 @@ class CYCLES_RENDER_PT_performance_threads(CyclesButtonsPanel, Panel):
 
 def draw_photon_cache_settings(layout, scene):
     cscene = scene.cycles
-    separate = (cscene.caustics_method in {'PHOTON', 'LIGHT_TRACING'} and
-                (cscene.photon_caustics_separate_sampling or cscene.use_auto_tile) and
-                not photon_caustics_uses_deep_output(scene))
-    if separate and cscene.use_auto_tile:
-        layout.label(text="Full-frame caustics cached once for all tiles",
-                     text_ctxt=photon_caustics_context, icon='INFO')
-    elif cscene.caustics_method == 'PHOTON':
-        row = layout.row()
-        row.active = separate and cscene.photon_cache_order != 'SIMULTANEOUS'
-        row.prop(cscene, "use_photon_cache")
+    if cscene.caustics_method not in {'PHOTON', 'LIGHT_TRACING'}:
+        return
+    dlss = final_dlss_active(scene)
+    deep = photon_caustics_uses_deep_output(scene)
+    tiled = cscene.use_auto_tile and not dlss and not deep
+    separate = not dlss and not deep and (cscene.photon_caustics_separate_sampling or tiled)
+    if cscene.caustics_method == 'PHOTON':
+        cache = layout.row()
+        cache.enabled = separate and not tiled and cscene.photon_cache_order != 'SIMULTANEOUS'
+        prop = "ui_dlss_cache" if dlss else "ui_tiled_separate" if tiled else "use_photon_cache"
+        cache.prop(cscene, prop, text="Use Photon Cache", text_ctxt=photon_caustics_context)
     order = layout.row()
-    order.active = separate or (cscene.caustics_method == 'LIGHT_TRACING' and
-                                not photon_caustics_uses_deep_output(scene))
-    order.prop(cscene, "photon_cache_order")
+    order.enabled = not dlss and (separate or (cscene.caustics_method == 'LIGHT_TRACING' and not deep))
+    order.prop(cscene, "ui_dlss_order" if dlss else "photon_cache_order")
 
 
 class CYCLES_RENDER_PT_performance_memory(CyclesButtonsPanel, Panel):
@@ -1592,10 +1672,14 @@ class CYCLES_RENDER_PT_performance_memory(CyclesButtonsPanel, Panel):
         if use_vcm(scene, context.view_layer):
             layout.label(text="VCM accumulates light paths across the full frame", icon='INFO')
             return
-        layout.prop(cscene, "use_auto_tile")
-        tiles = layout.row()
-        tiles.active = cscene.use_auto_tile
-        tiles.prop(cscene, "tile_size")
+        dlss = final_dlss_active(scene)
+        tiling = layout.column()
+        tiling.enabled = not dlss
+        tiling.prop(cscene, "ui_dlss_tiling" if dlss else "use_auto_tile",
+                    text="Use Tiling", text_ctxt=photon_caustics_context)
+        tiles = tiling.row()
+        tiles.enabled = cscene.use_auto_tile and not dlss
+        tiles.prop(cscene, "ui_dlss_tile_size" if dlss else "tile_size")
         draw_photon_cache_settings(layout, scene)
         layout.prop(cscene, "deep_simple_mode")
         layout.prop(cscene, "deep_tile_budget_mb")

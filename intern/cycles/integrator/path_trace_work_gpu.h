@@ -90,7 +90,8 @@ class PathTraceWorkGPU : public PathTraceWork {
   void alloc_integrator_queue();
   void alloc_integrator_sorting();
   void alloc_integrator_path_split();
-  void alloc_photon_caustics();
+  void alloc_photon_caustics(uint reserve = 0);
+  uint photon_batch_limit(uint emissions, uint event_stride) const;
   void free_photon_detector_map();
   bool resize_photon_detector_map(uint capacity);
   void alloc_gpu_guiding();
@@ -213,7 +214,6 @@ class PathTraceWorkGPU : public PathTraceWork {
   device_only_memory<uint> photon_caustics_query_hash_;
   device_only_memory<uint> photon_caustics_query_next_;
   device_vector<uint> photon_caustics_count_;
-  device_only_memory<uint> photon_caustics_stored_indices_;
   device_only_memory<float4> photon_caustics_pilot_footprints_;
   device_only_memory<uint2> photon_cell_statistics_;
   device_only_memory<KernelPhotonReconstructionMetadata> photon_reconstruction_metadata_;
@@ -236,6 +236,8 @@ class PathTraceWorkGPU : public PathTraceWork {
   uint photon_caustics_round_ = 0;
   int photon_caustics_update_interval_ = 0;
   uint photon_caustics_capacity_ = 0;
+  uint photon_window_peak_ = 0;
+  uint photon_next_reserve_ = 0;
   float photon_caustics_radius_ = 0.0f;
   uint photon_caustics_event_stride_ = 0;
   uint64_t photon_caustics_build_count_ = 0;

@@ -168494,7 +168494,7 @@ msgstr "每个视图层的最大匹配状态数"
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
 msgid "Exact Count"
-msgstr "准确计数"
+msgstr "指定次数"
 
 
 #. Native LPE interface.
@@ -169087,8 +169087,8 @@ msgid "3D Viewport > Sidebar > QCycles"
 msgstr "3D 视图 > 侧栏 > QCycles"
 
 
-msgid "Settings and guidance for QCycles caustics, light paths, materials, Deep EXR and motion blur"
-msgstr "QCycles 焦散、光路、材质、Deep EXR 和运动模糊设置与指引"
+msgid "QCycles caustics, DLSS final rendering, LPE light paths, materials, Deep EXR and motion blur"
+msgstr "QCycles 焦散、DLSS 最终渲染、LPE 光路、材质、Deep EXR 和运动模糊制作指南"
 
 
 msgid "Photon Caustics"
@@ -169339,8 +169339,8 @@ msgid "Switch an area to the LPE Node Editor."
 msgstr "将一个窗口切换为 LPE 节点编辑器。"
 
 
-msgid "Create a node tree and connect a light to an output."
-msgstr "新建节点树，将灯光连到输出节点。"
+msgid "New outputs start empty. Connect a light to the spare input to create the first pass."
+msgstr "新建的输出节点为空。将灯光连到空白输入插口即可创建首个通道。"
 
 
 msgid "Preview a Light Path"
@@ -169547,8 +169547,8 @@ msgid "Enable photon caustics or switch back to MNEE"
 msgstr "开启使用光子，关闭使用 MNEE"
 
 
-msgid "Sets the number of light paths attempted per emission round. Deposits depend on hitting a caster and then a receiver. Raise this first when individual rounds leave large gaps. More paths require more tracing, map memory and gathering."
-msgstr "每轮从光源尝试发射的光路数。命中投射体后到达接收面的光子才有表面记录。单轮覆盖有大片空隙时可先提高此值，同时留意追踪时间、光子图内存和聚集开销。"
+msgid "Sets the number of light paths attempted per emission round. Paths that miss a caster or receiver leave no photon record. Raise this when individual rounds leave gaps."
+msgstr "每轮尝试发射的灯光路径数。错过投射体或接收面的路径不会留下光子记录。单轮覆盖出现空洞时可提高此值。"
 
 
 msgid "Camera samples between new maps. At 1 each sample gets a fresh emission round. At 4 up to four samples share a map. A longer interval amortizes emission, but a static pattern takes more samples to average away."
@@ -169579,8 +169579,8 @@ msgid "Tiled renders automatically share one full-frame caustic pass. Its result
 msgstr "分块渲染自动共用一份全图焦散结果，完成后压缩缓存。关闭分块时可禁用光子缓存。Deep 输出保留联合采样。"
 
 
-msgid "Before Sampling shows caustics first. After Sampling shows ordinary lighting first. Simultaneous interleaves both estimators and is available with tiling off. The order affects when each part appears in the render window."
-msgstr "采样前先显示焦散，采样后先显示普通光照。关闭平铺时还可选择同时，让两者交替计算。这个设置决定渲染窗口里先看到哪部分结果。"
+msgid "Before Sampling shows caustics first. After Sampling shows ordinary lighting first. Simultaneous interleaves both estimators when tiling is off. With tiling on, the full-frame caustic cache is built once before the tiles use it."
+msgstr "「采样前」先显示焦散，「采样后」先显示常规光照。关闭分块时可交替采样。开启分块时只构建一次全图焦散缓存，各分块共用。"
 
 
 msgid "In Simple Deep Color output, sets the depth resolution used for volume photon lighting. More layers help preserve separation along the camera ray and use more memory. Compare after a Deep merge at the depth of the beam."
@@ -169718,26 +169718,26 @@ msgctxt "NodeTree"
 msgid "Event"
 msgstr "事件"
 
-msgid "Filter by event count or presence along the whole path, or match a scattering segment toward the camera"
-msgstr "按整条光路中的事件次数或是否出现筛选，或匹配相机侧的一段散射事件"
+msgid "Count events on the entire path or restrict every scattering step from the selection to the camera"
+msgstr "统计整条光路中的事件次数，或限定从选定位置到相机的每一次散射"
 
-msgid "Whole Path Count"
-msgstr "整条光路计数"
+msgid "Path Event Count"
+msgstr "光路事件计数"
 
-msgid "Filter the entire selected path by an exact event count"
-msgstr "按事件在整条选定光路中出现的确切次数筛选"
+msgid "Count the selected event anywhere between the light and camera, even when other events intervene"
+msgstr "统计灯光与相机之间的指定事件，允许中间夹有其他事件"
 
-msgid "Whole Path Presence"
-msgstr "整条光路至少一次"
+msgid "At Least Once"
+msgstr "至少一次"
 
 msgid "Require the event at least once anywhere along the selected path, allowing other events"
-msgstr "所选事件须在整条光路的任意位置出现至少一次，允许夹杂其他事件"
+msgstr "整条光路中至少出现一次指定事件，允许夹杂其他事件"
 
-msgid "Path Segment"
-msgstr "路径段"
+msgid "Scattering to Camera"
+msgstr "到相机的连续散射"
 
-msgid "Match consecutive scattering events after the selected path, toward the camera"
-msgstr "在选定光路的相机侧匹配连续的散射事件"
+msgid "After the last selected object or material, every remaining scattering step toward the camera must match"
+msgstr "在最后一个选定物体或材质之后，朝向相机的每一步散射都必须匹配"
 
 msgid "Any Scattering"
 msgstr "任意散射"
@@ -169745,29 +169745,29 @@ msgstr "任意散射"
 msgid "Allow a mixture of scattering event types"
 msgstr "允许混合不同类型的散射事件"
 
-msgid "Zero or More"
-msgstr "零次或更多"
+msgid "Allow Direct View"
+msgstr "允许直达相机"
 
-msgid "Include the selected path with no extra scattering"
-msgstr "包含没有额外散射的原选定光路"
+msgid "Include paths that reach the camera directly, as well as paths with matching extra scattering"
+msgstr "允许选定路径直接到达相机，也允许继续发生匹配的散射"
 
-msgid "One or More"
-msgstr "至少一次"
+msgid "Require Further Scattering"
+msgstr "必须继续散射"
 
-msgid "Require at least one extra scattering event"
-msgstr "要求至少有一次额外散射事件"
+msgid "Exclude direct views. At least one scattering step must follow the selection and every step must match"
+msgstr "排除直达相机。选定路径之后必须至少再发生一次散射，并且每一步都要匹配"
 
 msgid "Where to apply the event filter"
 msgstr "事件筛选的适用范围"
 
-msgid "Scattering event allowed at every step of the segment"
-msgstr "路径段中每一步允许的散射事件类型"
+msgid "Scattering allowed at every step between the selection and the camera"
+msgstr "从选定路径到相机的每一步允许的散射类型"
 
-msgid "Repetitions"
-msgstr "重复次数"
+msgid "Direct View"
+msgstr "直达相机"
 
-msgid "How many consecutive scattering events to match"
-msgstr "要匹配的连续散射次数"
+msgid "Whether the selection can reach the camera without further scattering"
+msgstr "选定路径能否不经额外散射直接到达相机"
 
 msgid "Exact number of occurrences between the camera and emitter"
 msgstr "所选事件在相机与发光体之间出现的确切次数"
@@ -169851,11 +169851,23 @@ msgstr "选择视图层"
 msgid "Choose the view layer to edit in the QCycles guide"
 msgstr "选择在 QCycles 制作指南中编辑的视图层"
 
-msgid "Extend a Light Path"
-msgstr "延伸光路"
+msgid "Filter Events on a Light Path"
+msgstr "筛选光路事件"
 
-msgid "Branch from the last selection toward the camera and connect Event in Path Segment mode to a separate output."
-msgstr "从最后一个选择节点朝相机方向分支，将设为「路径段」的事件节点接到单独的输出。"
+msgid "Use Path Event Count as the parent filter, then choose Exact Count or At Least Once."
+msgstr "选择「光路事件计数」，再选「指定次数」或「至少一次」。"
 
-msgid "Choose Any Scattering to allow mixed types. Zero or More includes the exact path."
-msgstr "选择「任意散射」可混合事件类型。「零次或更多」包含原精确光路。"
+msgid "Scattering to Camera checks every step after the last selected object or material. Allow Direct View includes the original path. Require Further Scattering excludes it."
+msgstr "「到相机的连续散射」逐步检查最后选定的物体或材质之后的散射。「允许直达相机」包含原光路，「必须继续散射」排除原光路。"
+
+msgid "Match exactly this many occurrences on the entire path. Set zero to exclude the event"
+msgstr "整条光路中必须恰好出现指定次数。设为 0 表示排除该事件"
+
+msgid "How to test the number of events on the entire path"
+msgstr "如何检查整条光路中的事件次数"
+
+msgid "CUDA and OptiX trace batches and size the map from actual deposits. A full map is grown and retraced with the same seed. CPU still reserves per attempt. If few photons reach a receiver, check occlusion and emitter coverage before increasing the budget."
+msgstr "CUDA 和 OptiX 分批发射，按实际存入的光子数调整容量。容量不足时扩容，并用相同种子重算该轮。CPU 仍按发射数预留内存。若到达接收面的光子很少，建议先检查遮挡和灯光覆盖范围，再提高发射数。"
+
+msgid "Photon and Light Tracing caustics are computed once for the full frame, compressed, and reused by native tiles. DLSS disables tiling because it needs one full-frame history."
+msgstr "分块时，光子或灯光投影只计算一次全图焦散，压缩后供各分块复用。DLSS 需要整帧共用一份历史，因此会关闭分块。"

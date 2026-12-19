@@ -6,6 +6,10 @@
 
 CCL_NAMESPACE_BEGIN
 
+/* A nonzero 32-bit cell key stores the record ID and one of eight corners.
+ * Emissions may span many launches, independently of concurrent path states. */
+constexpr uint PHOTON_MAX_EMISSIONS = 0x1fffffffu;
+
 /* Emission and probe counters share the completed-map publication fence. */
 enum PhotonMapCounter {
   PHOTON_MAP_STORED,

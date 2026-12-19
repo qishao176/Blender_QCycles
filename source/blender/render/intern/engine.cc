@@ -667,7 +667,8 @@ static bool engine_keep_depsgraph(RenderEngine *engine)
    * view layers and animation frames. For renderers like Cycles that create
    * their own copy of the scene, persistent data must be explicitly enabled to
    * keep memory usage low by default. */
-  return (engine->re->r.mode & R_PERSISTENT_DATA) || (engine->type->flag & RE_USE_GPU_CONTEXT);
+  return (engine->re->r.mode & R_PERSISTENT_DATA) || (engine->type->flag & RE_USE_GPU_CONTEXT) ||
+         (engine->flag & RE_ENGINE_KEEP_ANIMATION);
 }
 
 /* Depsgraph */

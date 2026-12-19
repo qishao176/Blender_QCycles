@@ -1272,6 +1272,11 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
     const unsigned int css = stack_size[emission].cssRG + link_options.maxTraceDepth * trace_css;
     const unsigned int dss = std::max(stack_size[PG_CALL_SVM_AO].dssDC,
                                       stack_size[PG_CALL_SVM_BEVEL].dssDC);
+    if (std::getenv("CYCLES_OPTIX_LAUNCH_MEMORY")) {
+      LOG_INFO << "OptiX light stack " << (use_light_tracing ? "LT" : "Photon")
+               << " raygen " << stack_size[emission].cssRG << " trace " << trace_css
+               << " continuation " << css << " direct " << dss;
+    }
     optix_assert(optixPipelineSetStackSize(
         pipelines[PIP_CAUSTICS_EMIT], 0, dss, css, pipeline_options.usesMotionBlur ? 3 : 2));
   }

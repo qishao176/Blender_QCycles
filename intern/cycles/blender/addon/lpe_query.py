@@ -1233,7 +1233,7 @@ def write_route(layer, row, material, source_ids=None):
             base = "Light_%d" % lamp.session_uid
         else:
             base = target.name + ' ' + (source.name if source else 'World')
-        target.path_items[0].name = unique_output_name(tree, base)
+        target.path_items.new(unique_output_name(tree, base))
         tree.links.new(socket, item_socket(target))
         import _cycles
         budget = _cycles.lpe_state_budget(tree.as_pointer(), layer.id_data.as_pointer(), layer.as_pointer())

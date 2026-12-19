@@ -6,6 +6,7 @@
 
 #include "session/buffers.h"
 #include "session/display_driver.h"
+#include "session/dlss_tile.h"
 
 #include "util/log.h"
 
@@ -27,6 +28,17 @@ void PathTraceDisplay::reset(const BufferParams &buffer_params, const bool reset
                                   buffer_params.full_y + buffer_params.window_y);
   params_.full_size = make_int2(buffer_params.full_width, buffer_params.full_height);
   params_.size = make_int2(buffer_params.window_width, buffer_params.window_height);
+  if (output_size_.x && params_.full_size.x > 0 && params_.full_size.y > 0) {
+    /* Shared integer boundaries keep adjacent preview tiles contiguous at odd sizes. */
+    const auto boundary = [&](const int2 p) {
+      return make_int2(dlss_boundary(p.x, params_.full_size.x, output_size_.x),
+                       dlss_boundary(p.y, params_.full_size.y, output_size_.y));
+    };
+    const int2 end = boundary(params_.full_offset + params_.size);
+    params_.full_offset = boundary(params_.full_offset);
+    params_.size = end - params_.full_offset;
+    params_.full_size = output_size_;
+  }
 
   texture_state_.is_outdated = true;
 

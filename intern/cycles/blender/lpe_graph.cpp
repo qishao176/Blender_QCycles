@@ -758,18 +758,18 @@ class Compiler {
       for (const Socket *socket : full_path) {
         if (lpe_is_path_segment(socket->owner_node())) {
           if (has_segment || path.empty() || value->mask) {
-            error = "Path Segment needs one camera-side Event after a lighting selection";
+            error = "Use a single Scattering to Camera filter after selecting a light path";
             return;
           }
           if (STREQ(path.back()->identifier, "Shadow")) {
-            error = "Path Segment requires a radiance selection";
+            error = "Scattering to Camera requires a radiance selection";
             return;
           }
           has_segment = true;
         }
         if (!STREQ(socket->owner_node().idname, "LPENodeEvent")) {
           if (has_segment) {
-            error = "Connect Path Segment after the last Object or Material selection";
+            error = "Connect Scattering to Camera after the last Object or Material selection";
             return;
           }
           path.push_back(socket);

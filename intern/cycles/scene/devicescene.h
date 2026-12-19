@@ -121,6 +121,7 @@ class DeviceScene {
   int light_tracing_viewport_interval = 0;
   bool light_tracing_reflections = false;
   int light_tracing_order = 0;
+  bool dlss_denoise_passes = false;
 
   DeviceScene(Device *device);
 };

@@ -33,6 +33,7 @@ set(SRC_HEADERS
   merge.h
   output_driver.h
   session.h
+  dlss_tile.h
   tile.h
 )
 

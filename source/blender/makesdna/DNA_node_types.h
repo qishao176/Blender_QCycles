@@ -3264,11 +3264,15 @@ enum NodeLPERouteMatch {
   NODE_LPE_ROUTE_CASTER = 2,
 };
 
-/** NodeLPE.mode for Event nodes. Zero preserves the behavior of existing files. */
+/** NodeLPE.mode for Event nodes. */
 enum NodeLPEEventMode {
   NODE_LPE_EVENT_PATH_COUNT = 0,
   NODE_LPE_EVENT_PATH_SEGMENT = 1,
-  NODE_LPE_EVENT_PATH_PRESENCE = 2,
+};
+
+enum NodeLPECountMode {
+  NODE_LPE_COUNT_EXACT = 0,
+  NODE_LPE_COUNT_AT_LEAST_ONCE = 1,
 };
 
 /** Authoring data only. Render evaluation is implemented separately. */
@@ -3294,8 +3298,10 @@ struct NodeLPE {
   float contrast = 0.0f;
   int additional_samples = 32;
   int use_denoising = 0;
+  int count_mode = NODE_LPE_COUNT_EXACT;
   int segment_event = 0;
   int segment_minimum = 0;
+  int _pad = 0;
 };
 
 struct NodeGeometryCurveSplineType {

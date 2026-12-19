@@ -96,6 +96,10 @@ int update_lpe_sessions(blender::bNodeTree &tree)
   tree.ensure_topology_cache();
   int handled = 0;
   bool needs_sampling = false;
+  const auto request_sampling_sync = [](BlenderSession &owner) {
+    owner.sync->request_viewport_pass_resample();
+    owner.tag_update();
+  };
   for (const auto &[engine, owner] : sessions) {
     if (!owner->session || !owner->sync || owner->background ||
         owner->sync->lpe_synced_tree != tree.id.session_uid || blender_scene_uses_vcm(*owner->b_scene))
@@ -117,18 +121,21 @@ int update_lpe_sessions(blender::bNodeTree &tree)
     }
     if (owner->sync->lpe_synced_revision != blender::DEG_get_render_data_update_count()) {
       if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater rev-mismatch -> -1\n");
+      request_sampling_sync(*owner);
       needs_sampling = true;
       continue;
     }
     if (lpe_resident_keys(graph) != owner->sync->lpe_synced_resident_keys ||
         !lpe_can_reuse_sampling(graph, owner->sync->lpe_synced_sampling_keys)) {
       if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater resident paths changed -> sync\n");
+      request_sampling_sync(*owner);
       needs_sampling = true;
       continue;
     }
     const LPEPreviewUpdate update = update_lpe_preview_plan(*owner->scene->film, std::move(graph), tree);
     if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater plan=%d\n", int(update));
     if (update == LPEPreviewUpdate::NeedsSampling) {
+      request_sampling_sync(*owner);
       needs_sampling = true;
       continue;
     }

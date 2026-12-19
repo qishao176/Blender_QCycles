@@ -94,7 +94,10 @@ blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
                                                  const blender::Scene *scene = nullptr,
                                                  const blender::ViewLayer *layer = nullptr);
 enum class LPESecondPhase { None, Photon, LightTracing };
-LPESecondPhase lpe_second_phase(const blender::Scene &scene, bool preview, bool deep_output);
+LPESecondPhase lpe_second_phase(const blender::Scene &scene,
+                                bool preview,
+                                bool deep_output,
+                                const blender::ViewLayer *layer);
 bool validate_lpe_state_budget(const LPEGraph &graph,
                                const char *view_layer_name,
                                string &error,

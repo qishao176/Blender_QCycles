@@ -157,11 +157,11 @@ _LABELS_ZH = {
     "Use Photon Cache": "使用光子缓存",
     "Photon Calculation": "光子计算顺序",
     "Simultaneous": "同时",
-    "Use Tiling": "使用平铺",
+    "Use Tiling": "分块渲染",
     "Before Sampling": "采样前",
     "After Sampling": "采样后",
     "Deep output uses combined convergence": "Deep 输出沿用联合收敛与常规采样预算",
-    'Separate Photon Sampling': '独立光子采样',
+    'Separate Photon Sampling': '光子与场景分开采样',
     'Photon Sampling Budget': '光子采样预算',
     'Shared Maximum Samples': '共用最大采样数',
     'Independent Maximum Samples': '独立最大采样数',
@@ -178,7 +178,9 @@ _LABELS_ZH = {
     "Use matching GPU models with the same backend": "多卡请使用相同型号并统一选择 CUDA 或 OptiX",
     "Mirror Caustics": "镜中焦散",
     "Photon Fallback Radius": "光子回退半径",
-    "Separate Caustic Sampling": "独立焦散采样",
+    "Separate Caustic Sampling": "灯光投影与场景分开采样",
+    "Viewport limit": "视口焦散上限",
+    "Using camera sample limit": "当前使用相机采样上限",
     "Caustic Sampling Budget": "焦散采样预算",
     "Maximum Light Rounds": "最大灯端轮次",
     "Alternate with camera samples": "共用采样，与相机采样交替",
@@ -269,7 +271,7 @@ _TOOLTIPS_ZH = {
     "Render large images in tiles to reduce render buffer memory": "将大图分块渲染以减少渲染缓冲占用",
     "Calculate caustics before native lighting": "先计算焦散，再计算常规光照",
     "Calculate caustics after native lighting": "先计算常规光照，再计算焦散",
-    "Alternate native lighting and caustic samples": "交替推进常规光照和焦散采样，开启分块后不可用",
+    "Alternate native lighting and caustic samples": "交替推进场景和焦散采样。分块渲染时不可用",
     "Calculate the photon image first, then add native render tiles": "先计算并显示整图光子贡献，再叠加常规渲染图块",
     "Calculate native render tiles first, then add the photon image": "先计算常规渲染图块，再计算并逐步显示光子贡献",
     'Sample native lighting and photon caustics independently, then combine their normalized estimates': '分别采样常规光照和光子焦散，再合并各自归一化后的结果',
@@ -376,7 +378,7 @@ _REGIONAL_ZH = {
     'Use a separate statistical radius and effective weighted coverage to broaden sparse kernels': '使用独立统计半径与有效加权覆盖，展宽稀疏光子核',
     'Also protect directional gradients and differential structure with independent axis expansion': '进一步利用方向梯度与微分结构保护边缘，分别控制不同方向的展宽',
     'Statistical radius relative to Gather Radius. Local Scalar: 1 keeps footprint-local statistics; larger values extend coverage statistics while keeping gradient protection local. Larger neighborhoods cost more': '统计范围相对聚集半径计算。局部等比例：1 保留足迹局部统计，大于 1 扩大覆盖统计，梯度保护仍使用局部邻域；扩大范围会增加开销',
-    'Weight regional neighbors by last-interface position, normal derivatives and scattering identity; adds an optional 48-byte record per emission slot': '根据上一界面的位置、法线导数与散射身份加权邻域；开启后每个发射槽额外使用 48 字节',
+    'Weight regional neighbors by last-interface position, normal derivatives and scattering identity. Uses 48 bytes per reserved record and GPU scratch lane': '根据上一界面的位置、法线导数与散射身份加权邻域。每个预留记录槽和 GPU 批次暂存槽各占 48 字节',
     'Legacy: maximum axis expansion. Regional modes: maximum support relative to Gather Radius (rough kernels retain their larger bound). 1 disables reconstruction': '原有模式限制半轴放大倍数；区域模式限制相对聚集半径的最大覆盖范围（粗糙光子保留较大的原有边界）。1 关闭重建',
 }
 for _text, _translation in _REGIONAL_ZH.items():
@@ -584,6 +586,81 @@ for _text in (
         "Scale this light's final surface and volume photon kernels after reconstruction, preserving their integrated energy",
         "World-space radius for indirect caustics. Subpixel queries use the projected pixel footprint"):
     _ZH.setdefault(("*", _text), _LABELS_ZH[_text])
+for _text, _translation in {
+    "Progressive Accumulation": "渐进累加",
+    "DLSS Progressive Accumulation": "DLSS 渐进累加",
+    "DLSS Render": "DLSS 终渲",
+    "DLSS shares the camera budget and caustics are sampled with the scene": "DLSS 让焦散与场景共用相机采样上限",
+    "DLSS animation reuses history between consecutive frames. Camera cuts or large jumps should be rendered as separate segments": "DLSS 动画在连续帧之间复用历史。切镜或大幅跳变应分段渲染",
+    "Path Event Count": "光路事件计数",
+    "Count the selected event anywhere between the light and camera, even when other events intervene": "统计灯光与相机之间的指定事件，允许中间夹有其他事件",
+    "Scattering to Camera": "到相机的连续散射",
+    "After the last selected object or material, every remaining scattering step toward the camera must match": "在最后一个选定物体或材质之后，朝向相机的每一步散射都必须匹配",
+    "Exact Count": "指定次数",
+    "At Least Once": "至少一次",
+    "Match exactly this many occurrences on the entire path. Set zero to exclude the event": "整条光路中必须恰好出现指定次数。设为 0 表示排除该事件",
+    "Require the event at least once anywhere along the selected path, allowing other events": "整条光路中至少出现一次指定事件，允许夹杂其他事件",
+    "Scattering allowed at every step between the selection and the camera": "从选定路径到相机的每一步允许的散射类型",
+    "Allow Direct View": "允许直达相机",
+    "Require Further Scattering": "必须继续散射",
+    "Include paths that reach the camera directly, as well as paths with matching extra scattering": "允许选定路径直接到达相机，也允许继续发生匹配的散射",
+    "Exclude direct views. At least one scattering step must follow the selection and every step must match": "排除直达相机。选定路径之后必须至少再发生一次散射，并且每一步都要匹配",
+    "Condition": "条件",
+    "How to test the number of events on the entire path": "如何检查整条光路中的事件次数",
+
+    "Reduce Density During Navigation": "转动视角时降低采样密度",
+    "Navigation Density": "导航采样密度",
+    "Sampling Density": "采样密度",
+    "Shared keeps the camera limit. Select Independent Maximum Samples to set a different limit":
+        "共用上限时，分开采样仍使用相机上限。要改变焦散轮数，请选择“独立最大采样数”",
+    "DLSS Animation Rendering": "DLSS 动画渲染",
+    "First Frame Samples": "首帧采样数",
+    "Subsequent Frame Samples": "后续帧采样数",
+    "Camera samples when starting an animation, changing cameras or skipping frames":
+        "动画开始、切换相机或跳帧后使用的相机采样数",
+    "Camera samples for each consecutive frame with valid history. Increase for fast motion or newly visible detail":
+        "历史有效时每帧的相机采样数。快速运动或露出新细节时建议调高",
+    "Animation only. Fixed camera samples with a new seed per frame. Camera changes and frame gaps restart history":
+        "仅渲染动画时使用固定相机采样数，逐帧更换种子。切换相机或跳帧后重新按首帧采样",
+    "Frame Step above 1 restarts history on each frame": "帧步长大于 1，每帧都将使用首帧采样数",
+    "Use one full frame and view layer, fixed samples, no motion blur or overscan. Unsupported outputs use regular samples":
+        "需完整画幅、单视图层、固定采样，关闭运动模糊和超扫。不支持的输出沿用常规采样",
+    "DLSS renders the full frame. Tiling is temporarily disabled":
+        "DLSS 使用完整画幅，渲染时将暂时关闭分块",
+    "DLSS needs a single history for the whole frame. Turn off render DLSS to use tiling":
+        "DLSS 需要整帧共用一份时序历史，因此关闭分块。关闭渲染降噪中的 DLSS 后可启用分块",
+    "DLSS samples caustics with the scene using the camera sample limit. Turn off render DLSS to sample separately":
+        "DLSS 要求焦散和场景同步采样，共用相机采样上限。关闭渲染降噪中的 DLSS 后可分开采样",
+    "Tiling computes caustics separately once for the whole frame and shares the cache across tiles. Turn off tiling to change this":
+        "分块渲染时自动开启分开采样，整帧焦散只计算一次，所有分块共用缓存。关闭分块后可修改",
+    "DLSS samples photons with the scene and does not use a separate full-frame photon cache":
+        "DLSS 渲染时光子和场景同步采样，因此关闭独立的全图光子缓存",
+    "Tiling automatically separates caustics and shares one full-frame cache":
+        "分块渲染自动启用分开采样，所有分块共用全图焦散缓存",
+    "DLSS Denoise Passes": "DLSS 降噪通道",
+    "Reconstruct lighting passes, light groups and LPE contributions using DLSS Combined. Deep EXR samples stay raw":
+        "使用 DLSS 合成图联合重建光照分量、灯光组和 LPE 贡献。Deep EXR 保留原始采样",
+    "Deep EXR keeps original samples without DLSS reconstruction": "Deep EXR 可以写入，仅返回原始采样质量，不写入 DLSS 重建结果",
+    "DLSS requires a supported NVIDIA GPU and path tracing": "DLSS 需要受支持的 NVIDIA 显卡和路径追踪",
+    "100% uses native resolution without upscaling. Consider regular rendering":
+        "100% 密度下使用原生分辨率，无超分效果。建议使用常规渲染",
+    "DLSS reconstructs Combined progressively. Raw passes keep the sampling resolution":
+        "DLSS 逐样本重建合成图，原始通道保留采样分辨率",
+    "Deep output and cropped renders use native resolution":
+        "深度 EXR 和裁切渲染使用原生分辨率",
+    "Use real-time DLSS while navigating and accumulate samples when still. "
+    "With this off, Light Edit restarts viewport sampling instead of reusing samples":
+        "移动视角时使用实时 DLSS，视角静止时累加采样。关闭后，实时灯光编辑会触发视口重新采样，不复用已有采样",
+    "Percentage of output pixels traced per sample. Final renders always accumulate samples before DLSS reconstruction":
+        "每轮实际追踪的像素数占输出总像素数的百分比。最终渲染始终先累加采样，再由 DLSS 重建",
+    "Percentage of output pixels traced per sample before DLSS reconstruction":
+        "DLSS 重建前每轮实际追踪的像素数占输出总像素数的百分比",
+}.items():
+    _ZH[("*", _text)] = _translation
+
+_text = "DLSS samples caustics and the scene together. Turn off render DLSS to change the order"
+_ZH[(CONTEXT, _text)] = _ZH[("*", _text)] = "DLSS 渲染时焦散和场景必须同时采样。关闭渲染降噪中的 DLSS 后可修改计算顺序"
+
 translations_dict = {"zh_HANS": _ZH, "zh_CN": _ZH}
 
 

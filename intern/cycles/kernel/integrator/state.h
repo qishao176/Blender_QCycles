@@ -264,10 +264,12 @@ struct IntegratorStateGPU {
   uint photon_caustics_wavelength_groups;
   float photon_caustics_radius;
   uint photon_caustics_event_stride;
+  uint photon_batch_offset; /* Absolute emission ID of lane zero in this launch. */
   ccl_global KernelPhotonGuide *photon_guide;
   ccl_global KernelPhotonGuideStatistics *photon_guide_statistics;
   ccl_global float4 *photon_guide_hits;
   float photon_guide_fraction;
+  uint photon_batch_size; /* Borrowed path states, independent of map capacity. */
   ccl_global float *photon_area_guide_cdf;
   ccl_global float4 *photon_area_guide_statistics;
   ccl_global float2 *photon_area_guide_round_statistics;

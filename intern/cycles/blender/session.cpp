@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "DEG_depsgraph_query.hh"
+#include "DNA_object_types.h"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
 #include "RNA_prototypes.hh"
@@ -35,6 +36,7 @@
 #include "session/buffers.h"
 #include "session/deep_buffers.h"
 #include "session/deep_output_driver.h"
+#include "session/dlss_tile.h"
 #include "session/session.h"
 
 #include "IMB_imbuf.hh"
@@ -473,7 +475,8 @@ void BlenderSession::reset_session(blender::Main &b_data, blender::Depsgraph &b_
       b_userpref, b_data, *b_scene, background, use_developer_ui);
 
   if (scene->params.modified(scene_params) || session->params.modified(session_params) ||
-      (this->b_render->mode & blender::R_PERSISTENT_DATA) == 0)
+      (!(this->b_render->mode & blender::R_PERSISTENT_DATA) &&
+       !(b_engine.flag & blender::RE_ENGINE_KEEP_ANIMATION)))
   {
     /* if scene or session parameters changed, it's easier to simply re-create
      * them rather than trying to distinguish which settings need to be updated
@@ -703,7 +706,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
   for (const auto [view_index, b_view] : b_rr->views.enumerate()) {
     b_rview_name = b_view.name;
 
-    buffer_params.layer = b_view_layer.name;
+    buffer_params.layer = b_rlay_name;
     buffer_params.view = b_rview_name;
 
     /* set the current view */
@@ -838,6 +841,69 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       }
     }
 
+    /* Decide the camera budget before freeing the evaluated scene. Persistent Data
+     * is optional: keep the engine only for the lifetime of this animation job. */
+    SessionParams effective_session_params = session_params;
+    const int samples = sync->get_layer_samples();
+    if (samples != 0 && (!sync->get_layer_bound_samples() || samples < session_params.samples)) {
+      effective_session_params.samples = samples;
+    }
+    const bool in_sequence = background && (b_engine.flag & blender::RE_ENGINE_ANIMATION) &&
+                             !(b_engine.flag & blender::RE_ENGINE_PREVIEW);
+    blender::PointerRNA id = RNA_id_pointer_create(&b_scene->id);
+    blender::PointerRNA cycles = RNA_pointer_get(&id, "cycles");
+    const DenoiseParams denoise = scene->integrator->get_denoise_params();
+    const bool requested = in_sequence && get_boolean(cycles, "dlss_animation") &&
+                           denoise.use && denoise.type == DENOISER_DLSS;
+    string history_key;
+    const int frame = b_scene->r.cfra;
+    if (requested) {
+      const int2 output = make_int2(buffer_params.width, buffer_params.height);
+      const int2 input = make_int2(max(1, int(output.x / denoise.upscale_factor)),
+                                   max(1, int(output.y / denoise.upscale_factor)));
+      const bool tiled = session_params.use_auto_tile &&
+                         dlss_core(input, output, session_params.tile_size) != input;
+      const bool late_light = session_params.photon_order == SessionParams::PhotonOrder::AFTER &&
+                              (scene->dscene.light_tracing_paths ||
+                               scene->integrator->get_use_photon_caustics());
+      const blender::Object *camera = RE_GetCamera(b_engine.re);
+      /* The motion passes describe exactly one frame back. Shutter samples
+       * and multiple views require different motion or independent histories. */
+      if (camera && !is_multi_view && b_scene->view_layers.count() == 1 && !need_deep_output &&
+          !use_overscan && !(b_render->mode & blender::R_BORDER) && !tiled && !late_light &&
+          !session_params.use_sample_subset && !session_params.time_limit &&
+          scene->need_motion() == Scene::MOTION_PASS && !scene->has_shadow_catcher())
+      {
+        history_key = string_printf("%u/%u/%dx%d/%.9g/%d/%d/%s",
+                                    blender::DEG_get_original(b_scene)->id.session_uid,
+                                    camera->id.session_uid,
+                                    output.x, output.y, double(denoise.upscale_factor),
+                                    int(scene->dscene.light_tracing_paths != 0),
+                                    int(scene->integrator->get_use_photon_caustics()),
+                                    b_rlay_name.c_str());
+      }
+      else {
+        LOG_WARNING << "DLSS animation unavailable for this output. Using regular render samples.";
+      }
+    }
+    if (!(b_engine.flag & blender::RE_ENGINE_KEEP_ANIMATION) || history_key.empty()) {
+      session->begin_dlss_animation_frame(frame, {});
+    }
+    if (!history_key.empty()) {
+      b_engine.flag |= blender::RE_ENGINE_KEEP_ANIMATION;
+      const bool reuse = session->begin_dlss_animation_frame(frame, history_key);
+      const int budget = get_int(cycles, reuse ? "dlss_animation_next_samples" :
+                                                 "dlss_animation_first_samples");
+      effective_session_params.samples = budget;
+      scene->integrator->set_use_adaptive_sampling(false);
+      /* Consecutive frames must not repeat a fixed noise pattern on static objects. */
+      if (!get_boolean(cycles, "use_animated_seed")) {
+        scene->integrator->set_seed(hash_uint2(frame, get_int(cycles, "seed")));
+      }
+      LOG_INFO << "DLSS animation frame " << frame << " samples " << budget << " reuse " << reuse
+               << " key " << history_key;
+    }
+
     /* At the moment we only free if we are not doing multi-view
      * (or if we are rendering the last view). See #58142/D4239 for discussion.
      */
@@ -862,15 +928,6 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       int seed = scene->integrator->get_seed();
       seed += hash_uint2(seed, hash_uint2(view_index * 0xdeadbeef, 0));
       scene->integrator->set_seed(seed);
-    }
-
-    /* Update number of samples per layer. */
-    const int samples = sync->get_layer_samples();
-    const bool bound_samples = sync->get_layer_bound_samples();
-
-    SessionParams effective_session_params = session_params;
-    if (samples != 0 && (!bound_samples || (samples < session_params.samples))) {
-      effective_session_params.samples = samples;
     }
 
     /* Update session itself. */
@@ -1086,7 +1143,8 @@ void BlenderSession::render_frame_finish()
   b_rlay_name = "";
   b_rview_name = "";
 
-  if ((b_render->mode & blender::R_PERSISTENT_DATA) == 0) {
+  if (!(b_render->mode & blender::R_PERSISTENT_DATA) &&
+      !(b_engine.flag & blender::RE_ENGINE_KEEP_ANIMATION)) {
     /* Free the sync object so that it can properly dereference nodes from the scene graph before
      * the graph is freed. */
     sync.reset();
@@ -1581,6 +1639,14 @@ void BlenderSession::view_draw(const int w, const int h)
       const bool use_viewport_overscan = viewport_allows_overscan(b_scene, b_v3d, b_rv3d);
       sync->sync_view(b_depsgraph, b_v3d, b_rv3d, width, height, use_viewport_overscan);
 
+      Integrator *integrator = scene->integrator;
+      const bool dlss_navigation = is_navigating && integrator->get_use_denoise() &&
+                                   integrator->get_denoiser_type() == DENOISER_DLSS &&
+                                   integrator->get_dlss_progressive();
+      if (integrator->get_dlss_navigating() != dlss_navigation) {
+        integrator->set_dlss_navigating(dlss_navigation);
+        reset = true;
+      }
       if (scene->camera->is_modified()) {
         reset = true;
       }

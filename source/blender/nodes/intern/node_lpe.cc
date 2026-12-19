@@ -362,7 +362,7 @@ static void register_apply_operator()
                    "Select the view layer bound to this Light Edit tree before applying");
         return OPERATOR_CANCELLED;
       }
-      if (!RE_lpe_edit_apply(*bmain, *CTX_data_scene(C), *tree, scope, error)) {
+      if (!RE_lpe_edit_apply(*bmain, scene, *tree, scope, error)) {
         BKE_report(op->reports, RPT_ERROR, error.c_str());
         return OPERATOR_CANCELLED;
       }
@@ -398,6 +398,8 @@ template<typename Accessor> static void register_items_node(const char *name)
     node->storage = MEM_new<NodeLPE>(__func__);
     if constexpr (std::is_same_v<Accessor, LPEOutputItemsAccessor>) {
       static_cast<NodeLPE *>(node->storage)->mode = 1;
+      /* Keep just the extend socket until the user links or adds a pass. */
+      return;
     }
     if constexpr (std::is_same_v<Accessor, LPESceneEditItemsAccessor>) {
       static_cast<NodeLPE *>(node->storage)->mode = 1;
@@ -415,9 +417,6 @@ template<typename Accessor> static void register_items_node(const char *name)
     }
     else if constexpr (std::is_same_v<Accessor, LPEMaterialItemsAccessor>) {
       name = "Material";
-    }
-    else if constexpr (std::is_same_v<Accessor, LPEOutputItemsAccessor>) {
-      name = "Beauty";
     }
     else {
       name = "Path";
@@ -588,8 +587,8 @@ void register_lpe_nodes()
   lpe::node_type_base(event_type, "LPENodeEvent"_ustr, N_("Event"));
   event_type.nclass = NODE_CLASS_CONVERTER;
   event_type.ui_description =
-      "Filter by event count or presence along the whole path, or match a scattering segment "
-      "toward the camera";
+      "Count events on the entire path or restrict every scattering step from the selection "
+      "to the camera";
   event_type.declare = lpe::declare_light_edit;
   event_type.initfunc = [](bNodeTree *, bNode *node) {
     node->storage = MEM_new<NodeLPE>(__func__);
@@ -604,7 +603,8 @@ void register_lpe_nodes()
     }
     else {
       layout.prop(ptr, "event", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-      if (storage.mode == NODE_LPE_EVENT_PATH_COUNT) {
+      layout.prop(ptr, "count_mode", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+      if (storage.count_mode == NODE_LPE_COUNT_EXACT) {
         layout.prop(ptr, "count", UI_ITEM_NONE, std::nullopt, ICON_NONE);
       }
     }

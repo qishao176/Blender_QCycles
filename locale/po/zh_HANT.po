@@ -98449,26 +98449,26 @@ msgctxt "NodeTree"
 msgid "Light Path"
 msgstr "光路"
 
-msgid "Filter by event count or presence along the whole path, or match a scattering segment toward the camera"
-msgstr "按整條光路中的事件次數或是否出現篩選，或比對相機側的一段散射事件"
+msgid "Count events on the entire path or restrict every scattering step from the selection to the camera"
+msgstr "統計整條光路中的事件次數，或限定從選定位置到相機的每一次散射"
 
-msgid "Whole Path Count"
-msgstr "整條光路計數"
+msgid "Path Event Count"
+msgstr "光路事件計數"
 
-msgid "Filter the entire selected path by an exact event count"
-msgstr "按事件在整條選定光路中出現的確切次數篩選"
+msgid "Count the selected event anywhere between the light and camera, even when other events intervene"
+msgstr "統計燈光與相機之間的指定事件，允許中間夾有其他事件"
 
-msgid "Whole Path Presence"
-msgstr "整條光路至少一次"
+msgid "At Least Once"
+msgstr "至少一次"
 
 msgid "Require the event at least once anywhere along the selected path, allowing other events"
-msgstr "所選事件須在整條光路的任意位置出現至少一次，允許夾雜其他事件"
+msgstr "整條光路中至少出現一次指定事件，允許夾雜其他事件"
 
-msgid "Path Segment"
-msgstr "路徑段"
+msgid "Scattering to Camera"
+msgstr "到相機的連續散射"
 
-msgid "Match consecutive scattering events after the selected path, toward the camera"
-msgstr "在選定光路的相機側比對連續的散射事件"
+msgid "After the last selected object or material, every remaining scattering step toward the camera must match"
+msgstr "在最後一個選定物體或材質之後，朝向相機的每一步散射都必須符合條件"
 
 msgid "Any Scattering"
 msgstr "任意散射"
@@ -98476,29 +98476,29 @@ msgstr "任意散射"
 msgid "Allow a mixture of scattering event types"
 msgstr "允許混合不同類型的散射事件"
 
-msgid "Zero or More"
-msgstr "零次或更多"
+msgid "Allow Direct View"
+msgstr "允許直達相機"
 
-msgid "Include the selected path with no extra scattering"
-msgstr "包含沒有額外散射的原選定光路"
+msgid "Include paths that reach the camera directly, as well as paths with matching extra scattering"
+msgstr "允許選定光路直接到達相機，也允許繼續發生符合條件的散射"
 
-msgid "One or More"
-msgstr "至少一次"
+msgid "Require Further Scattering"
+msgstr "必須繼續散射"
 
-msgid "Require at least one extra scattering event"
-msgstr "要求至少有一次額外散射事件"
+msgid "Exclude direct views. At least one scattering step must follow the selection and every step must match"
+msgstr "排除直達相機。選定光路之後必須至少再發生一次散射，且每一步都要符合條件"
 
 msgid "Where to apply the event filter"
 msgstr "事件篩選的適用範圍"
 
-msgid "Scattering event allowed at every step of the segment"
-msgstr "路徑段中每一步允許的散射事件類型"
+msgid "Scattering allowed at every step between the selection and the camera"
+msgstr "從選定光路到相機的每一步允許的散射類型"
 
-msgid "Repetitions"
-msgstr "重複次數"
+msgid "Direct View"
+msgstr "直達相機"
 
-msgid "How many consecutive scattering events to match"
-msgstr "要比對的連續散射次數"
+msgid "Whether the selection can reach the camera without further scattering"
+msgstr "選定光路能否不經額外散射直接到達相機"
 
 msgid "Select View Layer"
 msgstr "選擇視圖層"
@@ -98510,12 +98510,26 @@ msgstr "選擇視圖層"
 msgid "Choose the view layer to edit in the QCycles guide"
 msgstr "選擇在 QCycles 製作指南中編輯的視圖層"
 
-msgid "Extend a Light Path"
-msgstr "延伸光路"
+msgid "Filter Events on a Light Path"
+msgstr "篩選光路事件"
 
-msgid "Branch from the last selection toward the camera and connect Event in Path Segment mode to a separate output."
-msgstr "從最後一個選擇節點朝相機方向分支，將設為「路徑段」的事件節點接到單獨的輸出。"
+msgid "Use Path Event Count as the parent filter, then choose Exact Count or At Least Once."
+msgstr "選擇「光路事件計數」，再選「指定次數」或「至少一次」。"
 
-msgid "Choose Any Scattering to allow mixed types. Zero or More includes the exact path."
-msgstr "選擇「任意散射」可混合事件類型。「零次或更多」包含原精確光路。"
+msgid "Scattering to Camera checks every step after the last selected object or material. Allow Direct View includes the original path. Require Further Scattering excludes it."
+msgstr "「到相機的連續散射」逐步檢查最後選定的物體或材質之後的散射。「允許直達相機」包含原光路，「必須繼續散射」排除原光路。"
 
+msgid "Exact Count"
+msgstr "指定次數"
+
+msgid "Match exactly this many occurrences on the entire path. Set zero to exclude the event"
+msgstr "整條光路中必須恰好出現指定次數。設為 0 表示排除該事件"
+
+msgid "How to test the number of events on the entire path"
+msgstr "如何檢查整條光路中的事件次數"
+
+msgid "New outputs start empty. Connect a light to the spare input to create the first pass."
+msgstr "新建的輸出節點為空。將燈光連到空白輸入插口即可建立首個通道。"
+
+msgid "QCycles caustics, DLSS final rendering, LPE light paths, materials, Deep EXR and motion blur"
+msgstr "QCycles 焦散、DLSS 最終渲染、LPE 光路、材質、Deep EXR 和運動模糊製作指南"

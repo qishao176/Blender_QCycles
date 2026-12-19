@@ -200,7 +200,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
     return true;
   }
 
-  const uint capacity = uint(clamp(integrator.photon_caustics_count, 1024, 4 * 1024 * 1024));
+  const uint capacity = uint(integrator.photon_caustics_count);
   const bool query_index = integrator.use_photon_query_index;
   const bool detector_query_index = query_index && integrator.num_lights > 1;
   const bool collect_detector_crossings = !lpe_query_active() && photon_receiver_pass_requested();
@@ -562,7 +562,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
           return false;
         }
       }
-      record_photon_probe(photon_caustics_count_, capacity, 4u * 1024 * 1024);
+      record_photon_probe(photon_caustics_count_, capacity, PHOTON_MAX_EMISSIONS);
       photon_caustics_cache_ = cache;
       photon_caustics_revision_ = device_scene_->photon_caustics_revision;
       photon_caustics_seed_ = photon_sampling_seed();
@@ -573,8 +573,22 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       ++photon_caustics_build_count_;
       const double build_seconds = build_timer.get_time();
       photon_caustics_build_seconds_ += build_seconds;
+      const uint stored_records = photon_caustics_count_[PHOTON_MAP_STORED];
+      const size_t photon_record_bytes = photon_caustics_.size() * sizeof(KernelPhotonCaustic);
+      const size_t photon_aux_bytes =
+          photon_caustics_hash_.size() * sizeof(uint) +
+          photon_caustics_query_hash_.size() * sizeof(uint) +
+          photon_caustics_query_next_.size() * sizeof(uint) +
+          photon_caustics_stored_indices_.size() * sizeof(uint) +
+          photon_caustics_pilot_footprints_.size() * sizeof(float4) +
+          photon_cell_statistics_.size() * sizeof(uint2) +
+          photon_reconstruction_metadata_.size() * sizeof(KernelPhotonReconstructionMetadata) +
+          photon_beam_metadata_.size() * sizeof(KernelPhotonBeamMetadata) +
+          photon_caustics_events_.size() * sizeof(KernelPhotonCausticsEvent) +
+          photon_caustics_path_indices_.size() * sizeof(uint) +
+          photon_guide_hits_.size() * sizeof(float4);
       LOG_DEBUG << "CPU photon caustics: emitted " << capacity << ", stored "
-                << photon_caustics_count_[PHOTON_MAP_STORED] << ", radius " << cache.radius << ", build "
+                << stored_records << ", radius " << cache.radius << ", build "
                 << photon_caustics_build_count_ << ", scene revision " << photon_caustics_revision_
                 << ", round " << round << ", sample interval " << update_interval << ", seed "
                 << cache.iteration << ", build seconds " << build_seconds << ", attempts "
@@ -583,7 +597,10 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
                 << event_count * sizeof(KernelPhotonCausticsEvent) +
                        photon_caustics_path_indices_.size() * sizeof(uint)
                 << ", query index bytes " << (photon_caustics_query_hash_.size() +
-                                               photon_caustics_query_next_.size()) * sizeof(uint);
+                                               photon_caustics_query_next_.size()) * sizeof(uint)
+                << ", photon record bytes " << photon_record_bytes
+                << ", photon auxiliary bytes " << photon_aux_bytes << ", stored percent "
+                << 100.0 * double(stored_records) / max(1u, capacity);
       return true;
     }
   }

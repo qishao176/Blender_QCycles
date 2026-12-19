@@ -31,6 +31,7 @@ class PathTraceDisplay {
   /* Reset the display update pending state. Is called from the main thread immediately when
    * requesting a session reset. */
   void reset();
+  void set_output_size(const int2 size) { output_size_ = size; }
   /* Reset the display for the new state of render session. Is called whenever session is reset,
    * which happens on changes like viewport navigation or viewport dimension change.
    *
@@ -158,6 +159,7 @@ class PathTraceDisplay {
   /* Current display parameters */
   thread_mutex mutex_;
   DisplayDriver::Params params_;
+  int2 output_size_ = make_int2(0, 0);
 
   /* Mark texture as its content has been updated.
    * Used from places which knows that the texture content has been brought up-to-date, so that the
