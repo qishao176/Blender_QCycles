@@ -169087,8 +169087,8 @@ msgid "3D Viewport > Sidebar > QCycles"
 msgstr "3D 视图 > 侧栏 > QCycles"
 
 
-msgid "QCycles caustics, DLSS final rendering, LPE light paths, materials, Deep EXR and motion blur"
-msgstr "QCycles 焦散、DLSS 最终渲染、LPE 光路、材质、Deep EXR 和运动模糊制作指南"
+msgid "QCycles caustics, DLSS rendering, LPE light paths, materials, Deep EXR and motion blur"
+msgstr "QCycles 焦散、DLSS 渲染、LPE 光路、材质、Deep EXR 和运动模糊制作指南"
 
 
 msgid "Photon Caustics"

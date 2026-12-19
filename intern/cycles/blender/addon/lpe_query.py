@@ -1327,16 +1327,9 @@ class QueryPanel:
         sampling.label(text='Query Visibility')
         _draw_query_choices(sampling, props, 'visibility')
         sampling.separator()
-        if context.scene.cycles.caustics_method == 'LIGHT_TRACING':
-            sampling.label_multiline(text='Light Tracing queries use a compatible viewport or a separate GPU worker.')
-        else:
+        if context.scene.cycles.caustics_method != 'LIGHT_TRACING':
             _draw_query_choices(sampling, props, 'device')
         sampling.prop(props, 'samples')
-        gpu_status = detected_gpu_ipr(context)
-        if gpu_status:
-            sampling.label_multiline(text='IPR detected. GPU sampling is available in this viewport.', icon='INFO')
-            if props.device == 'GPU' and gpu_status == 2:  # Session::GPUQueryStatus::READY_WITH_PHOTONS
-                sampling.label_multiline(text='Photon contribution queries can be slower on GPU than CPU.', icon='INFO')
         if rt.backend:
             info = tr(rt.backend)
             if rt.backend == 'GPU' and rt.gpu_bytes:

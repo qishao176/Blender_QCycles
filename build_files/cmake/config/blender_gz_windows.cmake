@@ -2,12 +2,11 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# Shared initial cache for the QCycles Windows x64 release. Existing explicit device
-# choices survive reconfiguration. A fresh release contains the redistributable PTX.
+# QCycles x64 builds always ship native Blackwell code and a portable PTX fallback.
 include("${CMAKE_CURRENT_LIST_DIR}/blender_gz_dlss.cmake")
 set(WITH_CYCLES_DEVICE_CUDA ON CACHE BOOL "Build the CUDA render device")
 set(WITH_CYCLES_CUDA_BINARIES ON CACHE BOOL "Build CUDA kernels for distribution")
-set(CYCLES_CUDA_BINARIES_ARCH compute_75 CACHE STRING "CUDA architectures")
+set(QCYCLES_WINDOWS_KERNELS ON CACHE BOOL "Use the QCycles CUDA distribution targets" FORCE)
 set(WITH_CYCLES_DEVICE_OPTIX ON CACHE BOOL "Build the OptiX render device")
 
 if(WITH_CYCLES_DEVICE_OPTIX AND NOT EXISTS "${OPTIX_INCLUDE_DIR}/optix.h")

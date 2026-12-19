@@ -102,6 +102,19 @@ static CUresult device_cuda_safe_init()
 }
 #endif /* WITH_CUDA */
 
+size_t device_cuda_total_memory(const int ordinal)
+{
+#ifdef WITH_CUDA
+  size_t bytes = 0;
+  if (cuDeviceTotalMem(&bytes, ordinal) == CUDA_SUCCESS) {
+    return bytes;
+  }
+#else
+  (void)ordinal;
+#endif
+  return 0;
+}
+
 void device_cuda_info(vector<DeviceInfo> &devices)
 {
 #ifdef WITH_CUDA

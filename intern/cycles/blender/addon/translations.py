@@ -24,6 +24,19 @@ _GPU_GUIDING_ZH = {
 
 _HDR_PHOTON_ZH = {
     "Photon Settings Advice": "光子设置建议",
+    "GPU memory size unavailable": "无法读取设备显存容量",
+    "Photon count may exhaust GPU memory": "每轮光子数过高，显存可能不足",
+    "Suggested maximum per round: {:,}": "建议每轮不超过 {:,} 条",
+    "{:d} B per slot, full map ≈ {:.1f} MiB": "每个存储槽 {:d} 字节，满图约 {:.1f} MiB",
+    "Photon budget: {:.0f} MiB of {:.1f} GiB": "建议预算 {:.0f} MiB，显卡容量 {:.1f} GiB",
+    "Reduce photons per round before rendering": "建议先降低每轮光子数再渲染",
+    "At suggested memory limit": "已达显存建议上限",
+    "The estimate uses 25% of the smallest enabled GPU's total memory and assumes all photons "
+    "are stored. It includes hash tables and batch storage. Caustics or LPE passes reserve "
+    "one extra receiver crossing per path in this estimate. Complex scenes or repeated "
+    "crossings may need a lower count.":
+        "按已启用显卡中最小显存的 25% 估算。假设每条发射路径都存下光子，计入哈希表和批次临时空间。"
+        "启用焦散通道或 LPE 时，每条路径另估一次接收面穿越。复杂场景或多次穿越可能需要进一步降低光子数。",
     "Probe status": "状态",
     "Waiting for IPR data": "等待 IPR 数据",
     "Collecting observations": "正在收集数据",
@@ -589,7 +602,8 @@ for _text in (
 for _text, _translation in {
     "Progressive Accumulation": "渐进累加",
     "DLSS Progressive Accumulation": "DLSS 渐进累加",
-    "DLSS Render": "DLSS 终渲",
+    "DLSS Render": "DLSS 渲染",
+    "DLSS disables separate caustic sampling during rendering": "DLSS 渲染期间将关闭焦散独立采样，与场景同步采样",
     "DLSS shares the camera budget and caustics are sampled with the scene": "DLSS 让焦散与场景共用相机采样上限",
     "DLSS animation reuses history between consecutive frames. Camera cuts or large jumps should be rendered as separate segments": "DLSS 动画在连续帧之间复用历史。切镜或大幅跳变应分段渲染",
     "Path Event Count": "光路事件计数",

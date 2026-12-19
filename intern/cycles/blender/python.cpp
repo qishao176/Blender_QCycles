@@ -9,6 +9,7 @@
 #include "blender/CCL_api.h"
 
 #include "blender/device.h"
+#include "device/cuda/device.h"
 #include "device/optix/device.h"
 #include "blender/lpe.h"
 #include "BKE_node_runtime.hh"
@@ -560,6 +561,23 @@ static PyObject *prewarm_optix_cache_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
   Py_RETURN_NONE;
+}
+
+static PyObject *photon_device_memory_func(PyObject * /*self*/, PyObject *args)
+{
+  const char *backend, *id;
+  if (!PyArg_ParseTuple(args, "ss", &backend, &id)) {
+    return nullptr;
+  }
+  const DeviceType type = Device::type_from_string(backend);
+  if (type == DEVICE_CUDA || type == DEVICE_OPTIX) {
+    for (const DeviceInfo &info : Device::available_devices(DEVICE_MASK(type))) {
+      if (info.type == type && info.id == id) {
+        return PyLong_FromSize_t(device_cuda_total_memory(info.num));
+      }
+    }
+  }
+  return PyLong_FromLong(0);
 }
 
 static PyObject *available_devices_func(PyObject * /*self*/, PyObject *args)
@@ -1541,6 +1559,7 @@ static PyMethodDef methods[] = {
     {"query_display_apply", query_display_apply_func, METH_VARARGS, nullptr},
     {"query_gpu_ready", query_gpu_ready, METH_O, nullptr},
     {"photon_viewport_probe", photon_viewport_probe, METH_O, nullptr},
+    {"photon_device_memory", photon_device_memory_func, METH_VARARGS, nullptr},
     {"query_gpu_submit", query_gpu_submit, METH_VARARGS, nullptr},
     {"query_gpu_poll", query_gpu_poll, METH_VARARGS, nullptr},
     {"query_gpu_release", query_gpu_release, METH_VARARGS, nullptr},

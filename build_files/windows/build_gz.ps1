@@ -5,7 +5,8 @@ param(
   [ValidateRange(1, 64)][int]$Jobs = 6,
   [string]$CudaRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4',
   [string]$OptixRoot = 'C:\ProgramData\NVIDIA Corporation\OptiX SDK 9.1.0',
-  [switch]$CleanFirst
+  [switch]$CleanFirst,
+  [switch]$Publish
 )
 $ErrorActionPreference = 'Stop'
 $sourceDirectory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
@@ -30,6 +31,7 @@ $cmakeArgs = @(
   '-G', 'Visual Studio 17 2022', '-A', 'x64',
   "-DCMAKE_INSTALL_PREFIX:PATH=$installDirectory",
   '-DWITH_CYCLES=ON',
+  "-DQCYCLES_RELEASE_KERNELS:BOOL=$($Publish.IsPresent)",
   '-DWITH_CYCLES_DEVICE_HIP=OFF', '-DWITH_CYCLES_DEVICE_HIPRT=OFF',
   '-DWITH_CYCLES_DEVICE_ONEAPI=OFF', '-DWITH_CYCLES_HIP_BINARIES=OFF',
   '-DWITH_CYCLES_OSL=ON', '-DWITH_CYCLES_PATH_GUIDING=ON',

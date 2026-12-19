@@ -98531,5 +98531,5 @@ msgstr "如何檢查整條光路中的事件次數"
 msgid "New outputs start empty. Connect a light to the spare input to create the first pass."
 msgstr "新建的輸出節點為空。將燈光連到空白輸入插口即可建立首個通道。"
 
-msgid "QCycles caustics, DLSS final rendering, LPE light paths, materials, Deep EXR and motion blur"
-msgstr "QCycles 焦散、DLSS 最終渲染、LPE 光路、材質、Deep EXR 和運動模糊製作指南"
+msgid "QCycles caustics, DLSS rendering, LPE light paths, materials, Deep EXR and motion blur"
+msgstr "QCycles 焦散、DLSS 渲染、LPE 光路、材質、Deep EXR 和運動模糊製作指南"

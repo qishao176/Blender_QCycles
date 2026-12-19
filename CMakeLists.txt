@@ -692,6 +692,15 @@ if(NOT APPLE)
     sm_50 sm_52 sm_60 sm_70 sm_75 sm_86 sm_120 compute_75
     CACHE STRING "CUDA architectures to build binaries for"
   )
+  if(WIN32 AND QCYCLES_WINDOWS_KERNELS)
+    option(QCYCLES_RELEASE_KERNELS "Include Turing and Ampere binaries in QCycles packages" OFF)
+    set(_qcycles_archs sm_120 compute_75)
+    if(QCYCLES_RELEASE_KERNELS)
+      list(APPEND _qcycles_archs sm_75 sm_86)
+    endif()
+    set(CYCLES_CUDA_BINARIES_ARCH ${_qcycles_archs} CACHE STRING "QCycles CUDA architectures" FORCE)
+    unset(_qcycles_archs)
+  endif()
   option(WITH_CYCLES_CUDA_BUILD_SERIAL "\
 Build cubins one after another (useful on machines with limited RAM)"
     OFF

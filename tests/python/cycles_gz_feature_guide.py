@@ -80,7 +80,7 @@ class Layout:
 def draw_panel(panel, context, *, expand=True):
     layout = Layout(expand=expand)
     panel.draw(SimpleNamespace(layout=layout, topics=getattr(panel, "topics", ()),
-                               _draw_dlss_help=getattr(panel, "_draw_dlss_help", None),
+                               bl_category=getattr(panel, "bl_category", ""),
                                notes=getattr(panel, "notes", ()),
                                draw_settings=getattr(panel, "draw_settings", None)), context)
     return layout
@@ -97,7 +97,7 @@ try:
     assert {cls for cls in panels if not getattr(cls, "bl_parent_id", "")} == {
         guide.GZGUIDE_PT_photons, guide.GZGUIDE_PT_lpe, guide.GZGUIDE_PT_materials,
         guide.GZGUIDE_PT_deep, guide.GZGUIDE_PT_motion, guide.GZGUIDE_PT_gpu_surface_guiding,
-        guide.GZGUIDE_PT_overscan, guide.QCYCLES_PT_view_layers,
+        guide.GZGUIDE_PT_overscan, guide.QCYCLES_PT_view_layers, guide.QCYCLES_PT_dlss_render,
     }
     scene.gz_guide_use_photons = True
     assert scene.cycles.caustics_method == 'PHOTON'
@@ -226,23 +226,84 @@ try:
     assert translate(guide.bl_info['name']) == 'QCycles制作指南'
     assert translate(guide.GZGUIDE_PT_materials.bl_label) == '物体、灯光与材质'
     assert translate('Filter Events on a Light Path') == '筛选光路事件'
-    assert translate(guide.bl_info['description']) != guide.bl_info['description']
+    assert 'DLSS 渲染' in translate(guide.bl_info['description'])
+    from cycles import ui
     from cycles.properties import enum_dlss_denoiser
+    device_prefs = ctx.preferences.addons["cycles"].preferences
+    old_backend = device_prefs.compute_device_type
+    original = scene.cycles.device, scene.cycles.photon_caustics_count
+    try:
+        scene.cycles.device = 'GPU'
+        for backend in ('CUDA', 'OPTIX'):
+            if backend not in {e[0] for e in device_prefs.get_device_types(ctx)}:
+                continue
+            device_prefs.compute_device_type = backend
+            vram = ui._photon_vram(ctx)
+            if vram is None:
+                continue
+            assert vram > 0
+            slot, _, maximum = ui._photon_memory_advice(scene, vram)
+            print("PHOTON_VRAM", backend, vram, slot, maximum)
+            settings = scene.cycles
+            settings.photon_caustics_count = maximum
+            panel = ui.CYCLES_RENDER_PT_photon_sampling
+            warning = "Photon count may exhaust GPU memory"
+            native = draw_panel(panel, ctx)
+            assert warning not in native.labels and "Photon Settings Advice" not in native.labels
+            info = draw_panel(bpy.types.GZGUIDE_PT_photon_sampling, ctx)
+            assert "Photon Settings Advice" in info.labels and warning not in info.labels
+            assert any(f"{maximum:,}" in text for text in info.labels)
+            if maximum < 0x1fffffff:
+                settings.photon_caustics_count = maximum + 1
+                for target in (panel, bpy.types.GZGUIDE_PT_photon_sampling):
+                    assert warning in draw_panel(target, ctx).labels
+                assert settings.photon_caustics_count == maximum + 1
+    finally:
+        scene.cycles.device, scene.cycles.photon_caustics_count = original
+        device_prefs.compute_device_type = old_backend
     if enum_dlss_denoiser(scene.cycles, ctx):
         settings = scene.cycles
-        saved = settings.use_denoising, settings.denoiser, settings.dlss_animation
+        saved = (settings.use_denoising, settings.denoiser, settings.dlss_animation, settings.device,
+                 settings.use_auto_tile, settings.photon_caustics_separate_sampling)
         try:
+            device_prefs.compute_device_type = 'CUDA'
+            settings.device = 'GPU'
             settings.use_denoising = True
             settings.denoiser = 'DLSS'
+            settings.use_auto_tile = True
             for animated in (False, True):
                 settings.dlss_animation = animated
-                header = draw_panel(guide.GZGUIDE_PT_photons, ctx)
+                assert guide.QCYCLES_PT_dlss_render.poll(ctx)
+                header = draw_panel(guide.QCYCLES_PT_dlss_render, ctx)
+                caustics = draw_panel(guide.GZGUIDE_PT_photons, ctx)
+                if not ui.has_dlss_gpu_devices(ctx):
+                    assert 'DLSS requires a supported NVIDIA GPU and path tracing' in header.labels
+                    continue
+                assert "DLSS disables separate caustic sampling during rendering" in header.labels
+                assert "DLSS renders the full frame. Tiling is temporarily disabled" in header.labels
+                native = draw_panel(ui.CYCLES_RENDER_PT_sampling_render_denoise, ctx)
+                assert "DLSS disables separate caustic sampling during rendering" in native.labels
+                assert "DLSS renders the full frame. Tiling is temporarily disabled" in native.labels
+                assert not any("Camera changes" in label for label in native.labels)
                 for key in ('dlss_render_density', 'dlss_animation', 'dlss_denoise_passes'):
                     assert (settings, key) in header.controls, key
+                    assert (settings, key) not in caustics.controls, key
                 for key in ('dlss_animation_first_samples', 'dlss_animation_next_samples'):
                     assert ((settings, key) in header.controls) == animated, key
+            settings.use_auto_tile = settings.photon_caustics_separate_sampling = False
+            if ui.has_dlss_gpu_devices(ctx):
+                native = draw_panel(ui.CYCLES_RENDER_PT_sampling_render_denoise, ctx)
+                guide_panel = draw_panel(guide.QCYCLES_PT_dlss_render, ctx)
+                for text in ("DLSS renders the full frame. Tiling is temporarily disabled",
+                             "DLSS shares the camera budget and caustics are sampled with the scene"):
+                    assert text in guide_panel.labels and text not in native.labels
+                assert "DLSS disables separate caustic sampling during rendering" not in native.labels
+            settings.use_denoising = False
+            assert not guide.QCYCLES_PT_dlss_render.poll(ctx)
         finally:
-            settings.use_denoising, settings.denoiser, settings.dlss_animation = saved
+            (settings.use_denoising, settings.denoiser, settings.dlss_animation, settings.device,
+             settings.use_auto_tile, settings.photon_caustics_separate_sampling) = saved
+            device_prefs.compute_device_type = old_backend
     assert locale.pgettext('Operator', 'Select View Layer') == '选择视图层'
     from cycles import viewport
     tree = bpy.data.node_groups.new('Translated Event', 'LPENodeTree')
@@ -265,6 +326,8 @@ try:
             tr = bpy.app.translations.pgettext_iface
             tip = bpy.app.translations.pgettext_tip
             if language_id == 'zh_HANS':
+                assert tr(guide.QCYCLES_PT_dlss_render.bl_label, '*') == 'DLSS 渲染'
+                assert tr("Photon count may exhaust GPU memory", "CyclesPhotonCaustics") == "每轮光子数过高，显存可能不足"
                 from cycles import properties as cycles_props
                 for cls in vars(cycles_props).values():
                     if not isinstance(cls, type) or not cls.__name__.startswith('Cycles') or not hasattr(cls, 'bl_rna'):

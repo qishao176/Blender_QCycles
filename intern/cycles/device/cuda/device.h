@@ -24,6 +24,9 @@ unique_ptr<Device> device_cuda_create(const DeviceInfo &info,
 
 void device_cuda_info(vector<DeviceInfo> &devices);
 
+/* For enumerated CUDA/OptiX devices. No render context is needed. */
+size_t device_cuda_total_memory(int ordinal);
+
 string device_cuda_capabilities();
 
 CCL_NAMESPACE_END

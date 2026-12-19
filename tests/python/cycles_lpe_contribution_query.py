@@ -312,26 +312,30 @@ def check_query_controls():
     runtime = lpe_query.Query()
     runtime.icons = [1, 2]
     runtime.meta = dict(version=1, rows=[dict(share=.5, photon=False, path=[('LIGHT', 'Lamp', '', 0, 0)])])
-    props = SimpleNamespace(detail='FULL', mode='EVENTS', device='CPU')
-    context = SimpleNamespace(region=SimpleNamespace(width=360), preferences=bpy.context.preferences,
+    props = SimpleNamespace(detail='FULL', mode='EVENTS', device='CPU',
+                            bl_rna=lpe_query.settings(bpy.context).bl_rna)
+    context = SimpleNamespace(region=SimpleNamespace(width=720), preferences=bpy.context.preferences,
                               scene=bpy.context.scene, view_layer=bpy.context.view_layer)
     with patch.object(lpe_query, '_runtime', runtime), patch.object(lpe_query, 'settings', return_value=props):
         lpe_query.QueryPanel.draw(SimpleNamespace(layout=layout), context)
-    column = layout.column.return_value
-    enum_names = [call.args[1] for call in column.row.return_value.prop.call_args_list if call.kwargs.get('expand')]
-    assert enum_names == ['device', 'mode', 'detail']
-    split = column.box.return_value.split
+    column = layout.box.return_value.column.return_value
+    choices = column.row.return_value.prop_enum.call_args_list
+    enum_names = list(dict.fromkeys(call.args[1] for call in choices))
+    expected = ['visibility', 'mode', 'detail']
+    if context.scene.cycles.caustics_method != 'LIGHT_TRACING':
+        expected.insert(1, 'device')
+    assert enum_names == expected, enum_names
+    split = layout.box.return_value.split
     split.assert_called_once_with(factor=.5)
-    split.return_value.split.assert_called_once_with(factor=.5)
+    assert split.return_value.column.call_count == 2
     hint = 'Photon contribution queries can be slower on GPU than CPU.'
-    for device, status, warns in (('CPU', 2, False), ('GPU', 0, False),
-                                  ('GPU', 1, False), ('GPU', 2, True)):
+    for device in ('CPU', 'GPU'):
         props.device = device
         column.reset_mock()
         with patch.object(lpe_query, '_runtime', runtime), patch.object(lpe_query, 'settings', return_value=props), \
-                patch.object(lpe_query, 'detected_gpu_ipr', return_value=status):
+                patch.object(lpe_query, 'detected_gpu_ipr', return_value=2):
             lpe_query.QueryPanel.draw(SimpleNamespace(layout=layout), context)
-        assert any(call.kwargs.get('text') == hint for call in column.label.call_args_list) == warns
+        assert not any(call.kwargs.get('text') == hint for call in column.label_multiline.call_args_list)
     print('Query layout, selection cursor, cancellation, release and sample coverage passed', flush=True)
 
 

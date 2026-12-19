@@ -5,10 +5,10 @@
 bl_info = {
     "name": "QCycles Production Guide",
     "author": "QCycles",
-    "version": (1, 5, 1),
+    "version": (1, 5, 2),
     "blender": (5, 3, 0),
     "location": "3D Viewport > Sidebar > QCycles",
-    "description": "QCycles caustics, DLSS final rendering, LPE light paths, materials, Deep EXR and motion blur",
+    "description": "QCycles caustics, DLSS rendering, LPE light paths, materials, Deep EXR and motion blur",
     "category": "Render",
 }
 
@@ -112,10 +112,10 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
         methods = scene.cycles.bl_rna.properties["caustics_method"].enum_items
         box.menu("CYCLES_MT_caustics_method", text=methods[scene.cycles.caustics_method].name,
                  text_ctxt=ctxt)
-        self._draw_dlss_help(box, scene)
-
         warning = (ui.light_tracing_device_warning(context) if projection else
                    ui.photon_caustics_unavailable_reason(context) if photon else None)
+        if photon and not warning:
+            warning = ui.photon_caustics_inactive_reason(context)
         if warning:
             box.label_multiline(text=warning, text_ctxt=ctxt, icon='INFO')
         if photon or projection:
@@ -128,6 +128,15 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
             for key in ('PHOTON', 'LIGHT_TRACING'):
                 body.box().label_multiline(text=methods[key].description, text_ctxt=ctxt)
         if photon:
+            if not warning and (ui.use_cuda(context) or ui.use_optix(context)) and ui.use_multi_device(context):
+                prefs = context.preferences.addons["cycles"].preferences
+                devices = [d for d in prefs.get_devices_for_type(ui.get_device_type(context)) if d.use]
+                hint = ("CPU + OptiX test: each device uses the sample budget" if
+                        ui.photon_caustics_test_hybrid(devices) else
+                        "Each GPU uses the sample budget; results are averaged")
+                layout.label_multiline(text=hint, text_ctxt=ctxt, icon='INFO')
+            if hint := ui.photon_caustics_performance_hint(context):
+                layout.label_multiline(text=hint, text_ctxt=ctxt, icon='INFO')
             _help(layout, "participation", "Which Paths Can Cast Caustics?",
                   "Enable shadow caustics on the light and the casting object.",
                   "Enable reflection for a metallic bounce and refraction for a path through glass. The scene, the caster and its material must permit the event. Enable casting on each parent instancer as well. Diffuse surfaces can receive photon caustics without a receiver flag.")
@@ -135,33 +144,31 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
             body = _section(layout, "lt_participation", "Which Paths Can Cast Caustics?")
             if body:
                 _projection_notes(body,
+                    "Viewport and final render · CUDA or OptiX · Perspective",
                     "Point, Spot, Area, Sun or HDR · Mark light and caster",
                     "Use an ideal mirror or glass caster. Leave the receiving surface unmarked.",
                     "Enable reflection or refraction on the casting material. Photon Strength, mesh normals and zero roughness affect light-side caustics only.",
                     "For separate reflection and transmission LPEs, match the glass as a caustic caster. Keep camera mirrors and glass as ordinary path events.")
 
 
-    @staticmethod
-    def _draw_dlss_help(layout, scene):
-        c = scene.cycles
-        if not c.use_denoising or c.denoiser != 'DLSS':
-            return
-        box = layout.box()
-        box.label(text="DLSS Render", text_ctxt="*")
-        box.prop(c, "dlss_render_density", slider=True)
-        box.prop(c, "dlss_animation")
-        if c.dlss_animation:
-            box.prop(c, "dlss_animation_first_samples")
-            box.prop(c, "dlss_animation_next_samples")
-        box.prop(c, "dlss_denoise_passes")
-        box.label_multiline(
-            text="DLSS renders the full frame. Tiling is temporarily disabled", icon='INFO')
-        box.label_multiline(
-            text="DLSS shares the camera budget and caustics are sampled with the scene",
-            icon='INFO')
-        box.label_multiline(
-            text="DLSS animation reuses history between consecutive frames. Camera cuts or large jumps should be rendered as separate segments",
-            icon='INFO')
+class QCYCLES_PT_dlss_render(GuidePanel, bpy.types.Panel):
+    bl_label = "DLSS Render"
+    bl_translation_context = "*"
+    bl_order = 8
+
+    @classmethod
+    def poll(cls, context):
+        return (super().poll(context) and context.scene.cycles.use_denoising and
+                context.scene.cycles.denoiser == 'DLSS')
+
+    def draw(self, context):
+        from cycles import ui
+        ui.CYCLES_RENDER_PT_sampling_render_denoise.draw(self, context)
+        if context.scene.cycles.dlss_animation:
+            self.layout.label_multiline(
+                text="DLSS animation reuses history between consecutive frames. Camera cuts or large jumps should be rendered as separate segments",
+                icon='INFO')
+
 
 def _projection_notes(layout, *lines):
     from cycles.ui import photon_caustics_context
@@ -226,7 +233,7 @@ class GZGUIDE_PT_projection_sampling(ProjectionPanel, bpy.types.Panel):
     @staticmethod
     def draw_settings(layout, context):
         from cycles.ui import draw_light_tracing_sampling
-        draw_light_tracing_sampling(layout, context)
+        draw_light_tracing_sampling(layout, context, guide=True)
 
 
 class GZGUIDE_PT_projection_footprint(ProjectionPanel, bpy.types.Panel):
@@ -516,6 +523,15 @@ class GZGUIDE_PT_lpe(GuidePanel, bpy.types.Panel):
               "Press N in the LPE or Image Editor and open Contribution Query.",
               "Select a region and start sampling. Add a result as an object path or a material path.",
               "Start with the combined region thumbnail, then inspect the highest contributions. Total Light groups events along the same object or material sequence. Detailed Paths separates reflection, transmission and other events.")
+        if _projection_get(context.scene):
+            layout.label_multiline(text="Light Tracing queries use a compatible viewport or a separate GPU worker.")
+        else:
+            from cycles.lpe_query import detected_gpu_ipr
+            status = detected_gpu_ipr(context)
+            if status:
+                layout.label_multiline(text="IPR detected. GPU sampling is available in this viewport.", icon='INFO')
+                if status == 2:
+                    layout.label_multiline(text="Photon contribution queries can be slower on GPU than CPU.", icon='INFO')
 
 
 def _is_procedural(ob):
@@ -617,9 +633,15 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
             from cycles.ui import photon_caustics_context
             object_box.label_multiline(text="Automatic reception on supported surfaces",
                                        text_ctxt=photon_caustics_context)
-        elif not _photon_get(context.scene):
+        elif _photon_get(context.scene):
+            from cycles.ui import photon_caustics_context
+            object_box.label_multiline(text="Photon reception is automatic", text_ctxt=photon_caustics_context)
+        else:
             object_box.prop(ob.cycles, "is_caustics_receiver")
         object_box.prop(ob.cycles, "use_nested_dielectric")
+        if ob.cycles.use_nested_dielectric:
+            object_box.label_multiline(text="Set Medium Priority in material settings", icon='INFO')
+            object_box.label_multiline(text="Every instancer must opt in; adds medium tracking cost")
         if ob.type in _GEOMETRY:
             material_box = layout.box()
             material_box.label(text="Material", icon='MATERIAL')
@@ -860,7 +882,7 @@ class QCYCLES_PT_view_layers(GuidePanel, bpy.types.Panel):
 
 
 _CLASSES = (QCYCLES_OT_enable_cycles_gpu, QCYCLES_OT_guide_select_view_layer, QCYCLES_MT_guide_view_layers,
-            QCYCLES_PT_view_layers, GZGUIDE_PT_photons, GZGUIDE_PT_lpe, GZGUIDE_PT_materials,
+            QCYCLES_PT_view_layers, QCYCLES_PT_dlss_render, GZGUIDE_PT_photons, GZGUIDE_PT_lpe, GZGUIDE_PT_materials,
             GZGUIDE_PT_deep, GZGUIDE_PT_motion, GZGUIDE_PT_gpu_surface_guiding, GZGUIDE_PT_overscan)
 _registered = []
 

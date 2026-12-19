@@ -140,13 +140,17 @@ if "%TEST%" == "1" (
 	goto EOF
 )
 
-REM Refresh DLSS and initialize release device defaults for new x64 builds.
+REM A normal optimized build is not a distribution build.
 if "%TARGET%" == "" (
 	if /I "%BUILD_ARCH%" == "x64" (
-		set BUILD_CMAKE_ARGS=%BUILD_CMAKE_ARGS% -C"%BLENDER_DIR%\build_files\cmake\config\blender_gz_windows.cmake"
+		set BUILD_CMAKE_ARGS=%BUILD_CMAKE_ARGS% -DQCYCLES_RELEASE_KERNELS=OFF -C"%BLENDER_DIR%\build_files\cmake\config\blender_gz_windows.cmake"
 	) else (
 		set BUILD_CMAKE_ARGS=%BUILD_CMAKE_ARGS% -C"%BLENDER_DIR%\build_files\cmake\config\blender_gz_dlss.cmake"
 	)
+	set MUST_CONFIGURE=1
+)
+if /I "%BUILD_ARCH%" == "x64" for %%T in (Full Release) do if /I "%TARGET%" == "%%T" (
+	set BUILD_CMAKE_ARGS=!BUILD_CMAKE_ARGS! -DQCYCLES_RELEASE_KERNELS=ON -C"%BLENDER_DIR%\build_files\cmake\config\blender_gz_windows.cmake"
 	set MUST_CONFIGURE=1
 )
 
