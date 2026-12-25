@@ -27,10 +27,12 @@ class DLSSDenoiser : public DenoiserGPU {
                           BufferParams &packed,
                           vector<int> &offsets,
                           string_view input_pass = "Combined");
+  /* Only a transition between animation frames has scene motion. */
+  enum class History { RESET, SAME_FRAME, PREVIOUS_FRAME };
   bool reconstruct_tile(RenderBuffers &input,
                         int2 size,
                         vector<float4> &rgba,
-                        bool continue_history = false,
+                        History history = History::RESET,
                         bool readback = true,
                         int resident_samples = 0,
                         float2 jitter = make_float2(0.0f));
@@ -50,6 +52,8 @@ class DLSSDenoiser : public DenoiserGPU {
                         vector<float4> &rgba,
                         Progress *progress,
                         string_view input_pass = "Combined");
+  /* Keep motion history until the surface estimator or the ray precision policy changes. */
+  void set_preview_path_settings(const KernelIntegrator &integrator);
   bool reconstruct_preview(const BufferParams &src,
                            const BufferParams &dst,
                            RenderBuffers *buffers,
@@ -73,6 +77,7 @@ class DLSSDenoiser : public DenoiserGPU {
                                         const DenoisePass &pass) override;
 
   bool denoise_filter_guiding_preprocess(DenoiseContext &context) override;
+  bool preprocess_guides(DenoiseContext &context, bool use_motion);
 
   bool denoise_run(const DenoiseContext &context, const DenoisePass &pass) override;
 
@@ -102,6 +107,10 @@ class DLSSDenoiser : public DenoiserGPU {
   int last_input_height_ = 0;
   bool previous_edited_ = false;
   bool edit_changed_ = false;
+  float preview_gaussian_support_ = 0.0f;
+  int preview_gaussian_neighbors_ = 0;
+  bool preview_far_origin_precision_ = false;
+  bool preview_path_settings_changed_ = false;
   float last_upscale_factor_ = 0.0f;
 };
 

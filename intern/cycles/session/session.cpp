@@ -250,6 +250,9 @@ void Session::run_query_slice(const std::shared_ptr<QueryTicket> &ticket)
     ticket->result.error = device->error_message();
     progress.set_error(ticket->result.error);
   }
+  else if (photon_memory_blocked()) {
+    ticket->result.error = "Photon preview paused: insufficient GPU memory";
+  }
   else if (!ticket->cancelled && ticket->revision == query_revision.load() && !progress.get_cancel()) {
     try {
       path_trace_->query_slice(ticket->slice, ticket->result);
@@ -263,8 +266,9 @@ void Session::run_query_slice(const std::shared_ptr<QueryTicket> &ticket)
         const bool cropped = buffer_params_use_data_window_camera_resolution(buffer_params_);
         const int width = cropped ? buffer_params_.width : buffer_params_.full_width;
         const int height = cropped ? buffer_params_.height : buffer_params_.full_height;
-        if (ticket->slice.frame_w == max(1, width / params.pixel_size) &&
-            ticket->slice.frame_h == max(1, height / params.pixel_size))
+        const int2 input = gpu_query_input_size.load();
+        if (ticket->slice.frame_w == (input.x ? input.x : max(1, width / params.pixel_size)) &&
+            ticket->slice.frame_h == (input.y ? input.y : max(1, height / params.pixel_size)))
         {
           ticket->result.error = "Viewport GPU scene is not resident";
         }
@@ -360,7 +364,13 @@ void Session::run_photon_cache()
                                          total_budget * 0.5 :
                                          max(0.001, total_budget - render_time));
   }
-  path_trace_->render_photon_cache(photon_params, photon_native_filename_);
+  path_trace_->render_photon_cache(
+      photon_params,
+      photon_native_filename_,
+      params.photon_denoise,
+      params.photon_denoiser,
+      params.photon_denoise_strength,
+      params.photon_denoise_passes);
   photon_cache_completed_ = true;
   if (photon_before_native_ && params.time_limit > 0.0) {
     double total_time, render_time;
@@ -382,7 +392,7 @@ void Session::run_main_render_loop()
 
     const bool did_cancel = progress.get_cancel();
 
-    if (!render_work) {
+    if (!render_work && !photon_memory_blocked()) {
       if (LOG_IS_ON(LOG_LEVEL_INFO)) {
         if (did_cancel) {
           LOG_INFO << "Rendering was canceled.";
@@ -442,6 +452,9 @@ void Session::run_main_render_loop()
 
       /* render */
       path_trace_->render(render_work);
+      if (photon_memory_blocked()) {
+        gpu_query_status = GPUQueryStatus::UNAVAILABLE;
+      }
 
       /* update status and timing */
       update_status_time();
@@ -533,6 +546,14 @@ void Session::thread_render()
     progress.reset_sample();
 
     run_main_render_loop();
+    if (dlss_shutter_.reuse && !device->have_error()) {
+      /* Restore the normal motion-blur Film before a persistent session can
+       * render another layer, a still, or an unrelated animation job. */
+      auto &data = scene->dscene.data;
+      data.film.pass_denoising_backward_motion = PASS_UNUSED;
+      data.film.pass_denoising_specular_motion = PASS_UNUSED;
+      device->const_copy_to("data", &data, sizeof(data));
+    }
   }
 
   profiler.stop();
@@ -560,12 +581,22 @@ RenderWork Session::run_update_for_next_iteration()
 
   /* Perform delayed reset if requested. */
   const bool reset_buffers = delayed_reset_buffer_params();
+  /* A blocked preview waits on the ordinary idle condition variable. Neither
+   * redraws nor adding samples may retry the same unallocatable photon map. */
+  if (!reset_buffers && photon_memory_blocked()) {
+    return {};
+  }
 
   /* Update scene */
   if (reset_buffers) {
     scene->set_motion_blur_correction(scene->integrator->get_use_relative_motion_blur());
   }
   const bool reset_scene = update_scene(delayed_reset_.do_reset);
+  if (photon_memory_blocked() && !reset_scene) {
+    /* A pending viewport resize can arrive during the very first allocation.
+     * It does not change the photon budget and must not restart the retries. */
+    return {};
+  }
 
   /* Update buffers for new parameters. After scene update which influences the passes used. */
   bool have_tiles = true;
@@ -579,7 +610,7 @@ RenderWork Session::run_update_for_next_iteration()
     if (params.background && denoise.use && denoise.type == DENOISER_DLSS &&
         denoise.dlss_progressive &&
         !scene->film->get_use_deep_output() &&
-        !scene->has_shadow_catcher() && !p.full_x && !p.full_y &&
+        !p.full_x && !p.full_y &&
         p.width == p.full_width && p.height == p.full_height &&
         scene->dscene.data.film.pass_sample_count != PASS_UNUSED)
     {
@@ -655,9 +686,9 @@ RenderWork Session::run_update_for_next_iteration()
   }
 
   while (have_tiles) {
-    /* Camera RR has its own clock even without auxiliary passes or tiles. */
-    if (params.background && dlss_output_size_.x && !params.use_sample_subset &&
-        !params.time_limit && (!photon_tile_sequential_ || photon_tile_second_))
+    /* Reconstruct each completed camera/LT round, including timed renders and subsets. */
+    if (params.background && dlss_output_size_.x &&
+        (!photon_tile_sequential_ || photon_tile_second_))
     {
       render_scheduler_.set_limit_samples_per_update(path_trace_->dlss_samples_until_update());
     }
@@ -749,6 +780,11 @@ RenderWork Session::run_update_for_next_iteration()
                resolution));
 
     scene->update_camera_resolution(progress, width, height);
+    if (reset_buffers && dlss_output_size_.x && dlss_shutter_.active &&
+        !progress.get_cancel() && !device->have_error())
+    {
+      update_dlss_shutter_motion();
+    }
 
     /* Unlock scene mutex before loading denoiser kernels, since that may attempt to activate
      * graphics interop, which can deadlock when the scene mutex is still being held. */
@@ -757,6 +793,11 @@ RenderWork Session::run_update_for_next_iteration()
 
     path_trace_->load_kernels();
     path_trace_->alloc_work_memory();
+    if (photon_memory_blocked() && !device->have_error()) {
+      gpu_query_status = GPUQueryStatus::UNAVAILABLE;
+      progress.set_update();
+      return {};
+    }
 
     /* Wait for device to be ready (e.g. finish any background compilations). */
     string device_status;
@@ -769,6 +810,11 @@ RenderWork Session::run_update_for_next_iteration()
     }
     if (!params.background) {
       const bool ready = !progress.get_cancel() && !device->have_error() && path_trace_->supports_gpu_query();
+      /* Query slices sample the resident camera, not the upscaled DLSS texture. Publish
+       * both dimensions together. Never use a temporary coarse navigation raster. */
+      const bool upscaled = ready && render_work.denoised_resolution_divider == params.pixel_size &&
+                            render_work.resolution_divider != render_work.denoised_resolution_divider;
+      gpu_query_input_size = upscaled ? make_int2(width, height) : make_int2(0);
       gpu_query_status = !ready ? GPUQueryStatus::UNAVAILABLE :
                          query_uses_photons ? GPUQueryStatus::READY_WITH_PHOTONS : GPUQueryStatus::READY;
     }
@@ -816,7 +862,9 @@ bool Session::run_wait_for_work(const RenderWork &render_work)
         const thread_scoped_lock scene_lock(scene->mutex);
         const thread_scoped_lock buffers_lock(buffers_mutex_);
         if (update) update();
-        if (refresh) path_trace_->refresh_display();
+        if (refresh && !photon_memory_blocked()) {
+          path_trace_->refresh_display();
+        }
       }
       progress.set_update();
       pause_lock.lock();
@@ -849,7 +897,11 @@ bool Session::run_wait_for_work(const RenderWork &render_work)
       break;
     }
 
-    const std::chrono::milliseconds eviction_wait = eviction_manager_.wait_time(!render_work);
+    /* Blocked work bypasses the normal eviction pass. An expired deadline would
+     * otherwise wake the thread repeatedly while the user is editing settings. */
+    const std::chrono::milliseconds eviction_wait = photon_memory_blocked() ?
+                                                       std::chrono::milliseconds::max() :
+                                                       eviction_manager_.wait_time(!render_work);
     if (eviction_wait == std::chrono::milliseconds::zero()) {
       /* Break out of the loop for cache eviction. */
       break;
@@ -1001,7 +1053,7 @@ void Session::update_buffers_for_params()
                             scene->needs_separate_motion();
   const bool deep = scene->film->get_use_deep_output();
   const bool sequential = params.background &&
-                          (split_estimator_motion_ ||
+                          (params.use_auto_tile || params.photon_denoise || split_estimator_motion_ ||
                            params.photon_order != SessionParams::PhotonOrder::SIMULTANEOUS);
   photon_before_native_ = !deep && params.photon_order != SessionParams::PhotonOrder::AFTER;
   photon_cache_enabled_ = sequential && !deep &&
@@ -1018,7 +1070,8 @@ void Session::update_buffers_for_params()
   photon_native_filename_.clear();
   photon_cache_completed_ = false;
   photon_native_time_limit_ = params.time_limit * 0.5;
-  path_trace_->set_photon_cache_native(photon_cache_enabled_);
+  path_trace_->set_photon_cache_native(
+      photon_cache_enabled_, photon_cache_enabled_ && params.photon_denoise && !photon_before_native_);
   tile_manager_.set_force_file(photon_cache_enabled_ || dlss_output_size_.x != 0);
   const int samples = params.background && !photon_cache_enabled_ &&
                               scene->dscene.data.film.photon_segment_stride &&
@@ -1048,10 +1101,11 @@ void Session::update_buffers_for_params()
                               clamp(budget - offset, 1, max(1, params.sample_subset_length)) :
                               max(1, budget);
   }
+  else if (dlss_output_size_.x && params.use_sample_subset) {
+    disk_params.samples = max(1, render_scheduler_.get_num_samples());
+  }
   tile_manager_.update(disk_params, scene.get());
-  if (dlss_output_size_.x && tile_manager_.get_num_tiles() > 1 &&
-      !params.time_limit && !params.use_sample_subset)
-  {
+  if (dlss_output_size_.x && tile_manager_.get_num_tiles() > 1) {
     const int2 input = make_int2(buffer_params_.width, buffer_params_.height);
     tile_manager_.set_dlss_overscan(dlss_margin(
         input, dlss_output_size_, dlss_core(input, dlss_output_size_, params.tile_size)));
@@ -1093,6 +1147,7 @@ void Session::update_buffers_for_params()
 void Session::reset(const SessionParams &session_params, const BufferParams &buffer_params)
 {
   gpu_query_status = GPUQueryStatus::UNAVAILABLE;
+  gpu_query_input_size = make_int2(0);
   ++query_revision;
   {
     const thread_scoped_lock reset_lock(delayed_reset_.mutex);
@@ -1202,6 +1257,11 @@ DeepOutputDriver *Session::get_deep_output_driver()
 PhotonViewportProbe Session::get_photon_viewport_probe() const
 {
   return path_trace_->get_photon_viewport_probe();
+}
+
+bool Session::photon_memory_blocked() const
+{
+  return path_trace_->photon_memory_blocked();
 }
 
 double Session::get_estimated_remaining_time() const
@@ -1366,7 +1426,68 @@ void Session::collect_statistics(RenderStats *render_stats)
 
 bool Session::begin_dlss_animation_frame(const int frame, const string &key)
 {
-  return path_trace_->begin_dlss_animation_frame(frame, key);
+  const bool reuse = path_trace_->begin_dlss_animation_frame(frame, key);
+  dlss_shutter_.active = !key.empty() && scene->need_motion() == Scene::MOTION_BLUR;
+  dlss_shutter_.reuse = dlss_shutter_.active && reuse;
+  if (!dlss_shutter_.reuse) {
+    dlss_shutter_.objects.clear();
+  }
+  return reuse;
+}
+
+void Session::update_dlss_shutter_motion()
+{
+  auto &dscene = scene->dscene;
+  auto &cam = dscene.data.cam;
+  auto &film = dscene.data.film;
+  auto &history = dlss_shutter_;
+  /* Film normally skips vector writes under motion blur. Supply the separate
+   * motion-pass transforms without changing the shutter's interpolation keys.
+   * KernelCamera's perspective_pre/post are free only for a fixed lens. */
+  assert(!cam.have_perspective_motion);
+  map<uint, Transform> current;
+  Transform *motion = history.reuse && !scene->objects.empty() ?
+                          dscene.object_motion_pass.alloc(OBJECT_MOTION_PASS_SIZE *
+                                                          scene->objects.size()) :
+                          nullptr;
+  for (const Object *object : scene->objects) {
+    const uint id = object->get_random_id();
+    const Transform tfm = object->get_tfm();
+    current.emplace(id, tfm);
+    if (!motion) {
+      continue;
+    }
+    const auto it = history.objects.find(id);
+    const Transform previous = it == history.objects.end() ? tfm : it->second;
+    const int index = object->get_device_index();
+    Transform *pair = motion + index * OBJECT_MOTION_PASS_SIZE;
+    /* Match primitive_motion_data_without_camera: deformed positions come
+     * from shutter geometry in object space, rigid hits are in world space. */
+    if (dscene.object_flag.data()[index] & SD_OBJECT_HAS_VERTEX_MOTION) {
+      pair[0] = previous;
+      pair[1] = tfm;
+    }
+    else {
+      pair[0] = previous == tfm ? transform_identity() : previous * transform_inverse(tfm);
+      pair[1] = transform_identity();
+    }
+  }
+  if (history.reuse) {
+    if (motion) {
+      dscene.object_motion_pass.copy_to_device();
+    }
+    cam.motion_pass_pre = history.world_to_camera;
+    cam.motion_pass_post = cam.worldtocamera;
+    cam.perspective_pre = history.world_to_raster;
+    cam.perspective_post = cam.worldtoraster;
+    film.pass_denoising_backward_motion = buffer_params_.get_pass_offset(PASS_DENOISING_BACKWARD_MOTION);
+    film.pass_denoising_specular_motion = buffer_params_.get_pass_offset(PASS_DENOISING_SPECULAR_MOTION);
+    device->const_copy_to("data", &dscene.data, sizeof(dscene.data));
+    LOG_DEBUG << "DLSS shutter frame motion for " << current.size() << " objects";
+  }
+  history.objects.swap(current);
+  history.world_to_camera = cam.worldtocamera;
+  history.world_to_raster = cam.worldtoraster;
 }
 
 void Session::set_full_buffer_state(std::shared_ptr<FullBufferState> state)

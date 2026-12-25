@@ -10,6 +10,7 @@
 #include "kernel/film/lpe.h"
 #include "kernel/geom/shader_data.h"
 #include "kernel/geom/triangle.h"
+#include "kernel/integrator/gaussian_surface_build.h"
 #include "kernel/integrator/intersect_volume_stack.h"
 #include "kernel/integrator/path_state.h"
 #include "kernel/integrator/photon_differential.h"
@@ -34,6 +35,9 @@ ccl_device_inline KernelPhotonCausticsCache photon_caustics_cache(KernelGlobals 
 {
 #  ifdef __KERNEL_GPU__
   KernelPhotonCausticsCache cache;
+  cache.gaussians = kernel_integrator_state.gaussian_surface;
+  cache.detector_gaussians = kernel_integrator_state.gaussian_detector;
+  cache.gaussian_generation = kernel_integrator_state.gaussian_generation;
   cache.photons = kernel_integrator_state.photon_caustics;
   cache.hash = kernel_integrator_state.photon_caustics_hash;
   cache.detector_photons = kernel_integrator_state.photon_detector_photons;
@@ -48,7 +52,6 @@ ccl_device_inline KernelPhotonCausticsCache photon_caustics_cache(KernelGlobals 
   cache.dense_detector = false;
   cache.emission_capacity = uint(kernel_data.integrator.photon_caustics_count);
   cache.detector_capacity = kernel_integrator_state.photon_detector_capacity;
-  cache.collect_detector_crossings = kernel_integrator_state.collect_detector_crossings;
   cache.query_hash = kernel_integrator_state.photon_caustics_query_hash;
   cache.query_next = kernel_integrator_state.photon_caustics_query_next;
   cache.count = kernel_integrator_state.photon_caustics_count;
@@ -209,12 +212,18 @@ ccl_device_inline bool photon_caustics_light_linked(KernelGlobals kg,
       kernel_data_fetch(lights, light).object_id);
 }
 
-ccl_device_inline bool photon_caustics_caster(const ccl_private ShaderData *sd)
+ccl_device_inline bool photon_caustics_caster(const ccl_private ShaderData *sd,
+                                              const bool transmission = false)
 {
   if (!(sd->object_flag & SD_OBJECT_CAUSTICS_CASTER) || !(sd->type & PRIMITIVE_TRIANGLE) ||
       ((sd->runtime_flag & (SR_BSSRDF | SR_HOLDOUT)) || (sd->shader_flag & SD_HAS_RAYTRACE)))
   {
     return false;
+  }
+  /* The camera still evaluates the full material. Only transfer ownership of
+   * its transmission connection, never the opaque base's direct lighting. */
+  if (transmission && (sd->runtime_flag & SR_CAUSTIC_PARTIAL_TRANSMISSION)) {
+    return true;
   }
   bool found = false;
   for (int i = 0; i < sd->num_closure; ++i) {
@@ -234,37 +243,29 @@ ccl_device_inline bool photon_caustics_caster(const ccl_private ShaderData *sd)
 
 ccl_device_inline bool photon_caustics_detector_surface(const ccl_private ShaderData *sd)
 {
-  if (!(sd->shader_flag & SD_HAS_PHOTON_RECEIVER_EVAL) || !(sd->type & PRIMITIVE_TRIANGLE) ||
-      !(sd->runtime_flag & SR_TRANSPARENT) || (sd->runtime_flag & (SR_HOLDOUT | SR_RAY_PORTAL)) ||
+  return (sd->shader_flag & SD_HAS_PHOTON_CAPTURE) && (sd->type & PRIMITIVE_TRIANGLE) &&
+         ((sd->runtime_flag & (SR_TRANSPARENT | SR_BSDF_HAS_TRANSMISSION)) ||
+          !(sd->runtime_flag & SR_BSDF_HAS_EVAL)) &&
+         !(sd->runtime_flag & (SR_HOLDOUT | SR_RAY_PORTAL | SR_BSSRDF)) &&
+         !(sd->shader_flag & SD_HAS_RAYTRACE);
+}
+
+ccl_device_inline bool photon_caustics_receiver(const ccl_private ShaderData *sd)
+{
+  /* Physical deposits require an evaluable, opaque receiver. Transmissive surfaces
+   * can still take explicit measurements through the Photon Capture node. */
+  if (!(sd->type & PRIMITIVE_TRIANGLE) || !(sd->runtime_flag & SR_BSDF_HAS_EVAL) ||
+      (sd->runtime_flag & (SR_BSSRDF | SR_HOLDOUT | SR_RAY_PORTAL | SR_BSDF_HAS_TRANSMISSION)) ||
       (sd->shader_flag & SD_HAS_RAYTRACE))
   {
     return false;
   }
   for (int i = 0; i < sd->num_closure; ++i) {
     const ccl_private ShaderClosure *sc = &sd->closure[i];
-    if (CLOSURE_IS_BSDF_TRANSPARENT(sc->type) && sc->sample_weight > 0.0f) {
-      return true;
+    if (!(sc->sample_weight > 0.0f)) {
+      continue;
     }
-  }
-  return false;
-}
-
-ccl_device_inline bool photon_caustics_receiver(const ccl_private ShaderData *sd)
-{
-  /* Every supported surface can receive transported photon flux. Receive Shadow
-   * Caustics remains a native MNEE selection, not a requirement for photon transport. */
-  if (!(sd->type & PRIMITIVE_TRIANGLE) || !(sd->runtime_flag & SR_BSDF_HAS_EVAL) ||
-      ((sd->runtime_flag &
-        (SR_BSSRDF | SR_HOLDOUT | SR_RAY_PORTAL | SR_BSDF_HAS_TRANSMISSION)) ||
-       (sd->shader_flag & SD_HAS_RAYTRACE)))
-  {
-    return false;
-  }
-  for (int i = 0; i < sd->num_closure; ++i) {
-    const ccl_private ShaderClosure *sc = &sd->closure[i];
-    if (sc->sample_weight > 0.0f &&
-        (CLOSURE_IS_BSDF_TRANSPARENT(sc->type) || CLOSURE_IS_BSSRDF(sc->type)))
-    {
+    if (CLOSURE_IS_BSDF_TRANSPARENT(sc->type) || CLOSURE_IS_BSSRDF(sc->type)) {
       return false;
     }
   }
@@ -292,21 +293,30 @@ ccl_device_inline void photon_caustics_path_bounce(KernelGlobals kg,
     return;
   }
   const uint old = INTEGRATOR_STATE(state, path, photon_caustics);
-  uint next = 0;
+  const uint markers = old & GAUSSIAN_PATH_MARKERS;
+  uint next = markers;
   if (label & (LABEL_RAY_PORTAL | LABEL_TRANSPARENT)) {
     /* A straight detector crossing keeps the transported suffix on unmarked geometry as well. */
     const bool passthrough = (label & LABEL_TRANSPARENT) && photon_caustics_detector_surface(sd);
-    const bool caster = photon_caustics_caster(sd) && kernel_data.integrator.caustics_refractive &&
+    const bool caster = photon_caustics_caster(sd, true) &&
+                        kernel_data.integrator.caustics_refractive &&
                         material_caustics_allowed(kg, sd->shader, LABEL_TRANSMIT);
-    INTEGRATOR_STATE_WRITE(state, path, photon_caustics) = (passthrough || caster) ? old : 0;
+    INTEGRATOR_STATE_WRITE(state, path, photon_caustics) = (passthrough || caster) ? old : markers;
     return;
   }
-  if ((label & LABEL_REFLECT) && !(label & (LABEL_SINGULAR | LABEL_TRANSPARENT)) &&
-      photon_caustics_receiver(sd))
+  /* Only the first eligible surface cedes a connection to the Gaussian
+   * estimator, including during a separate native-only sampling phase. */
+  if (!(old & GAUSSIAN_SURFACE_VISITED) && photon_caustics_receiver(sd) &&
+      (!kernel_data.integrator.use_gaussian_surface_density || gaussian_surface_lobes(sd)))
   {
-    next = PHOTON_CAUSTICS_RECEIVER;
+    if ((label & LABEL_REFLECT) && !(label & LABEL_SINGULAR)) {
+      next |= PHOTON_CAUSTICS_RECEIVER;
+    }
+    if (kernel_data.integrator.use_gaussian_surface_density) {
+      next |= GAUSSIAN_SURFACE_VISITED;
+    }
   }
-  if ((old & PHOTON_CAUSTICS_RECEIVER) && photon_caustics_caster(sd) &&
+  if ((old & PHOTON_CAUSTICS_RECEIVER) && photon_caustics_caster(sd, label & LABEL_TRANSMIT) &&
       photon_caustics_label_supported(kg, sd->shader, label))
   {
     next |= PHOTON_CAUSTICS_RECEIVER | PHOTON_CAUSTICS_SPECULAR_CHAIN;
@@ -352,7 +362,8 @@ ccl_device_inline bool photon_caustics_cull_direct_light(KernelGlobals kg,
   const int label = LABEL_GLOSSY | (transmission ? LABEL_TRANSMIT : LABEL_REFLECT);
   return photon_caustics_active(kg) &&
          (INTEGRATOR_STATE(state, path, photon_caustics) & PHOTON_CAUSTICS_RECEIVER) &&
-         photon_caustics_caster(sd) && photon_caustics_label_supported(kg, sd->shader, label) &&
+         photon_caustics_caster(sd, transmission) &&
+         photon_caustics_label_supported(kg, sd->shader, label) &&
          photon_caustics_light_supported(kg, light) &&
          photon_caustics_direction_supported(kg, light, direction) &&
          INTEGRATOR_STATE(state, path, glossy_bounce) + uint(!transmission) <
@@ -718,8 +729,13 @@ ccl_device_inline float3 photon_caustics_ray_origin(KernelGlobals kg,
     local_P = transform_point(&itfm, local_P);
     local_D = transform_direction(&itfm, local_D);
   }
-  return ray_triangle_intersect_self(local_P, local_D, vertices) ? sd->P :
-                                                                   ray_offset(sd->P, sd->Ng);
+  if (ray_triangle_intersect_self(local_P, local_D, vertices)) {
+    return sd->P;
+  }
+  if (kernel_data.integrator.use_far_origin_precision) {
+    return ray_offset_precision(sd->P, sd->Ng, D);
+  }
+  return ray_offset(sd->P, sd->Ng);
 }
 
 /* Rays can enter overlapping volumes in different orders. Use the exact object/shader
@@ -812,6 +828,25 @@ ccl_device_inline uint photon_scratch_slot(const KernelPhotonCausticsCache cache
 #  endif
 }
 
+#  ifdef __SPECTRAL__
+/* Only validated spectral evidence may reach the Gaussian hash. Keep the
+ * original emission budget, including rejected attempts, in the estimator PDF. */
+ccl_device_inline bool photon_caustics_emission_wavelength(
+    const KernelPhotonCausticsCache cache, const float u, ccl_private float *wavelength)
+{
+  if (cache.gaussians) {
+    float pdf;
+    if (!gaussian_surface_sample_wavelength(cache.wavelength_random, u, wavelength, &pdf)) {
+      atomic_fetch_and_add_uint32(&cache.count[PHOTON_GAUSSIAN_INVALID_WAVELENGTH], 1);
+      return false;
+    }
+    return true;
+  }
+  *wavelength = sample_wavelength(u);
+  return true;
+}
+#  endif
+
 ccl_device_inline void photon_caustics_store(KernelGlobals kg,
                                              ConstIntegratorState state,
                                              const KernelPhotonCausticsCache cache,
@@ -836,15 +871,22 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
   if (path_index >= cache.emission_capacity) {
     return;
   }
-  /* Only an explicitly subtractive light may write negative photon energy.
-   * Material weights and node colors contribute nonnegative magnitudes. */
+  /* Carry subtractive lights and signed artistic capture outside spectral
+   * conversion. Material weights and colors contribute nonnegative magnitudes. */
   power = max(power, zero_spectrum());
+  /* Preserve the uncalibrated, transported source for the independent
+   * Gaussian estimator. The photon map retains its original spectral data. */
+  const float3 gaussian_tau = cache.gaussians && !volume ? power_sign * spectrum_to_rgb(power) :
+                                                          zero_float3();
 #  ifdef __SPECTRAL__
   if (spectral) {
     const uint group = photon_wavelength_group(index, cache.iteration, cache.wavelength_groups);
     const float u = photon_group_wavelength_random(
         cache.wavelength_random, group, cache.wavelength_groups);
-    const float wavelength = sample_wavelength(u);
+    float wavelength;
+    if (!photon_caustics_emission_wavelength(cache, u, &wavelength)) {
+      return;
+    }
     /* All RGB filters on the light path contribute to one spectral estimate, on either
      * side of the dispersive interface. Restrict the footprint to its final support. */
     if (beam.spectral_half_width > 0.0f) {
@@ -928,11 +970,16 @@ ccl_device_inline void photon_caustics_store(KernelGlobals kg,
     photon->footprint.w = -photon->footprint.w;
   photon->pad = photon_bounce_pack(glossy, transmission, passthrough) |
                 (spectral ? PHOTON_CAUSTICS_SPECTRAL : 0u);
-  const float cell_size = photon_caustics_cell_size(kg, cache);
+  const float cell_size = cache.gaussians && !volume ? gaussian_surface_cell_size(kg) :
+                                                       photon_caustics_cell_size(kg, cache);
   const int3 cell = photon_caustics_cell(sd->P, volume ? photon_volume_cell_size(kg, cell_size) :
                                                        cell_size);
   const uint bucket = photon_caustics_hash(cache, cell);
   const uint record_index = detector ? crossing_index : index;
+  if (cache.gaussians) {
+    gaussian_surface_initialize(
+        cache, sd, photon, gaussian_tau, record_index, path_index, detector, volume);
+  }
   const uint scratch = photon_scratch_slot(cache, state, path_index);
 #  ifdef __KERNEL_GPU__
   if (cache.events) {
@@ -1011,6 +1058,7 @@ ccl_device_inline KernelPhotonCausticsCache photon_detector_reconstruction_view(
     KernelPhotonCausticsCache cache)
 {
   cache.dense_detector = true;
+  cache.gaussians = cache.detector_gaussians;
   cache.photons = cache.detector_photons;
   cache.hash = cache.detector_hash;
   cache.query_hash = nullptr;
@@ -1041,6 +1089,14 @@ ccl_device_inline KernelPhotonCausticsCache photon_reconstruction_work_map(
   }
   *stored_index -= physical;
   return photon_detector_reconstruction_view(cache);
+}
+
+ccl_device void integrator_gaussian_surface_build(KernelGlobals kg,
+                                                   uint stored_index,
+                                                   const int extend)
+{
+  const KernelPhotonCausticsCache cache = photon_reconstruction_work_map(kg, &stored_index);
+  gaussian_surface_build(kg, cache, stored_index, extend != 0);
 }
 
 ccl_device void integrator_photon_caustics_cells(KernelGlobals kg, uint stored_index)
@@ -1220,12 +1276,26 @@ ccl_device_inline bool photon_caustics_sample_finite_light(KernelGlobals kg,
   ray->P = ls.P;
   /* Native sphere sampling remaps its source point onto the sphere after computing D.
    * Recompute the connection from that final point to keep the selected triangle exact. */
-  ray->D = safe_normalize(P - ray->P);
+  const bool parallel = klight->type == LIGHT_AREA && klight->area.tan_half_spread == 0.0f;
+  if (kernel_data.integrator.use_far_origin_precision && parallel) {
+    /* Project the unrounded barycentric target back onto the sampled lamp plane.
+     * This beam is parallel, with a spatial PDF. Do not tilt it to compensate
+     * for quantization of the source point. */
+    ray->D = -ls.D;
+    ray->P = vertices[0] + ((u * edge_u + v * edge_v) - ls.t * ray->D);
+    *beam_area = inverse_area_pdf * fabsf(dot(normal, ray->D));
+    return true;
+  }
+  /* Subtract the final sampled light position before interpolation so the
+   * low bits of a small triangle survive at large coordinates. Keep the
+   * native sample, its PDF and the original calculation when disabled. */
+  const float3 segment = kernel_data.integrator.use_far_origin_precision ?
+                             (vertices[0] - ray->P) + u * edge_u + v * edge_v :
+                             P - ray->P;
+  ray->D = safe_normalize(segment);
   *beam_area = inverse_area_pdf * fabsf(dot(normal, ray->D));
-  /* Zero-spread Area emission moves the source point while keeping direction fixed.
-   * Its projected target area defines a spatial beam, not an angular beam. */
-  if (!(klight->type == LIGHT_AREA && klight->area.tan_half_spread == 0.0f)) {
-    *beam_area /= len_squared(P - ray->P);
+  if (!parallel) {
+    *beam_area /= len_squared(segment);
   }
   return true;
 }
@@ -1800,8 +1870,11 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       sd.runtime_flag |= SR_PHOTON_ZERO_ROUGHNESS;
     }
     const bool geometry_normal = caster && photon_caustics_use_geometry_normal(&sd);
+    PhotonCapture control = {};
+    photon_path.capture = (sd.shader_flag & SD_HAS_PHOTON_CAPTURE) ? &control : nullptr;
     surface_shader_eval<KERNEL_FEATURE_NODE_MASK_SURFACE & ~KERNEL_FEATURE_NODE_AOV>(
         kg, state, &sd, nullptr, PATH_RAY_VISIBILITY_NONE, 0, false, geometry_normal);
+    photon_path.capture = nullptr;
     if (sd.runtime_flag & SR_CACHE_MISS) {
       atomic_fetch_and_or_uint32(cache.cache_miss, 1);
       return;
@@ -1838,34 +1911,65 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     {
       return;
     }
-    if (depth > 0 && cache.collect_detector_crossings &&
-        (sd.type & PRIMITIVE_TRIANGLE) && (sd.shader_flag & SD_HAS_PHOTON_RECEIVER_EVAL))
-    {
-      /* Measure incident flux before any material consumes it. For example, Is Photon Ray may
-       * choose a black or opaque light-side shader while camera rays see a transparent sheet. */
-      PhotonDifferential crossing_beam = beam;
-      photon_differential_transfer(&crossing_beam, ray.D, sd.Ng, isect.t);
-      photon_caustics_store(kg,
-                            state,
-                            cache,
-                            &sd,
-                            power,
-                            power_sign,
-                            light,
-                            glossy,
-                            transmission,
-                            photon_index,
-                            crossing_beam,
-                            metadata,
-                            false,
-                            INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SPECTRAL,
-                            INTEGRATOR_STATE(state, path, transparent_bounce),
-                            detector_ordinal++);
+    const bool detector = (sd.runtime_flag & SR_PHOTON_CAPTURE_ACTIVE) && !splat &&
+                          !(sd.runtime_flag & (SR_HOLDOUT | SR_RAY_PORTAL | SR_BSSRDF));
+    /* A meter on a refractive caster owns a crossing, never the continuation. Keep
+     * the real glass closures for Fresnel, dispersion, medium changes and LPE. */
+    const bool refract = detector && control.refract &&
+                         (sd.runtime_flag & SR_BSDF_HAS_TRANSMISSION) &&
+                         photon_caustics_caster(&sd);
+    const bool detector_passthrough = detector && !refract;
+    if (detector) {
+      /* At most one terminal physical record per emission ID. A surface followed
+       * by a through ray needs its own crossing slot and independent event prefix.
+       * Every explicit capture feeds Combined, even with all auxiliary passes off. */
+      const bool physical = photon_caustics_receiver(&sd);
+      const bool transmit = control.transmission > 0.0f && isfinite_safe(control.transmission);
+      if (depth > 0 && control.capture != 0.0f && isfinite_safe(power * control.capture))
+      {
+        PhotonDifferential crossing_beam = beam;
+        photon_differential_transfer(&crossing_beam, ray.D, sd.Ng, isect.t);
+        photon_caustics_store(kg,
+                              state,
+                              cache,
+                              &sd,
+                              power * fabsf(control.capture),
+                              control.capture < 0.0f ? -power_sign : power_sign,
+                              light,
+                              glossy,
+                              transmission,
+                              photon_index,
+                              crossing_beam,
+                              metadata,
+                              false,
+                              INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SPECTRAL,
+                              INTEGRATOR_STATE(state, path, transparent_bounce),
+                              (physical && !transmit) ? -1 : detector_ordinal++);
+      }
+      if (!transmit && !refract) {
+        return;
+      }
     }
+    if (detector_passthrough) {
+      /* Use the native straight traversal, bounce limit, media and LPE event.
+       * The artistic gain is independent of the material's camera transparency.
+       * A crossing before the first focusing bounce transmits but never deposits. */
+      power *= control.transmission;
+      if (is_zero(power) || !isfinite_safe(power)) {
+        return;
+      }
+      sd.runtime_flag &= ~SR_CLOSURE_FLAG;
+      sd.num_closure = 0;
+      sd.num_closure_left = 1;
+      sd.closure_transparent_extinction = zero_spectrum();
+      bsdf_transparent_setup(&sd, one_spectrum(), 0);
+    }
+    /* Depth zero is still ordinary direct light. The first actual caster must scatter
+     * before we can store a caustic. At a receiver, store incident flux before sampling
+     * any new lobe. Its BSDF and LPE event are evaluated once, at camera gather. */
     const bool receiver = depth > 0 && photon_caustics_receiver(&sd);
-    const bool transparent_detector = photon_caustics_detector_surface(&sd);
     const bool supported_caster = !receiver && !splat && photon_caustics_caster(&sd);
-    if (!receiver && !splat && !supported_caster && !transparent_detector) {
+    if (!receiver && !splat && !supported_caster && !detector_passthrough) {
       return;
     }
     const uint event_index = depth + INTEGRATOR_STATE(state, path, transparent_bounce);
@@ -1880,10 +1984,6 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       if (splat && !CLOSURE_IS_BSDF_TRANSPARENT(sc->type)) {
         return;
       }
-    }
-    const bool detector_passthrough = transparent_detector && sc && CLOSURE_IS_BSDF_TRANSPARENT(sc->type);
-    if (transparent_detector && !supported_caster && !detector_passthrough) {
-      return;
     }
     const bool first_caster_surface = first_surface && !splat && !detector_passthrough;
     if (first_caster_surface && target_object != OBJECT_NONE &&
@@ -1928,13 +2028,18 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     if (!pending_emission && (sd.runtime_flag & SR_BSDF_HAS_DISPERSION) &&
         !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SPECTRAL))
     {
-      if (subtractive) {
-        /* Signed RGB lighting is supported only on achromatic paths. */
+      if (subtractive && !cache.gaussians) {
+        /* Legacy surface and volume kernels accept subtractive RGB only on
+         * achromatic paths. Gaussian storage retains a separate sign through
+         * spectral calibration and restores it at the final surface query. */
         return;
       }
       const bool has_missing_band = reduce_min(power) <= 0.0f;
-      if (has_missing_band || beam.spectral_half_width == 0.0f) {
-        const float wavelength = sample_wavelength(sd.rand_wavelength);
+      if (cache.gaussians || has_missing_band || beam.spectral_half_width == 0.0f) {
+        float wavelength;
+        if (!photon_caustics_emission_wavelength(cache, sd.rand_wavelength, &wavelength)) {
+          return;
+        }
         if (has_missing_band) {
           /* Later multiplicative filters cannot add a missing wavelength. Reject it before
            * tracing the rest of the path, without evaluating the calibrated spectrum twice. */
@@ -2163,6 +2268,14 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     if (is_zero(power) || !isfinite_safe(power)) {
       return;
     }
+    /* Apply artistic gain only to the outgoing transmitted flux. It must not
+     * brighten the just-recorded incidence, a Fresnel reflection or a camera ray. */
+    if (refract && (label & LABEL_TRANSMIT)) {
+      power *= 1.0f + control.refraction_boost;
+      if (!isfinite_safe(power)) {
+        return;
+      }
+    }
     glossy += bool(label & LABEL_REFLECT);
     transmission += bool(label & LABEL_TRANSMIT);
     if (glossy >= uint(kernel_data.integrator.max_glossy_bounce) ||
@@ -2264,11 +2377,16 @@ ccl_device_inline Spectrum photon_caustics_spectral_power(
     const ccl_global KernelPhotonCaustic *photon,
     const uint photon_index,
     const int camera_group,
-    const PhotonCausticsCameraSpectrum camera)
+    const PhotonCausticsCameraSpectrum camera,
+    const bool signed_capture = false)
 {
   Spectrum power = rgb_to_spectrum(photon->power);
 #  ifdef __SPECTRAL__
+  /* Spectral calibration expects a nonnegative magnitude. Apply the artistic
+   * sign only after calibration and wavelength support have been evaluated. */
+  const float sign = signed_capture && reduce_min(power) < 0.0f ? -1.0f : 1.0f;
   if (camera_group >= 0) {
+    power *= sign;
     if (photon->pad & PHOTON_CAUSTICS_SPECTRAL) {
       /* A matched light path already has a spectrum; its selection probability is 1/G. */
       power *= float(cache.wavelength_groups);
@@ -2277,13 +2395,13 @@ ccl_device_inline Spectrum photon_caustics_spectral_power(
       /* Only the camera crossed a dispersive interface. The light path still carries RGB. */
       power = photon_caustics_evaluate_source(kg, power, camera.source_basis);
     }
-    return max(power, zero_spectrum()) * camera.response_scale;
+    return sign * max(power, zero_spectrum()) * camera.response_scale;
   }
   if (photon->pad & PHOTON_CAUSTICS_SPECTRAL) {
     const uint group = photon_wavelength_group(
         photon_index, cache.iteration, cache.wavelength_groups);
-    power *= photon_group_response(kg, cache, group);
-    return max(power * photon_caustics_dispersion_norm(kg), zero_spectrum());
+    power *= sign * photon_group_response(kg, cache, group);
+    return sign * max(power * photon_caustics_dispersion_norm(kg), zero_spectrum());
   }
 #  endif
   return power;
@@ -2381,11 +2499,10 @@ ccl_device_inline void photon_caustics_lpe_accum(KernelGlobals kg,
                                                  const ccl_global KernelPhotonCaustic *photon,
                                                  const ccl_private BsdfEval *eval,
                                                  ccl_private Spectrum *state_contributions,
-                                                 const bool volume = false,
-                                                 const bool receiver_evaluation = false)
+                                                 const bool volume = false)
 {
 #if !defined(__KERNEL_GPU__) || defined(__KERNEL_CUDA__)
-  if (!receiver_evaluation && lpe_query_enabled(kg) && cache.events && cache.path_indices) {
+  if (lpe_query_enabled(kg) && cache.events && cache.path_indices) {
     const uint id = photon_event_row(cache, photon_index);
     const uint count = photon_event_count(photon->pad);
     const Spectrum weight = INTEGRATOR_STATE(state, path, throughput) * INTEGRATOR_STATE(state, path, lpe_weight);
@@ -2445,16 +2562,11 @@ ccl_device_inline void photon_caustics_lpe_accum(KernelGlobals kg,
                   0 :
                   lpe_transition(kg, active, sd->object, sd->shader, LPE_TRANSMISSION, true);
 
-  /* The caller passes a record slot, including for measurement crossings. */
-#  ifdef __KERNEL_GPU__
-  const size_t path_index = (receiver_evaluation ? size_t(cache.capacity) : 0) + photon_index;
-#  else
-  const size_t path_index = receiver_evaluation ? cache.detector_path_indices[photon_index] :
-                                                 cache.path_indices[photon_index];
-#  endif
+  /* Crossing views already select the right compact GPU event block and the
+   * CPU emission table. Query and film matching must replay the same row. */
+  const size_t path_index = photon_event_row(cache, photon_index);
   const uint chain_length = photon_event_count(photon->pad);
-  kernel_assert(photon_index < (receiver_evaluation ? cache.detector_capacity : cache.capacity) &&
-                chain_length <= cache.event_stride);
+  kernel_assert(photon_index < cache.capacity && chain_length <= cache.event_stride);
   for (uint i = chain_length; i > 0; --i) {
     if (!(states[0] | states[1] | states[2])) {
       /* Only LPE classification is pruned; Combined is accumulated independently. */
@@ -2486,12 +2598,53 @@ ccl_device_inline void photon_caustics_lpe_accum(KernelGlobals kg,
                                  lobes[lobe],
                                  nullptr,
                                  klight->shader_id,
-                                 state_contributions,
-                                 0,
-                                 -1.0f,
-                                 0,
-                                 true,
-                                 receiver_evaluation);
+                                 state_contributions);
+    }
+  }
+}
+
+/* Shared output contract after an estimator has finished all candidates for one
+ * light. Source and ordered LPE decisions were already made per incident path. */
+ccl_device_inline void photon_surface_write_light(KernelGlobals kg,
+                                                  ConstIntegratorState state,
+                                                  const ccl_private ShaderData *sd,
+                                                  ccl_private BsdfEval *total,
+                                                  const int light,
+                                                  const ccl_private Spectrum *lpe_contributions,
+                                                  ccl_global float *render_buffer)
+{
+  if (!bsdf_eval_is_zero(total)) {
+    /* Every estimate, including an explicit transparent receiver, has one
+     * source of radiance for Combined, Caustics, Deep and both light group rows.
+     * Its separate evaluation shader never contributes camera opacity. */
+    photon_caustics_film_write(kg, state, sd, total, light, render_buffer);
+  }
+  /* Signed path contributions can cancel for the light while their individual
+   * LPE passes are still nonzero. Keep each pass and its Deep channel intact. */
+  const int lpe_state_count = kernel_data.film.lpe_state_count;
+  if (lpe_state_count) {
+    const Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
+    ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
+    for (int i = 0; i < lpe_state_count; ++i) {
+      if (!is_zero(lpe_contributions[i])) {
+        /* Source/Union/weighted decisions were made for each physical path before
+         * summation. Different terminal states may legitimately share one pass. */
+        const int offset =
+            kernel_data_fetch(lpe_states, kernel_data.film.lpe_state_offset + i).pass_offset;
+        const int channel = kernel_data_fetch(lpe_states,
+            kernel_data.film.lpe_state_offset + i).deep_channel;
+        if (kernel_data.film.deep_physical_ptr && channel >= 0)
+          deep_physical_write(kernel_data.film.deep_physical_ptr,
+                              INTEGRATOR_STATE(state, path, render_pixel_index),
+                              kernel_data.film.deep_lpe_channels,
+                              INTEGRATOR_STATE(state, path, deep_volume_z),
+                              INTEGRATOR_STATE(state, path, deep_surface_sample_idx),
+                              spectrum_to_rgb(ensure_finite(throughput * lpe_contributions[i])),
+                              channel);
+        kernel_assert(offset != PASS_UNUSED);
+        film_write_pass_spectrum(buffer + offset,
+                                 ensure_finite(throughput * lpe_contributions[i]));
+      }
     }
   }
 }
@@ -2598,7 +2751,7 @@ ccl_device_inline bool photon_caustics_surface_candidate(
   packed_normal photon_direction;
   photon_direction.value = photon->direction;
   const float3 wi = photon_direction.decode();
-  /* A measurement can use the actual transmitted lobe on the opposite side. */
+  /* An explicit measurement can evaluate transmission from the other side. */
   if (dot(sd->Ng, wi) <= 0.0f &&
       !(receiver_evaluation && (sd->runtime_flag & SR_BSDF_HAS_TRANSMISSION)))
   {
@@ -2611,7 +2764,8 @@ template<bool receiver_evaluation = false>
 ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
                                                   IntegratorState state,
                                                   ccl_private ShaderData *sd,
-                                                  ccl_global float *render_buffer)
+                                                  ccl_global float *render_buffer,
+                                                  const bool physical_crossing = false)
 {
   if (((kernel_data.film.photon_segment_stride || kernel_data.film.photon_compact) &&
        !path_state_photon_only(kg, state)) ||
@@ -2621,7 +2775,17 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
   {
     return;
   }
-  const KernelPhotonCausticsCache cache = photon_caustics_cache(kg);
+  KernelPhotonCausticsCache cache = photon_caustics_cache(kg);
+  if (physical_crossing) {
+    /* Present the separate record and event rows as an ordinary physical map.
+     * Each incident path was recorded in exactly one of the two maps. */
+    if (!cache.detector_hash) {
+      return;
+    }
+    cache = photon_detector_reconstruction_view(cache);
+    cache.query_next = cache.detector_query_next;
+    cache.query_hash = cache.query_next ? cache.hash + cache.hash_size : nullptr;
+  }
   const uint capacity = receiver_evaluation ? cache.detector_capacity : cache.capacity;
   const ccl_global uint *hash = receiver_evaluation ? cache.detector_hash : cache.hash;
   const ccl_global uint *query_next = receiver_evaluation ? cache.detector_query_next :
@@ -2729,7 +2893,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
             const float3 wi = photon_direction.decode();
             /* Rough diffuse transmission stores its normal flipped. Classify the
              * crossing against geometry, independently of that closure convention. */
-            const bool transmission = receiver_evaluation && dot(sd->Ng, wi) < 0.0f;
+            const bool transmission = dot(sd->Ng, wi) < 0.0f;
             BsdfEval eval;
             bsdf_eval_init(&eval, zero_spectrum());
             for (int i = 0; i < sd->num_closure; ++i) {
@@ -2759,7 +2923,7 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
                 bsdf_eval_accum(&eval, sc, wi, f);
               }
             }
-            if (!receiver_evaluation && !bsdf_eval_is_zero(&eval)) {
+            if (!receiver_evaluation && !physical_crossing && !bsdf_eval_is_zero(&eval)) {
               photon_guide_record(kg, state, cache, slot, photon);
             }
             kernel_weight = photon_caustics_noisy_weight(
@@ -2769,16 +2933,19 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
             }
             /* Epanechnikov disk kernel integrates to one on a flat receiving surface. */
             const Spectrum power = photon_caustics_spectral_power(
-                kg, cache, photon, photon_index, camera_group, camera_response);
+                kg, cache, photon, photon_index, camera_group, camera_response,
+                (sd->shader_flag & SD_HAS_PHOTON_CAPTURE) != 0);
             bsdf_eval_mul(&eval, power * (kernel_weight * selection.weight));
             if (!bsdf_eval_is_zero(&eval)) {
               total.diffuse += eval.diffuse;
               total.glossy += eval.glossy;
               total.sum += eval.sum;
-              if (lpe_state_count || (!receiver_evaluation && lpe_query_enabled(kg))) {
+              if (lpe_state_count || lpe_query_enabled(kg)) {
+                const KernelPhotonCausticsCache events = receiver_evaluation ?
+                                                             photon_detector_reconstruction_view(cache) :
+                                                             cache;
                 photon_caustics_lpe_accum(
-                    kg, state, sd, cache, slot, photon, &eval, lpe_contributions, false,
-                    receiver_evaluation);
+                    kg, state, sd, events, slot, photon, &eval, lpe_contributions);
               }
             }
           }
@@ -2786,40 +2953,8 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
       }
     }
     if (!bsdf_eval_is_zero(&total)) {
-      const Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
-      ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
-      if (receiver_evaluation) {
-        /* The transparent crossing measures the light path without adding a surface
-         * to Combined, alpha, Deep or the physical light-group passes. */
-        if (kernel_data.film.pass_caustics != PASS_UNUSED) {
-          film_write_pass_spectrum(buffer + kernel_data.film.pass_caustics,
-                                   ensure_finite(throughput * bsdf_eval_sum(&total)));
-        }
-      }
-      else {
-        photon_caustics_film_write(kg, state, sd, &total, light, render_buffer);
-      }
-      for (int i = 0; i < lpe_state_count; ++i) {
-        if (!is_zero(lpe_contributions[i])) {
-          /* Source/Union/weighted decisions were made for each physical path before
-           * summation. Different terminal states may legitimately share one pass. */
-          const int offset =
-              kernel_data_fetch(lpe_states, kernel_data.film.lpe_state_offset + i).pass_offset;
-          const int channel = kernel_data_fetch(lpe_states,
-              kernel_data.film.lpe_state_offset + i).deep_channel;
-          if (!receiver_evaluation && kernel_data.film.deep_physical_ptr && channel >= 0)
-            deep_physical_write(kernel_data.film.deep_physical_ptr,
-                                INTEGRATOR_STATE(state, path, render_pixel_index),
-                                kernel_data.film.deep_lpe_channels,
-                                INTEGRATOR_STATE(state, path, deep_volume_z),
-                                INTEGRATOR_STATE(state, path, deep_surface_sample_idx),
-                                spectrum_to_rgb(ensure_finite(throughput * lpe_contributions[i])),
-                                channel);
-          kernel_assert(offset != PASS_UNUSED);
-          film_write_pass_spectrum(buffer + offset,
-                                   ensure_finite(throughput * lpe_contributions[i]));
-        }
-      }
+      photon_surface_write_light(
+          kg, state, sd, &total, light, lpe_contributions, render_buffer);
     }
   }
 }

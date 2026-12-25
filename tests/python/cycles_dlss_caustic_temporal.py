@@ -3,6 +3,8 @@
 Modes are off/per (DLSS with either value of a retired file property), ref (no denoising).
 Final DLSS must merge both stored preferences, ignoring saved tile and light budgets.
 Add multi before the modes for two caustic spots and a non-caustic fill.
+Use the animation mode with multi to exercise 150% output and a moving camera.
+The samples argument sets the subsequent-frame budget. Test with 1 and 3.
 Use --log cycles --log-level debug
 and verify the temporal batch count in addition to the EXR assertions.
 """
@@ -41,6 +43,9 @@ s.render.use_persistent_data = True
 s.render.image_settings.media_type = 'MULTI_LAYER_IMAGE'
 s.render.image_settings.file_format = 'OPEN_EXR_MULTILAYER'
 s.render.image_settings.color_depth = '32'
+# Lossy DWAA/DWAB compress each pass separately, invalidating linear identities.
+s.render.image_settings.exr_codec = 'ZIP'
+s.render.use_motion_blur = os.getenv('TEST_DLSS_SHUTTER') == '1'
 c = s.cycles
 c.device = 'GPU'
 c.caustics_reflective = c.caustics_refractive = True
@@ -54,7 +59,7 @@ c.dlss_render_density = float(os.environ.get('TEST_DLSS_DENSITY', 65))
 c.seed = int(seed)
 c.use_animated_seed = False
 c.sampling_pattern = 'AUTOMATIC'
-c.samples = int(samples)
+c.dlss_animation_first_samples = c.samples = int(samples)
 c.use_auto_tile = os.environ.get('TEST_AUTO_TILE') == '1'
 if c.use_auto_tile:
     c.tile_size = int(os.environ.get('TEST_TILE_SIZE', '2048'))
@@ -98,24 +103,48 @@ for key, ob in lamps.items():
 connect(tree, node, 'World', tree.nodes.new('LPENodeWorld').outputs['Total Light'])
 layer.update()
 assert not tree.state_error, tree.state_error
+animation = modes == ['animation']
+if animation:
+    c.use_denoising = True
+    c.dlss_animation_first_samples = 4
+    c.dlss_animation_next_samples = int(samples)
+    c.dlss_denoise_passes = True
+    c.dlss_render_density = 100
+    s.frame_start, s.frame_end = 1, 4
+    s.frame_set(1)
+    s.camera.keyframe_insert('location', frame=1)
+    s.camera.location.x += .12
+    s.camera.keyframe_insert('location', frame=4)
+    s.render.resolution_percentage = 150
+    s.render.filepath = str(out / 'shot_')
+    start = time.perf_counter()
+    assert bpy.ops.render.render(animation=True) == {'FINISHED'}
+    elapsed = time.perf_counter() - start
+    modes = [f'shot_{i:04}' for i in range(1, 5)]
+
 baseline = None
 for mode in modes:
-    assert mode in ('off', 'ref', 'per')
-    label = f'{method}_{samples}_{seed}_{mode}'
-    c.use_denoising = mode != 'ref'
-    # Old files may still contain this IDProperty. It must not affect the render.
-    assert not hasattr(c, 'dlss_denoise_caustics')
-    c['dlss_denoise_caustics'] = mode == 'per'
-    layer.update()
-    assert not tree.state_error, tree.state_error
-    print('LPE STATES', label, tree.state_count, tree.state_limit, flush=True)
-    print('LEGACY FILE FLAG', label, mode == 'per', flush=True)
-    s.render.filepath = str(out / (label + '.exr'))
-    print('BEGIN', label, flush=True)
-    start = time.perf_counter()
-    assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
-    elapsed = time.perf_counter() - start
-    p = read_passes(s.render.filepath)
+    if animation:
+        label = mode
+        p = read_passes(out / (label + '.exr'))
+        assert p['Combined'].shape == (540, 960, 3)
+    else:
+        assert mode in ('off', 'ref', 'per')
+        label = f'{method}_{samples}_{seed}_{mode}'
+        c.use_denoising = mode != 'ref'
+        # Old files may still contain this IDProperty. It must not affect the render.
+        assert not hasattr(c, 'dlss_denoise_caustics')
+        c['dlss_denoise_caustics'] = mode == 'per'
+        layer.update()
+        assert not tree.state_error, tree.state_error
+        print('LPE STATES', label, tree.state_count, tree.state_limit, flush=True)
+        print('LEGACY FILE FLAG', label, mode == 'per', flush=True)
+        s.render.filepath = str(out / (label + '.exr'))
+        print('BEGIN', label, flush=True)
+        start = time.perf_counter()
+        assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
+        elapsed = time.perf_counter() - start
+        p = read_passes(s.render.filepath)
     assert p['Caustics'].mean() > 0
     raw = p['Combined' if mode == 'ref' or c.dlss_denoise_passes else 'Noisy Image']
     caustics = sum(p['LPE_' + k] for k in lamps)
@@ -132,7 +161,7 @@ for mode in modes:
     np.testing.assert_allclose(p['Caustics'], caustics, atol=5e-5, rtol=2e-4)
     np.testing.assert_allclose(raw, scene + caustics, atol=5e-5, rtol=2e-4)
     print('RESULT', label, elapsed, float(p['Combined'].mean()), float(p['Caustics'].mean()), flush=True)
-    if mode == 'ref':
+    if animation or mode == 'ref':
         continue
     if baseline is None:
         baseline = p
@@ -142,7 +171,7 @@ for mode in modes:
         print('DIFF', label, name, np.abs(p[name] - baseline[name]).max(), flush=True)
         np.testing.assert_allclose(p[name], baseline[name], atol=1e-4, rtol=2e-4)
 
-if os.environ.get('TEST_SAVE_BLEND_DIR'):
+if not animation and os.environ.get('TEST_SAVE_BLEND_DIR'):
     save_dir = Path(os.environ['TEST_SAVE_BLEND_DIR'])
     save_dir.mkdir(exist_ok=True, parents=True)
     c.use_denoising = True

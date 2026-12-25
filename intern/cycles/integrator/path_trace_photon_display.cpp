@@ -238,10 +238,12 @@ bool PathTrace::get_photon_preview_pixels(const RenderBuffers *current,
                               (photon_replicas_ ? int(path_trace_works_.size()) : 1);
   RenderBuffers cached_photon(cpu_device_.get());
   const RenderBuffers *photon = photon_phase ? current : nullptr;
-  if (!photon_phase) {
+  const FullBufferState::PhotonCacheResult *completed = nullptr;
+  if (!photon_phase || !current) {
     const auto found = full_buffer_state_->photons.find(photon_preview_filename_);
     if (found != full_buffer_state_->photons.end()) {
       const auto &cache = found->second;
+      completed = &cache;
       if (cache.params.width != photon_preview_params_.width ||
           cache.params.height != photon_preview_params_.height ||
           cache.pixels.size() <
@@ -278,7 +280,14 @@ bool PathTrace::get_photon_preview_pixels(const RenderBuffers *current,
         if (!pass) {
           return false;
         }
-        if (pass->mode == PassMode::DENOISED) {
+        /* With only photon filtering, Combined and Noisy Image both have NOISY
+         * mode. Film accumulates into the latter and reserves Combined for replay. */
+        const bool beauty = pass->type == PASS_COMBINED && pass->lightgroup.empty() &&
+                            pass_name == "Combined";
+        if (beauty && photon_preview_params_.find_pass("Noisy Image")) {
+          pass = photon_preview_params_.find_pass("Noisy Image");
+        }
+        else if (pass->mode == PassMode::DENOISED) {
           pass = photon_preview_params_.find_pass(pass->type, PassMode::NOISY);
           if (!pass) {
             return false;
@@ -302,7 +311,12 @@ bool PathTrace::get_photon_preview_pixels(const RenderBuffers *current,
             }
             found = photon_preview_native_passes_.emplace(key, std::move(data)).first;
           }
-          memcpy(output, found->second.data(), pixels * channels * sizeof(float));
+          for (int row = 0; row < height; ++row) {
+            const size_t start = size_t(y + row) * photon_preview_params_.width + x;
+            memcpy(output + size_t(row) * width * channels,
+                   found->second.data() + start * channels,
+                   size_t(width) * channels * sizeof(float));
+          }
           have_native = true;
         }
         if (!have_native) {
@@ -313,6 +327,29 @@ bool PathTrace::get_photon_preview_pixels(const RenderBuffers *current,
           if (!preview_pass(*photon, source_name, channels, contribution.data(), preview_samples))
           {
             return have_native;
+          }
+          /* Apply the same gain as final replay, to the photon term alone and
+           * before evaluating any LPE expression. Never change Noisy Image. */
+          if (completed && !completed->photon_gain.empty() && radiance) {
+            bool filtered[3] = {beauty, beauty, beauty};
+            for (const auto &component : completed->filtered_channels) {
+              if (component.offset == pass->offset + component.component) {
+                filtered[component.component] = true;
+              }
+            }
+            if (filtered[0] || filtered[1] || filtered[2]) {
+              for (int row = 0; row < height; ++row) {
+                for (int col = 0; col < width; ++col) {
+                  const size_t idx = size_t(y + row) * photon_preview_params_.width + x + col;
+                  for (int c = 0; c < min(channels, 3); ++c) {
+                    if (filtered[c]) {
+                      contribution[(size_t(row) * width + col) * channels + c] *=
+                          completed->photon_gain[completed->rgb_gain ? 3 * idx + c : idx];
+                    }
+                  }
+                }
+              }
+            }
           }
           for (size_t p = 0; p < pixels; ++p) {
             for (int c = 0; c < channels; ++c) {
@@ -411,7 +448,9 @@ void PathTrace::write_photon_preview_pixels(const BufferParams &region,
   }
 }
 
-void PathTrace::update_photon_cache_display(const RenderWork &work, const bool force)
+void PathTrace::update_photon_cache_display(const RenderWork &work,
+                                            const bool force,
+                                            const bool filtered_frame)
 {
   const char *test_file = getenv("CYCLES_PHOTON_TEST_PREVIEW_FILE");
   if ((!display_ && !test_file) || photon_preview_filename_.empty() || device_->have_error()) {
@@ -430,7 +469,7 @@ void PathTrace::update_photon_cache_display(const RenderWork &work, const bool f
   if (name.empty()) {
     const BufferPass *pass = photon_preview_params_.find_pass(film_->get_display_pass(),
                                                               PassMode::NOISY);
-    name = pass ? pass->name.string() : "Combined";
+    name = pass && pass->type != PASS_COMBINED ? pass->name.string() : "Combined";
   }
   if (test_file && !device_scene_->data.film.photon_compact) {
     const char *switch_pass = getenv("CYCLES_PHOTON_TEST_PREVIEW_SWITCH_PASS");
@@ -453,10 +492,11 @@ void PathTrace::update_photon_cache_display(const RenderWork &work, const bool f
 
   PathTraceWork *aggregate = photon_replicas_ ? photon_reduce_work_.get() :
                                                 path_trace_works_.front().get();
-  if (!aggregate->copy_render_buffers_from_device()) {
+  if (!filtered_frame && !aggregate->copy_render_buffers_from_device()) {
     return;
   }
-  RenderBuffers *current = aggregate->get_render_buffers();
+  /* The device film has already been released for the post-filter refresh. */
+  RenderBuffers *current = filtered_frame ? nullptr : aggregate->get_render_buffers();
   const bool photon_phase = device_scene_->data.film.photon_compact;
   /* Map once: a pass switch may restore many stripes and tiles, but must not
    * upload the full display texture once for every individual region. */
@@ -488,7 +528,7 @@ void PathTrace::update_photon_cache_display(const RenderWork &work, const bool f
     }
   }
   vector<float> rgba;
-  if (!photon_phase && !photon_preview_display_initialized_) {
+  if (filtered_frame || (!photon_phase && !photon_preview_display_initialized_)) {
     /* Unrendered native tiles must still show the already-computed photon image.
      * Convert it in stripes rather than copying another full raw photon film. */
     if (full_buffer_state_->photons.find(photon_preview_filename_) !=
@@ -500,13 +540,15 @@ void PathTrace::update_photon_cache_display(const RenderWork &work, const bool f
         stripe.window_height = stripe.height;
         stripe.full_y += row;
         stripe.update_offset_stride();
-        if (!get_photon_preview_pixels(nullptr, stripe, false, name, rgba)) {
+        if (!get_photon_preview_pixels(nullptr, stripe, photon_phase, name, rgba)) {
           photon_preview_display_initialized_ = false;
           return;
         }
         write_photon_preview_pixels(stripe, rgba, mapped);
       }
     }
+  }
+  if (!photon_phase && !photon_preview_display_initialized_) {
     RenderBuffers previous(cpu_device_.get());
     for (const PhotonPreviewNativeTile &tile : photon_preview_tiles_) {
       previous.reset(tile.params);
@@ -525,11 +567,13 @@ void PathTrace::update_photon_cache_display(const RenderWork &work, const bool f
       write_photon_preview_pixels(tile.params, rgba, mapped);
     }
   }
-  if (!get_photon_preview_pixels(current, current->params, photon_phase, name, rgba)) {
-    photon_preview_display_initialized_ = false;
-    return;
+  if (current) {
+    if (!get_photon_preview_pixels(current, current->params, photon_phase, name, rgba)) {
+      photon_preview_display_initialized_ = false;
+      return;
+    }
+    write_photon_preview_pixels(current->params, rgba, mapped);
   }
-  write_photon_preview_pixels(current->params, rgba, mapped);
   photon_preview_display_initialized_ = true;
   if (test_file) {
     FILE *file = path_fopen(test_file, "wb");
@@ -540,16 +584,24 @@ void PathTrace::update_photon_cache_display(const RenderWork &work, const bool f
              file);
       fclose(file);
     }
-    const BufferParams &region = current->params;
+    const BufferParams &region = current ? current->params : photon_preview_params_;
+    float peak = 0.0f;
+    for (size_t i = 0; i < photon_preview_test_pixels_.size(); ++i) {
+      if ((i & 3) != 3) {
+        peak = max(peak, fabsf(photon_preview_test_pixels_[i]));
+      }
+    }
     fprintf(stderr,
-            "PHOTON_PREVIEW phase=%s sample=%d force=%d region=%d,%d,%d,%d\n",
+            "PHOTON_PREVIEW phase=%s sample=%d force=%d region=%d,%d,%d,%d filtered=%d peak=%g\n",
             photon_phase ? "photon" : "native",
             completed_buffer_samples_,
             int(force),
             region.full_x + region.window_x - photon_preview_params_.full_x,
             region.full_y + region.window_y - photon_preview_params_.full_y,
             region.window_width,
-            region.window_height);
+            region.window_height,
+            int(filtered_frame),
+            double(peak));
   }
 }
 

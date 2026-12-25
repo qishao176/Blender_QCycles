@@ -128,6 +128,7 @@ bool PathTraceWorkCPU::vcm_connect_batch(const VCMBatch &batch,
 
 void PathTraceWorkCPU::free_photon_detector_map()
 {
+  gaussian_detector_.free_memory();
   photon_detector_photons_.free_memory();
   photon_detector_hash_.free_memory();
   photon_detector_query_next_.free_memory();
@@ -141,6 +142,7 @@ void PathTraceWorkCPU::free_photon_detector_map()
 
 void PathTraceWorkCPU::bind_photon_detector_map(KernelPhotonCausticsCache &cache)
 {
+  cache.detector_gaussians = gaussian_detector_.empty() ? nullptr : gaussian_detector_.data();
   cache.detector_photons = photon_detector_photons_.empty() ? nullptr :
                                                               photon_detector_photons_.data();
   cache.detector_hash = photon_detector_hash_.empty() ? nullptr : photon_detector_hash_.data();
@@ -178,6 +180,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
     }
     photon_caustics_valid_ = false;
     photon_caustics_cache_ = {};
+    gaussian_surface_.free_memory();
     photon_caustics_.free_memory();
     photon_caustics_hash_.free_memory();
     free_photon_detector_map();
@@ -203,14 +206,14 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
   const uint capacity = uint(integrator.photon_caustics_count);
   const bool query_index = integrator.use_photon_query_index;
   const bool detector_query_index = query_index && integrator.num_lights > 1;
-  const bool collect_detector_crossings = !lpe_query_active() && photon_receiver_pass_requested();
   const float radius = max(integrator.photon_caustics_radius, 1.0e-6f);
   const int update_interval = max(integrator.photon_caustics_update_interval, 1);
   const uint round = uint(start_sample / update_interval);
   const bool path_filter = integrator.photon_reconstruction_filter &
                            PHOTON_RECONSTRUCTION_FILTER_PATH;
   const uint event_stride = (lpe_query_active() || device_scene_->data.film.lpe_state_count ||
-                             device_scene_->data.film.lpe_photon_count || path_filter) ?
+                             device_scene_->data.film.lpe_photon_count || path_filter ||
+                             integrator.use_gaussian_surface_density) ?
                                 uint(max(integrator.max_bounce, 1) +
                                      integrator.transparent_max_bounce) :
                                 0;
@@ -220,8 +223,8 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       photon_caustics_requested_count_ == integrator.photon_caustics_count &&
       photon_caustics_round_ == round && photon_caustics_update_interval_ == update_interval &&
       photon_caustics_cache_.capacity == capacity && photon_caustics_cache_.radius == radius &&
-      photon_caustics_cache_.collect_detector_crossings == collect_detector_crossings &&
       bool(photon_caustics_cache_.query_hash) == query_index &&
+      bool(photon_caustics_cache_.gaussians) == bool(integrator.use_gaussian_surface_density) &&
       photon_caustics_cache_.event_stride == event_stride)
   {
     /* Thread globals are recreated for every batch in PathTrace::render. A batch may also split
@@ -333,6 +336,12 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
     }
     photon_guide_reset_ = false;
     photon_caustics_.resize(capacity);
+    if (integrator.use_gaussian_surface_density) {
+      gaussian_surface_.resize(capacity);
+    }
+    else {
+      gaussian_surface_.free_memory();
+    }
     if (integrator.use_photon_cell_statistics) {
       photon_cell_statistics_.resize(hash_size + 1);
     }
@@ -340,7 +349,9 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       photon_cell_statistics_.free_memory();
     }
     photon_caustics_hash_.resize(hash_size);
-    if (!collect_detector_crossings ||
+    /* Explicit receivers also feed Combined. Crossing storage is allocated lazily
+     * on the first actual hit, independent of auxiliary pass selection. */
+    if (bool(photon_caustics_cache_.gaussians) != bool(integrator.use_gaussian_surface_density) ||
         photon_caustics_revision_ != device_scene_->photon_caustics_revision ||
         photon_detector_hash_.size() != (detector_query_index ? 2u : 1u) * hash_size)
     {
@@ -365,7 +376,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
     else {
       photon_caustics_pilot_footprints_.free_memory();
     }
-    if (integrator.use_photon_adaptive_radius) {
+    if (integrator.use_photon_adaptive_radius || integrator.use_gaussian_surface_density) {
       photon_caustics_stored_indices_.resize(capacity);
     }
     else {
@@ -401,12 +412,12 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
 
   KernelPhotonCausticsCache cache = {};
   cache.photons = photon_caustics_.data();
+  cache.gaussians = gaussian_surface_.empty() ? nullptr : gaussian_surface_.data();
   cache.cell_statistics = photon_cell_statistics_.empty() ? nullptr :
                                                             photon_cell_statistics_.data();
   cache.hash = photon_caustics_hash_.data();
   bind_photon_detector_map(cache);
   cache.emission_capacity = capacity;
-  cache.collect_detector_crossings = collect_detector_crossings;
   cache.query_hash = photon_caustics_query_hash_.empty() ? nullptr :
                                                         photon_caustics_query_hash_.data();
   cache.query_next = photon_caustics_query_next_.empty() ? nullptr :
@@ -431,6 +442,8 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
   /* The absolute sample range determines the round, independent of scheduler batch boundaries.
    * Power remains normalized per map; the camera film averages the independent map estimates. */
   cache.iteration = hash_uint2(round, photon_sampling_seed());
+  cache.gaussian_generation = hash_uint2(uint(device_scene_->photon_caustics_revision),
+                                         cache.iteration);
   cache.wavelength_random = getenv("CYCLES_PHOTON_WAVELENGTH_LEGACY") ?
                                 hash_uint2_to_float(cache.iteration, 0xa54ff53au) :
                                 photon_caustics_wavelength_random(round, photon_sampling_seed());
@@ -498,6 +511,9 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
         try {
           const uint slots = photon_detector_allocation_size(crossings);
           photon_detector_photons_.resize(slots);
+          if (integrator.use_gaussian_surface_density) {
+            gaussian_detector_.resize(slots);
+          }
           photon_detector_hash_.resize((detector_query_index ? 2u : 1u) * hash_size);
           if (detector_query_index) {
             photon_detector_query_next_.resize(slots);
@@ -537,7 +553,29 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
         photon_area_guide_statistics_[i].x += photon_area_guide_round_statistics_[i].x;
         photon_area_guide_statistics_[i].y += photon_area_guide_round_statistics_[i].y;
       }
-      if (integrator.use_photon_adaptive_radius) {
+      if (integrator.use_gaussian_surface_density) {
+        /* Finish the near cells before incrementally extending sparse fits.
+         * Neither phase publishes a partial generation to camera workers. */
+        for (int extend = 0; extend < 2; ++extend) {
+          parallel_for(uint(0), physical_records + crossings, [&](uint stored_index) {
+            if (!is_cancel_requested()) {
+              ThreadKernelGlobalsCPU *kg = kernel_thread_globals_get(*kernel_thread_globals_);
+              kernels_.integrator_gaussian_surface_build(kg, stored_index, extend);
+            }
+          });
+          if (is_cancel_requested()) {
+            return false;
+          }
+        }
+        LOG_DEBUG << "CPU Gaussian surface build: generation " << cache.gaussian_generation
+                  << ", frame " << integrator.gaussian_surface_frame << ", round " << round
+                  << ", records " << physical_records << ", crossings " << crossings
+                  << ", bytes " << (gaussian_surface_.size() + gaussian_detector_.size()) *
+                                        sizeof(KernelGaussianSurface)
+                  << ", invalid wavelengths "
+                  << photon_caustics_count_[PHOTON_GAUSSIAN_INVALID_WAVELENGTH];
+      }
+      else if (integrator.use_photon_adaptive_radius) {
         const uint records = physical_records + crossings;
         if (cache.cell_statistics) {
           std::fill(photon_detector_cell_statistics_.begin(),
@@ -576,6 +614,7 @@ bool PathTraceWorkCPU::build_photon_caustics(const int start_sample)
       const uint stored_records = photon_caustics_count_[PHOTON_MAP_STORED];
       const size_t photon_record_bytes = photon_caustics_.size() * sizeof(KernelPhotonCaustic);
       const size_t photon_aux_bytes =
+          (gaussian_surface_.size() + gaussian_detector_.size()) * sizeof(KernelGaussianSurface) +
           photon_caustics_hash_.size() * sizeof(uint) +
           photon_caustics_query_hash_.size() * sizeof(uint) +
           photon_caustics_query_next_.size() * sizeof(uint) +

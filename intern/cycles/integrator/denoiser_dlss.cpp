@@ -199,6 +199,24 @@ bool DLSSDenoiser::is_device_supported(const DeviceInfo &device)
   }
 }
 
+void DLSSDenoiser::set_preview_path_settings(const KernelIntegrator &integrator)
+{
+  /* Disabled footprints share the original history policy. A new photon round, frame or
+   * camera transform alone must not flush the realtime motion history. */
+  const bool enabled = integrator.use_gaussian_surface_density;
+  const float support = enabled ? integrator.gaussian_surface_support : 0.0f;
+  const int neighbors = enabled ? integrator.gaussian_surface_neighbors : 0;
+  const bool far_origin = integrator.use_far_origin_precision;
+  if (support != preview_gaussian_support_ || neighbors != preview_gaussian_neighbors_ ||
+      far_origin != preview_far_origin_precision_)
+  {
+    preview_far_origin_precision_ = far_origin;
+    preview_gaussian_support_ = support;
+    preview_gaussian_neighbors_ = neighbors;
+    preview_path_settings_changed_ = true;
+  }
+}
+
 bool DLSSDenoiser::reconstruct_preview(const BufferParams &src,
                                        const BufferParams &dst,
                                        RenderBuffers *buffers,
@@ -225,7 +243,7 @@ bool DLSSDenoiser::reconstruct_film(RenderBuffers &film,
 {
   const BufferParams &src = film.params;
   const BufferPass *input_buffer_pass = input_pass == "Combined" ?
-                                            src.find_pass(PASS_COMBINED, PassMode::NOISY) :
+                                            src.get_actual_display_pass(PASS_COMBINED, PassMode::NOISY) :
                                             src.find_pass(input_pass);
   if (input_pass != "Combined" &&
       (!input_buffer_pass || input_buffer_pass->mode != PassMode::NOISY ||
@@ -251,8 +269,7 @@ bool DLSSDenoiser::reconstruct_film(RenderBuffers &film,
       src.get_pass_offset(PASS_COMBINED, PassMode::DENOISED) == PASS_UNUSED ||
       !input_buffer_pass || input_buffer_pass->mode != PassMode::NOISY ||
       input_buffer_pass->offset == PASS_UNUSED ||
-      (input_pass != "Combined" && input_buffer_pass->get_info().num_components != 3) ||
-      (input_pass == "Combined" && get_actual_display_pass_type(src) != PASS_COMBINED))
+      (input_pass != "Combined" && input_buffer_pass->get_info().num_components != 3))
   {
     return false;
   }
@@ -365,12 +382,11 @@ bool DLSSDenoiser::pack_layout(const BufferParams &src,
 {
   const BufferPass *output = src.find_pass(PASS_COMBINED, PassMode::DENOISED);
   const BufferPass *input_buffer_pass = input_pass == "Combined" ?
-                                            src.find_pass(PASS_COMBINED, PassMode::NOISY) :
+                                            src.get_actual_display_pass(PASS_COMBINED, PassMode::NOISY) :
                                             src.find_pass(input_pass);
   if (!output || output->offset == PASS_UNUSED || !input_buffer_pass ||
       input_buffer_pass->offset == PASS_UNUSED || input_buffer_pass->mode != PassMode::NOISY ||
-      (input_pass != "Combined" && input_buffer_pass->get_info().num_components != 3) ||
-      (input_pass == "Combined" && get_actual_display_pass_type(src) != PASS_COMBINED))
+      (input_pass != "Combined" && input_buffer_pass->get_info().num_components != 3))
   {
     return false;
   }
@@ -422,7 +438,7 @@ bool DLSSDenoiser::pack_layout(const BufferParams &src,
 bool DLSSDenoiser::reconstruct_tile(RenderBuffers &input,
                                    const int2 size,
                                    vector<float4> &rgba,
-                                   const bool continue_history,
+                                   const History history,
                                    const bool readback,
                                    const int resident_samples,
                                    const float2 jitter)
@@ -459,12 +475,12 @@ bool DLSSDenoiser::reconstruct_tile(RenderBuffers &input,
   }
   DenoiseContext context(denoiser_device_, settings, src, dst, &input,
                          max(1, src.samples), false, make_float2(0.0f));
-  if (!denoise_ensure(context) || !denoise_filter_guiding_preprocess(context)) {
+  if (!denoise_ensure(context) || !preprocess_guides(context, history != History::SAME_FRAME)) {
     return false;
   }
   denoise_color_read(context, pass);
   if (!denoise_filter_color_preprocess(context, pass) ||
-      !evaluate(context, pass, params_.dlss_progressive && !continue_history, jitter) ||
+      !evaluate(context, pass, history == History::RESET, jitter) ||
       !denoiser_queue_->synchronize())
   {
     return false;
@@ -707,6 +723,11 @@ bool DLSSDenoiser::denoise_filter_color_postprocess(const DenoiseContext &contex
 
 bool DLSSDenoiser::denoise_filter_guiding_preprocess(DenoiseContext &context)
 {
+  return preprocess_guides(context, true);
+}
+
+bool DLSSDenoiser::preprocess_guides(DenoiseContext &context, const bool use_motion)
+{
   const BufferParams &buffer_params = context.buffer_params;
 
   const int work_size = buffer_params.width * buffer_params.height;
@@ -715,10 +736,12 @@ bool DLSSDenoiser::denoise_filter_guiding_preprocess(DenoiseContext &context)
   const int pass_specular_albedo = context.buffer_params.get_pass_offset(
       PASS_DENOISING_SPECULAR_ALBEDO);
   const int pass_roughness = context.buffer_params.get_pass_offset(PASS_DENOISING_ROUGHNESS);
-  const int pass_backward_motion = context.buffer_params.get_pass_offset(
-      PASS_DENOISING_BACKWARD_MOTION);
-  const int pass_specular_motion = context.buffer_params.get_pass_offset(
-      PASS_DENOISING_SPECULAR_MOTION);
+  const int pass_backward_motion = use_motion ?
+                                       buffer_params.get_pass_offset(PASS_DENOISING_BACKWARD_MOTION) :
+                                       PASS_UNUSED;
+  const int pass_specular_motion = use_motion ?
+                                       buffer_params.get_pass_offset(PASS_DENOISING_SPECULAR_MOTION) :
+                                       PASS_UNUSED;
 
   const DeviceKernelArguments args(&tex_depth_.surface_handle,
                                    &tex_diffuse_albedo_.surface_handle,
@@ -774,7 +797,8 @@ bool DLSSDenoiser::evaluate(const DenoiseContext &context,
 
   const bool progressive = params_.dlss_progressive;
   const bool edited = preview_color_ != nullptr;
-  const bool reset = reset_history || edit_changed_ || previous_edited_ != edited;
+  const bool reset = reset_history || edit_changed_ || previous_edited_ != edited ||
+                     preview_path_settings_changed_;
   params->Set(NVSDK_NGX_Parameter_Reset, reset ? 1 : 0);
   params->Set(NVSDK_NGX_Parameter_Jitter_Offset_X, jitter.x);
   params->Set(NVSDK_NGX_Parameter_Jitter_Offset_Y, jitter.y);
@@ -810,6 +834,7 @@ bool DLSSDenoiser::evaluate(const DenoiseContext &context,
     set_error("DLSS Ray Reconstruction failed. Try increasing sampling density.");
     return false;
   }
+  preview_path_settings_changed_ = false;
   return true;
 }
 

@@ -414,6 +414,8 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
     const int cap = get_int(settings, "preview_samples");
     const int light = get_int(settings, "photon_caustics_samples");
     has_updates_ = separate != scene->integrator->get_photon_caustics_separate_sampling() ||
+                   get_int(settings, "photon_caustics_count") !=
+                       scene->integrator->get_photon_caustics_count() ||
                    independent != scene->integrator->get_photon_caustics_independent_samples() ||
                    (independent && (cap ? min(cap, light) : light) !=
                                        scene->integrator->get_photon_caustics_samples());
@@ -464,8 +466,13 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
                                 lpe_second_phase(*b_scene, preview, deep_output.needed(), &b_view_layer));
     }
     if (!lpe_error.empty()) {
-      progress.set_error("LPE: " + lpe_error);
-      return;
+      if (!b_v3d || !preview) {
+        progress.set_error("LPE: " + lpe_error);
+        return;
+      }
+      /* Discard all partial matcher state, but keep syncing the scene so editing
+       * the invalid graph never destroys the resident viewport session. */
+      lpe_graph = lpe_viewport_fallback(lpe_error);
     }
   }
 
@@ -546,7 +553,12 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   const bool dlss = background && !b_bake_target && !(b_engine->flag & blender::RE_ENGINE_PREVIEW) &&
                     !scene->film->get_use_deep_output() && use_dlss_render(*b_scene, &b_view_layer);
   const bool tiled = background && !dlss && get_boolean(cscene, "use_auto_tile");
-  const bool separate = !dlss && (tiled || get_boolean(cscene, "photon_caustics_separate_sampling"));
+  const bool photon_filter = background && !b_bake_target && !scene->film->get_use_deep_output() &&
+                             !(b_engine->flag & blender::RE_ENGINE_PREVIEW) &&
+                             get_enum_identifier(cscene, "caustics_method") == "PHOTON" &&
+                             get_boolean(cscene, "use_photon_denoising");
+  const bool separate = photon_filter || tiled ||
+                        (!dlss && get_boolean(cscene, "photon_caustics_separate_sampling"));
   int order = active_lt && background ? get_enum(cscene, "photon_cache_order") : 0;
   if (dlss) {
     order = 2;
@@ -583,11 +595,23 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
                                              get_float(cscene, "volume_step_rate");
   integrator->set_volume_step_rate(volume_step_rate);
 
+  integrator->set_use_far_origin_precision(get_boolean(cscene, "use_far_origin_precision"));
   integrator->set_caustics_reflective(get_boolean(cscene, "caustics_reflective"));
   integrator->set_caustics_refractive(get_boolean(cscene, "caustics_refractive"));
   const bool vcm = !(b_engine->flag & blender::RE_ENGINE_PREVIEW) &&
                    blender_scene_uses_vcm(*b_scene);
-  integrator->set_use_photon_caustics(!vcm && get_enum_identifier(cscene, "caustics_method") == "PHOTON");
+  const bool photon = !vcm && get_enum_identifier(cscene, "caustics_method") == "PHOTON";
+  const string footprint = get_enum_identifier(cscene, "photon_caustics_footprint");
+  const bool gaussian = photon && footprint == "GAUSSIAN_SURFACE_DENSITY";
+  /* Both methods transport the same light paths. Surface reconstruction and ownership
+   * of the camera prefix are selected separately from photon emission. */
+  integrator->set_use_photon_caustics(photon);
+  integrator->set_use_gaussian_surface_density(gaussian);
+  integrator->set_gaussian_surface_support(gaussian ? get_float(cscene, "gaussian_surface_support") :
+                                                      0.05f);
+  integrator->set_gaussian_surface_neighbors(gaussian ? get_int(cscene, "gaussian_surface_neighbors") :
+                                                        16);
+  integrator->set_gaussian_surface_frame(gaussian ? BKE_scene_frame_get(b_scene) : 0.0f);
   integrator->set_photon_caustics_count(get_int(cscene, "photon_caustics_count"));
   integrator->set_photon_caustics_gather_max(get_int(cscene, "photon_caustics_gather_max"));
   integrator->set_photon_caustics_update_interval(get_int(cscene, "photon_caustics_update_interval"));
@@ -635,8 +659,7 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   integrator->set_photon_caustics_samples(viewport_limit > 0 ?
                                               min(light_samples, viewport_limit) :
                                               light_samples);
-  integrator->set_photon_caustics_differentials(get_enum(cscene, "photon_caustics_footprint") ==
-                                                1);
+  integrator->set_photon_caustics_differentials(footprint == "DIFFERENTIAL");
   integrator->set_use_photon_spectral_differentials(
       get_boolean(cscene, "use_photon_spectral_differentials"));
   integrator->set_photon_caustics_min_radius(get_float(cscene, "photon_caustics_min_radius"));
@@ -742,8 +765,8 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
     integrator->set_adaptive_min_samples(get_int(cscene, "preview_adaptive_min_samples"));
   }
   else {
-    samples = get_int(cscene, "samples");
-    use_adaptive_sampling = !scene->dscene.light_tracing_paths &&
+    samples = get_int(cscene, dlss ? "dlss_animation_first_samples" : "samples");
+    use_adaptive_sampling = !dlss && !scene->dscene.light_tracing_paths &&
                             RNA_boolean_get(&cscene, "use_adaptive_sampling");
     integrator->set_use_adaptive_sampling(use_adaptive_sampling);
     integrator->set_adaptive_threshold(get_float(cscene, "adaptive_threshold"));
@@ -1328,6 +1351,25 @@ void BlenderSync::sync_render_passes(blender::RenderLayer &b_rlay,
     lightgroup_index++;
   }
 
+  /* Diagnostics are named passes, independent of user shader AOVs. */
+  blender::PointerRNA scene_rna_ptr = RNA_id_pointer_create(&b_scene->id);
+  blender::PointerRNA gaussian_settings = RNA_pointer_get(&scene_rna_ptr, "cycles");
+  blender::PointerRNA layer_ptr = RNA_pointer_create_id_subdata(
+      b_scene->id, blender::RNA_ViewLayer, &b_view_layer);
+  blender::PointerRNA layer_settings = RNA_pointer_get(&layer_ptr, "cycles");
+  if (get_boolean(layer_settings, "use_pass_gaussian_surface") &&
+      get_enum_identifier(gaussian_settings, "caustics_method") == "PHOTON" &&
+      get_enum_identifier(gaussian_settings, "photon_caustics_footprint") ==
+          "GAUSSIAN_SURFACE_DENSITY")
+  {
+#define GAUSSIAN_SURFACE_PASS(member, label, type) \
+  if (available_passes.count(label) && !expected_passes.contains(label)) { \
+    pass_add(scene, type, label, PassMode::NOISY); \
+    expected_passes.insert(label); \
+  }
+#include "kernel/film/gaussian_surface_passes_template.h"
+  }
+
   /* Sync the passes that were defined in engine.py. */
   for (blender::RenderPass &b_pass : b_rlay.passes) {
     PassType pass_type = PASS_NONE;
@@ -1589,11 +1631,38 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
                       !(b_engine.depsgraph &&
                         get_deep_output_requirements(b_engine, *b_engine.depsgraph, false).needed());
     params.use_auto_tile = !dlss && get_boolean(cscene, "use_auto_tile");
-    if (dlss) {
-      params.use_photon_cache = false;
-      params.photon_order = SessionParams::PhotonOrder::SIMULTANEOUS;
+    params.photon_denoise = !(b_engine.flag & blender::RE_ENGINE_PREVIEW) &&
+                            get_enum_identifier(cscene, "caustics_method") == "PHOTON" &&
+                            get_boolean(cscene, "use_photon_denoising") &&
+                            !(b_engine.depsgraph &&
+                              get_deep_output_requirements(b_engine, *b_engine.depsgraph, false).needed());
+    if (params.photon_denoise) {
+      const string method = get_enum_identifier(cscene, "photon_denoising_method");
+      if (method == "OPTIX") {
+        params.photon_denoiser = DENOISER_OPTIX;
+      }
+      else if (method == "OPENIMAGEDENOISE") {
+        params.photon_denoiser = DENOISER_OPENIMAGEDENOISE;
+      }
+      if (method == "RGB" || method == "OPTIX") {
+        params.photon_denoise_strength = clamp(get_int(cscene, "photon_denoising_strength"), 1, 8);
+      }
     }
-    else if (params.use_auto_tile && params.photon_order == SessionParams::PhotonOrder::SIMULTANEOUS) {
+    params.photon_denoise_passes = params.photon_denoise &&
+                                   get_boolean(cscene, "use_photon_pass_denoising");
+    params.use_photon_cache |= params.photon_denoise;
+    if (dlss) {
+      if (Denoiser::is_device_supported(DENOISER_DLSS, params.denoise_device)) {
+        params.samples = get_int(cscene, "dlss_animation_first_samples");
+      }
+      /* Independent photons must remain outside the camera reconstruction. */
+      if (!params.photon_denoise) {
+        params.use_photon_cache = false;
+        params.photon_order = SessionParams::PhotonOrder::SIMULTANEOUS;
+      }
+    }
+    if ((params.use_auto_tile || params.photon_denoise) &&
+             params.photon_order == SessionParams::PhotonOrder::SIMULTANEOUS) {
       params.photon_order = SessionParams::PhotonOrder::BEFORE;
     }
     params.tile_size = max(get_int(cscene, "tile_size"), 8);

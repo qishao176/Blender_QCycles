@@ -5,7 +5,7 @@
 #pragma once
 
 #include "kernel/globals.h"
-#include "kernel/tables.h"
+#include "kernel/sample/wavelength.h"
 
 #include "util/types_spectrum.h"
 
@@ -73,25 +73,10 @@ ccl_device_inline float3 wavelength_to_rgb_d65(KernelGlobals kg, const float lam
   return xyz_to_rgb(kg, xyz * CIE_D65_NORMALIZATION);
 }
 
-/* Sample wavelength in um.
- * See `intern/cycles/app/cie_d65_luminance_fit.py` for the fitting. */
+/* Preserve the native endpoint policy for existing shader and path samples. */
 ccl_device_inline float sample_wavelength(float rand, ccl_private float *prob = nullptr)
 {
-  constexpr float a = 21.71348444564851f;
-  constexpr float x0 = 0.5554867905834258f;
-  constexpr float y0 = 0.021659159132699574f;
-  constexpr float N = 0.9707633294863183f;
-
-  rand = N * rand + y0;
-
-  if (prob) {
-    /* The derivative of F(x) = 1/(1+e^-(a(x-x0))) is F'(x) = a * F(x) * (1 - F(x)). */
-    *prob = a * rand * (1.0f - rand);
-    /* Normalization */
-    *prob *= (WAVELENGTH_CIE_MAX - WAVELENGTH_CIE_MIN) / N;
-  }
-
-  const float wavelength = -fast_logf(1.0f / rand - 1.0f) / a + x0;
+  const float wavelength = sample_wavelength_unclamped(rand, prob);
   return clamp(wavelength, WAVELENGTH_CIE_MIN, WAVELENGTH_CIE_MAX);
 }
 #endif

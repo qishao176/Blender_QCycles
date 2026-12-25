@@ -12,20 +12,20 @@ from bpy.app.translations import pgettext_tip as tip_
 
 
 class CYCLES_OT_prewarm_optix_cache(Operator):
-    """Prewarm built-in Cycles OptiX render kernels and denoisers in the configured driver caches. """ \
+    """QCycles: Prewarm built-in Cycles OptiX render kernels and denoisers in the configured driver caches. """ \
         """Runs synchronously without rendering a scene. Excludes OSL shaders and custom OSL cameras"""
     bl_idname = "cycles.prewarm_optix_cache"
     bl_label = "Prewarm OptiX Render Kernels"
 
     cpu_threads: IntProperty(
         name="CPU Threads",
-        description="Compilation threads per device. Negative values reserve that many logical "
+        description="QCycles: Compilation threads per device. Negative values reserve that many logical "
                     "CPUs, zero uses all available CPUs. Driver-managed compilation may differ",
         default=-2)
 
     device_id: StringProperty(
         name="Device ID",
-        description="Cycles OptiX device ID, or leave empty to warm all available OptiX devices")
+        description="QCycles: Cycles OptiX device ID, or leave empty to warm all available OptiX devices")
 
     def execute(self, context):
         import _cycles

@@ -45,12 +45,12 @@ assert sum(dev.use for dev in prefs.devices) == 1
 c.seed = int(seed)
 c.dlss_render_density = 50
 c.use_auto_tile = False
-c.samples = 2
+c.dlss_animation_first_samples = c.samples = 2
 r.resolution_x = r.resolution_y = 160
 assert bpy.ops.render.render() == {'FINISHED'}
 r.resolution_x = r.resolution_y = 1024
 for budget in budgets:
-    c.samples = int(budget)
+    c.dlss_animation_first_samples = c.samples = int(budget)
     assert c.samples >= batch
     tag = f'{mode}_{budget}_{seed}'
     dst = folder / (tag + '.exr')

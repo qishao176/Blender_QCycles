@@ -25,6 +25,7 @@ class AddPresetIntegrator(AddPresetBase, Operator):
         "cycles.transmission_bounces",
         "cycles.volume_bounces",
         "cycles.transparent_max_bounces",
+        "cycles.use_far_origin_precision",
         "cycles.caustics_reflective",
         "cycles.caustics_refractive",
         "cycles.blur_glossy",
@@ -36,8 +37,49 @@ class AddPresetIntegrator(AddPresetBase, Operator):
     preset_subdir = "cycles/integrator"
 
 
+def apply_photon_preset(cycles, preset):
+    """Apply a bundled photon preset without touching camera sampling or individual lights."""
+    fast = preset == 'FAST'
+    fog = preset == 'FOG'
+    cycles.photon_caustics_count = 16384 if fast else 65536
+    cycles.photon_caustics_update_interval = 1
+    cycles.use_photon_query_index = True
+    cycles.photon_caustics_separate_sampling = True
+    cycles.photon_caustics_sampling_budget = 'INDEPENDENT'
+    cycles.photon_caustics_samples = 512
+    cycles.photon_caustics_footprint = 'DIFFERENTIAL' if fog else 'GAUSSIAN_SURFACE_DENSITY'
+    cycles.gaussian_surface_support = 0.05
+    cycles.gaussian_surface_neighbors = 8 if fast else 16
+    cycles.use_photon_denoising = True
+    cycles.photon_denoising_method = 'OPTIX'
+    cycles.use_photon_pass_denoising = True
+    cycles.use_photon_spectral_differentials = True
+    cycles.photon_caustics_radius = 0.2 if fog else 0.02
+    cycles.photon_caustics_min_radius = 0.005
+    cycles.photon_caustics_gather_max = 0
+    cycles.photon_caustics_roughness_spread = 1.0
+    cycles.photon_caustics_scatter = 0.0
+    cycles.photon_caustics_differential_scatter = 0.0
+    cycles.photon_caustics_noise_strength = 0.0
+    cycles.photon_caustics_ellipse_noise_strength = 0.0
+    cycles.use_photon_adaptive_radius = not fast
+    cycles.photon_adaptive_neighbors = 16
+    cycles.photon_adaptive_max_scale = 2.0
+    cycles.photon_reconstruction_method = 'ELLIPSE_COVERAGE'
+    cycles.photon_reconstruction_pilot_scale = 4.0
+    cycles.use_photon_cell_statistics = True
+    cycles.use_photon_neural_bandwidth = False
+    cycles.photon_reconstruction_filter = 'LEGACY'
+    cycles.photon_reconstruction_normal_angle = 0.5235987901687622
+    cycles.use_photon_beam_continuity = True
+    cycles.use_photon_gradient_guard = True
+    cycles.photon_gradient_strength = 1.0
+    cycles.use_photon_guiding = True
+    cycles.use_photon_area_guiding = False
+
+
 class AddPresetPhoton(AddPresetBase, Operator):
-    '''Add a Photon Preset'''
+    '''QCycles: Add a Photon Preset'''
     bl_idname = "render.cycles_photon_preset_add"
     bl_label = "Add Photon Preset"
     preset_menu = "CYCLES_PT_photon_presets"
@@ -49,6 +91,12 @@ class AddPresetPhoton(AddPresetBase, Operator):
         "cycles.photon_caustics_sampling_budget",
         "cycles.photon_caustics_samples",
         "cycles.photon_caustics_footprint",
+        "cycles.use_photon_denoising",
+        "cycles.photon_denoising_method",
+        "cycles.photon_denoising_strength",
+        "cycles.use_photon_pass_denoising",
+        "cycles.gaussian_surface_support",
+        "cycles.gaussian_surface_neighbors",
         "cycles.use_photon_spectral_differentials",
         "cycles.photon_caustics_radius",
         "cycles.photon_caustics_min_radius",

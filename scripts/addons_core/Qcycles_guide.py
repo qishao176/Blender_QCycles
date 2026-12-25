@@ -72,6 +72,7 @@ class GuidePanel:
 class QCYCLES_OT_enable_cycles_gpu(bpy.types.Operator):
     bl_idname = "qcycles.enable_cycles_gpu"
     bl_label = "Switch to Cycles (GPU)"
+    bl_description = "QCycles: Enable Cycles and GPU rendering for this scene"
     bl_options = {'UNDO'}
 
     @classmethod
@@ -164,10 +165,6 @@ class QCYCLES_PT_dlss_render(GuidePanel, bpy.types.Panel):
     def draw(self, context):
         from cycles import ui
         ui.CYCLES_RENDER_PT_sampling_render_denoise.draw(self, context)
-        if context.scene.cycles.dlss_animation:
-            self.layout.label_multiline(
-                text="DLSS animation reuses history between consecutive frames. Camera cuts or large jumps should be rendered as separate segments",
-                icon='INFO')
 
 
 def _projection_notes(layout, *lines):
@@ -206,6 +203,13 @@ class CausticsPanel(GuidePanel):
 
 class PhotonPanel(CausticsPanel):
     methods = {'PHOTON'}
+    adaptive_reconstruction = False
+
+    @classmethod
+    def poll(cls, context):
+        return (super().poll(context) and
+                (not cls.adaptive_reconstruction or
+                 context.scene.cycles.photon_caustics_footprint != 'GAUSSIAN_SURFACE_DENSITY'))
 
 
 class ProjectionPanel(CausticsPanel):
@@ -390,10 +394,18 @@ class GZGUIDE_PT_sampling_help(PhotonHelpPanel, bpy.types.Panel):
 class GZGUIDE_PT_schedule_help(PhotonHelpPanel, bpy.types.Panel):
     bl_parent_id = "GZGUIDE_PT_photon_schedule"
     topics = (
-        ("use_photon_cache",
-         "Tiled renders automatically share one full-frame caustic pass. Its result is compressed before reuse. Untiled photon renders can disable caching. Deep output retains combined sampling."),
         ("photon_cache_order",
-         "Before Sampling shows caustics first. After Sampling shows ordinary lighting first. Simultaneous interleaves both estimators when tiling is off. With tiling on, the full-frame caustic cache is built once before the tiles use it."),
+         "Choose when to compute photons relative to scene sampling. Simultaneous alternates the two and requires both tiling and photon denoising to be off."),
+        ("use_photon_cache",
+         "Tiling and photon denoising each require a full-frame cache. Deep output keeps combined sampling."),
+        ("use_photon_denoising",
+         "When enabled, filter photons once and add them after scene denoising. When disabled, denoise them with the scene if enabled. Noisy Image retains the original photons."),
+        ("photon_denoising_method",
+         "OptiX filters photons on NVIDIA GPUs. OpenImageDenoise uses the CPU. RGB Color Noise reduces blotches. Preserve Hue filters intensity only."),
+        ("photon_denoising_strength",
+         "OptiX uses adaptive blending at levels 1 to 7. Level 5 protects color bands and 8 uses the full result. Higher RGB levels add filter steps."),
+        ("use_photon_pass_denoising",
+         "Apply the same filter gains to the photon contributions in Caustics, light groups and LPE. Leave this off for raw passes."),
         ("use_auto_tile",
          "Photon and Light Tracing caustics are computed once for the full frame, compressed, and reused by native tiles. DLSS disables tiling because it needs one full-frame history."),
         ("deep_photon_samples",
@@ -402,6 +414,7 @@ class GZGUIDE_PT_schedule_help(PhotonHelpPanel, bpy.types.Panel):
 
 
 class GZGUIDE_PT_reconstruction_help(PhotonHelpPanel, bpy.types.Panel):
+    adaptive_reconstruction = True
     bl_parent_id = "GZGUIDE_PT_photon_adaptive_reconstruction"
     topics = (
         ("use_photon_adaptive_radius",
@@ -424,7 +437,7 @@ class GZGUIDE_PT_reconstruction_help(PhotonHelpPanel, bpy.types.Panel):
         ("use_photon_cell_statistics",
          "Available for Adaptive Ellipse Multiplier above a statistical multiplier of 1. Cell density narrows the search in dense regions. The search expands again when it finds too few compatible photons."),
         ("use_photon_neural_bandwidth",
-         "Use a small pretrained network to refine surface photon width from local coverage, ellipse shape and dispersion"),
+         "QCycles: Use a small pretrained network to refine surface photon width from local coverage, ellipse shape and dispersion"),
         ("use_photon_neighbor_selection",
          "Adaptive Ellipse Multiplier can sample neighboring photons to estimate overlap, weighting by selection probability. Dense regions need fewer detailed evaluations, with some variation in estimated radius.",
          "Selection only affects reconstruction statistics. Each photon keeps its original path for caustics, LPEs and light groups."),
@@ -476,6 +489,22 @@ class GZGUIDE_PT_footprint_help(PhotonHelpPanel, bpy.types.Panel):
     )
 
 
+    def draw(self, context):
+        settings = context.scene.cycles
+        if settings.photon_caustics_footprint != 'GAUSSIAN_SURFACE_DENSITY':
+            _property_help(self.layout, settings, self.topics)
+            return
+        for name in ('photon_caustics_footprint', 'gaussian_surface_support',
+                     'gaussian_surface_neighbors', 'caustics_volume_spread', 'use_pass_gaussian_surface'):
+            owner = context.view_layer.cycles if name == 'use_pass_gaussian_surface' else settings
+            prop = owner.bl_rna.properties[name]
+            body = _section(self.layout, name, prop.name, text_ctxt=prop.translation_context)
+            if body:
+                description = (prop.enum_items[settings.photon_caustics_footprint].description
+                               if name == 'photon_caustics_footprint' else prop.description)
+                body.label_multiline(text=description, text_ctxt=prop.translation_context)
+
+
 class GZGUIDE_PT_guiding_help(PhotonHelpPanel, bpy.types.Panel):
     bl_parent_id = "GZGUIDE_PT_photon_guiding"
     topics = (
@@ -491,12 +520,13 @@ class GZGUIDE_PT_guiding_help(PhotonHelpPanel, bpy.types.Panel):
 
 
 class GZGUIDE_PT_photon_schedule(PhotonPanel, bpy.types.Panel):
-    bl_label = "Photon Cache and Calculation Order"
+    bl_label = "Photon Rendering and Denoising"
+    bl_translation_context = "CyclesPhotonCaustics"
 
     def draw(self, context):
-        from cycles.ui import draw_photon_cache_settings, photon_caustics_uses_deep_output
+        from cycles.ui import CYCLES_RENDER_PT_photon_schedule, photon_caustics_uses_deep_output
         scene = context.scene
-        draw_photon_cache_settings(self.layout, scene)
+        CYCLES_RENDER_PT_photon_schedule.draw(self, context)
         if scene.cycles.deep_simple_mode and photon_caustics_uses_deep_output(scene):
             self.layout.prop(scene.cycles, "deep_photon_samples")
 
@@ -512,6 +542,7 @@ class GZGUIDE_PT_lpe(GuidePanel, bpy.types.Panel):
               closed=False)
         _help(layout, "segment", "Filter Events on a Light Path",
               "Use Path Event Count as the parent filter, then choose Exact Count or At Least Once.",
+              "Photon counts events from the light through the receiver. Use Caustics to include later bounces toward the camera.",
               "Scattering to Camera checks every step after the last selected object or material. Allow Direct View includes the original path. Require Further Scattering excludes it.")
         _help(layout, "viewer", "Preview a Light Path",
               "Ctrl-Shift-click a node to connect the viewer.", "The rendered viewport shows the contribution from the selected socket.")
@@ -800,7 +831,7 @@ def _guide_view_layer(context):
 class QCYCLES_OT_guide_select_view_layer(bpy.types.Operator):
     bl_idname = "qcycles.guide_select_view_layer"
     bl_label = "Select View Layer"
-    bl_description = "Choose the view layer to edit in the QCycles guide"
+    bl_description = "QCycles: Choose the view layer to edit in the QCycles guide"
     bl_options = {'INTERNAL'}
 
     layer_name: StringProperty(options={'SKIP_SAVE'})
@@ -891,7 +922,7 @@ def register():
     from cycles import ui
 
     bpy.types.Scene.gz_guide_use_photons = BoolProperty(
-        name="Enable Photon Caustics", description="Enable photon caustics or switch back to MNEE",
+        name="Enable Photon Caustics", description="QCycles: Enable photon caustics or switch back to MNEE",
         get=_photon_get, set=_photon_set, options={'SKIP_SAVE'})
     # Use exactly the native renderer controls, including presets and availability checks.
     classes = list(_CLASSES)
@@ -899,11 +930,15 @@ def register():
                    ui.CYCLES_RENDER_PT_photon_adaptive_reconstruction, ui.CYCLES_RENDER_PT_photon_guiding):
         attrs = dict(__module__=__name__, bl_label=native.bl_label,
                      bl_translation_context=native.bl_translation_context, draw=native.draw)
+        if native is ui.CYCLES_RENDER_PT_photon_adaptive_reconstruction:
+            attrs['adaptive_reconstruction'] = True
         if 'draw_header_preset' in native.__dict__:
             attrs['draw_header_preset'] = native.draw_header_preset
         classes.append(type(native.__name__.replace('CYCLES_RENDER_', 'GZGUIDE_'),
                             (PhotonPanel, bpy.types.Panel), attrs))
-    classes.extend((GZGUIDE_PT_photon_schedule, GZGUIDE_PT_sampling_help, GZGUIDE_PT_footprint_help,
+        if native is ui.CYCLES_RENDER_PT_photon_sampling:
+            classes.append(GZGUIDE_PT_photon_schedule)
+    classes.extend((GZGUIDE_PT_sampling_help, GZGUIDE_PT_footprint_help,
                     GZGUIDE_PT_reconstruction_help, GZGUIDE_PT_guiding_help, GZGUIDE_PT_schedule_help,
                     GZGUIDE_PT_projection_sampling, GZGUIDE_PT_projection_footprint,
                     GZGUIDE_PT_projection_guiding, GZGUIDE_PT_projection_schedule, GZGUIDE_PT_photon_sources))

@@ -42,6 +42,8 @@ class CPUKernels {
   IntegratorPhotonCausticsFunction integrator_photon_caustics_emit;
   CPUKernelFunction<void (*)(const ThreadKernelGlobalsCPU *, const uint)>
       integrator_photon_caustics_reconstruct;
+  CPUKernelFunction<void (*)(const ThreadKernelGlobalsCPU *, const uint, const int)>
+      integrator_gaussian_surface_build;
 
   CPUKernelFunction<void (*)(const ThreadKernelGlobalsCPU *, const uint)>
       integrator_photon_caustics_cells;

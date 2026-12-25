@@ -98449,56 +98449,56 @@ msgctxt "NodeTree"
 msgid "Light Path"
 msgstr "光路"
 
-msgid "Count events on the entire path or restrict every scattering step from the selection to the camera"
-msgstr "統計整條光路中的事件次數，或限定從選定位置到相機的每一次散射"
+msgid "QCycles: Count events on the selected path or restrict every scattering step from the selection to the camera"
+msgstr "QCycles: 統計選定光路中的事件次數，或限定從選定位置到相機的每一次散射"
 
 msgid "Path Event Count"
 msgstr "光路事件計數"
 
-msgid "Count the selected event anywhere between the light and camera, even when other events intervene"
-msgstr "統計燈光與相機之間的指定事件，允許中間夾有其他事件"
+msgid "QCycles: Count events from the light to the camera. For Photon, count up to and including the receiver"
+msgstr "QCycles: 統計從光源到相機的事件。光子插口只統計到光子記錄點，包含接收點本身"
 
 msgid "At Least Once"
 msgstr "至少一次"
 
-msgid "Require the event at least once anywhere along the selected path, allowing other events"
-msgstr "整條光路中至少出現一次指定事件，允許夾雜其他事件"
+msgid "QCycles: Require the event at least once anywhere along the selected path, allowing other events"
+msgstr "QCycles: 選定光路中至少出現一次指定事件，允許夾雜其他事件"
 
 msgid "Scattering to Camera"
 msgstr "到相機的連續散射"
 
-msgid "After the last selected object or material, every remaining scattering step toward the camera must match"
-msgstr "在最後一個選定物體或材質之後，朝向相機的每一步散射都必須符合條件"
+msgid "QCycles: After the last selected object or material, every remaining scattering step toward the camera must match"
+msgstr "QCycles: 在最後一個選定物體或材質之後，朝向相機的每一步散射都必須符合條件"
 
 msgid "Any Scattering"
 msgstr "任意散射"
 
-msgid "Allow a mixture of scattering event types"
-msgstr "允許混合不同類型的散射事件"
+msgid "QCycles: Allow a mixture of scattering event types"
+msgstr "QCycles: 允許混合不同類型的散射事件"
 
 msgid "Allow Direct View"
 msgstr "允許直達相機"
 
-msgid "Include paths that reach the camera directly, as well as paths with matching extra scattering"
-msgstr "允許選定光路直接到達相機，也允許繼續發生符合條件的散射"
+msgid "QCycles: Include paths that reach the camera directly, as well as paths with matching extra scattering"
+msgstr "QCycles: 允許選定光路直接到達相機，也允許繼續發生符合條件的散射"
 
 msgid "Require Further Scattering"
 msgstr "必須繼續散射"
 
-msgid "Exclude direct views. At least one scattering step must follow the selection and every step must match"
-msgstr "排除直達相機。選定光路之後必須至少再發生一次散射，且每一步都要符合條件"
+msgid "QCycles: Exclude direct views. At least one scattering step must follow the selection and every step must match"
+msgstr "QCycles: 排除直達相機。選定光路之後必須至少再發生一次散射，且每一步都要符合條件"
 
-msgid "Where to apply the event filter"
-msgstr "事件篩選的適用範圍"
+msgid "QCycles: Where to apply the event filter"
+msgstr "QCycles: 事件篩選的適用範圍"
 
-msgid "Scattering allowed at every step between the selection and the camera"
-msgstr "從選定光路到相機的每一步允許的散射類型"
+msgid "QCycles: Scattering allowed at every step between the selection and the camera"
+msgstr "QCycles: 從選定光路到相機的每一步允許的散射類型"
 
 msgid "Direct View"
 msgstr "直達相機"
 
-msgid "Whether the selection can reach the camera without further scattering"
-msgstr "選定光路能否不經額外散射直接到達相機"
+msgid "QCycles: Whether the selection can reach the camera without further scattering"
+msgstr "QCycles: 選定光路能否不經額外散射直接到達相機"
 
 msgid "Select View Layer"
 msgstr "選擇視圖層"
@@ -98507,8 +98507,8 @@ msgctxt "Operator"
 msgid "Select View Layer"
 msgstr "選擇視圖層"
 
-msgid "Choose the view layer to edit in the QCycles guide"
-msgstr "選擇在 QCycles 製作指南中編輯的視圖層"
+msgid "QCycles: Choose the view layer to edit in the QCycles guide"
+msgstr "QCycles: 選擇在 QCycles 製作指南中編輯的視圖層"
 
 msgid "Filter Events on a Light Path"
 msgstr "篩選光路事件"
@@ -98522,14 +98522,29 @@ msgstr "「到相機的連續散射」逐步檢查最後選定的物體或材質
 msgid "Exact Count"
 msgstr "指定次數"
 
-msgid "Match exactly this many occurrences on the entire path. Set zero to exclude the event"
-msgstr "整條光路中必須恰好出現指定次數。設為 0 表示排除該事件"
+msgid "QCycles: Match exactly this many occurrences on the selected path. Set zero to exclude the event"
+msgstr "QCycles: 選定光路中必須恰好出現指定次數。設為 0 表示排除該事件"
 
-msgid "How to test the number of events on the entire path"
-msgstr "如何檢查整條光路中的事件次數"
+msgid "QCycles: How to test the number of events on the selected path"
+msgstr "QCycles: 如何檢查選定光路中的事件次數"
 
 msgid "New outputs start empty. Connect a light to the spare input to create the first pass."
 msgstr "新建的輸出節點為空。將燈光連到空白輸入插口即可建立首個通道。"
 
 msgid "QCycles caustics, DLSS rendering, LPE light paths, materials, Deep EXR and motion blur"
 msgstr "QCycles 焦散、DLSS 渲染、LPE 光路、材質、Deep EXR 和運動模糊製作指南"
+
+msgid "After a focusing bounce, record the incident light on the first rough surface that can evaluate it. Turn this off to trace through rough glass. Ideal specular surfaces still pass the path on."
+msgstr "光子經過一次焦散反射或折射後，在首個能求值的粗糙面記錄入射光通量。關閉後，光子會在粗糙玻璃上繼續傳播。理想鏡面或折射面始終繼續追蹤。"
+
+msgid "For manual control, add Photon Capture / Transmission to the material with Add Shader. Capture Gain scales this hit. Transmission Gain controls the continuing photon. Use 1 for unchanged power, 0 to stop or -0.5 for 1.5 times the incoming power."
+msgstr "如需手動控制，用相加著色器把「光子捕獲／透過」接入材質。捕獲增益縮放目前位置的記錄。透過增益控制後續光子，1 保持原能量，0 停止傳播，-0.5 放大到入射能量的 1.5 倍。"
+
+msgid "QCycles: Exact number of occurrences on the selected path"
+msgstr "QCycles: 指定事件在選定光路中出現的確切次數"
+
+msgid "QCycles: Photon illumination including reflected, transmitted and indirect views. Event counts stop at the photon receiver, including the receiver itself"
+msgstr "QCycles: 光子照明包含鏡中、透過玻璃及間接看到的貢獻。事件只統計到光子記錄點，包含接收點本身"
+
+msgid "Photon counts events from the light through the receiver. Use Caustics to include later bounces toward the camera."
+msgstr "「光子」從光源計數到接收點，包含接收點。要把之後通往相機的反彈也算進去，請用總光照的「焦散」插口。"

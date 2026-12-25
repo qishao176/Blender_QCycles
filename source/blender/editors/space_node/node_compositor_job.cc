@@ -371,7 +371,7 @@ void NODE_OT_compositor_run(wmOperatorType *ot)
 {
   ot->name = "Run Compositor";
   ot->idname = "NODE_OT_compositor_run";
-  ot->description = "Composite the current render result and execute File Output nodes without rendering the scene again";
+  ot->description = "QCycles: Composite the current render result and execute File Output nodes without rendering the scene again";
   ot->poll = [](bContext *C) {
     const Scene *scene = CTX_data_scene(C);
     return scene &&

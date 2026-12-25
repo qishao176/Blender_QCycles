@@ -30,6 +30,15 @@ enum NodePhotonPath {
   NODE_PP_NUM_OUTPUTS,
 };
 
+/* Only the main photon surface evaluation supplies a destination. Camera, emission,
+ * differential, LT and other shader invocations cannot change the transport. */
+struct PhotonCapture {
+  float capture;
+  float transmission;
+  float refraction_boost;
+  bool refract;
+};
+
 struct PhotonShaderPath {
   float length, diffuse_length, glossy_length, reflection_length, transmission_length,
       volume_length;
@@ -38,6 +47,7 @@ struct PhotonShaderPath {
   int last_label;
   bool in_volume, emission;
   float3 origin;
+  ccl_private PhotonCapture *capture;
 };
 
 /* Class lengths describe distance following the corresponding surface event.

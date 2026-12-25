@@ -96,6 +96,13 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
 ccl_gpu_kernel_postfix
 
 ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
+    ccl_gpu_kernel_signature(integrator_gaussian_surface_build, const int extend)
+{
+  integrator_gaussian_surface_build(nullptr, ccl_gpu_global_id_x(), extend);
+}
+ccl_gpu_kernel_postfix
+
+ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
     ccl_gpu_kernel_signature(integrator_photon_caustics_reconstruct)
 {
   integrator_photon_caustics_reconstruct(nullptr, ccl_gpu_global_id_x());
@@ -1329,27 +1336,23 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
     surf2Dwrite(normal_roughness_value, normal_roughness_surface, x * sizeof(float4), y);
   }
 
-  /* Motion pass. */
+  /* Same-frame DLSS observations are stationary. Always overwrite both textures,
+   * including when the previous observation supplied animation motion. */
+  float2 motion_value = make_float2(0.0f, 0.0f);
   if (render_pass_motion != PASS_UNUSED) {
     const ccl_global float *motion_in = buffer + render_pass_motion;
-
-    float2 motion_value;
     motion_value.x = motion_in[0] * pixel_scale;
     motion_value.y = motion_in[1] * pixel_scale;
-
-    surf2Dwrite(motion_value, motion_surface, x * sizeof(float2), y);
   }
+  surf2Dwrite(motion_value, motion_surface, x * sizeof(float2), y);
 
-  /* Specular motion pass. */
+  float2 specular_motion_value = make_float2(0.0f, 0.0f);
   if (render_pass_specular_motion != PASS_UNUSED) {
     const ccl_global float *motion_in = buffer + render_pass_specular_motion;
-
-    float2 motion_value;
-    motion_value.x = motion_in[0] * pixel_scale;
-    motion_value.y = motion_in[1] * pixel_scale;
-
-    surf2Dwrite(motion_value, specular_motion_surface, x * sizeof(float2), y);
+    specular_motion_value.x = motion_in[0] * pixel_scale;
+    specular_motion_value.y = motion_in[1] * pixel_scale;
   }
+  surf2Dwrite(specular_motion_value, specular_motion_surface, x * sizeof(float2), y);
 #endif
 }
 ccl_gpu_kernel_postfix

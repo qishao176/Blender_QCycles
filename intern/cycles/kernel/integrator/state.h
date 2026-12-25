@@ -234,6 +234,9 @@ struct IntegratorStateGPU {
   bool gpu_guiding_training;
 
   /* Written by the photon prepass, read by camera surface shading. */
+  ccl_global KernelGaussianSurface *gaussian_surface;
+  ccl_global KernelGaussianSurface *gaussian_detector;
+  uint gaussian_generation;
   ccl_global KernelPhotonCaustic *photon_caustics;
   ccl_global uint *photon_caustics_hash;
   ccl_global KernelPhotonCaustic *photon_detector_photons;
@@ -246,7 +249,6 @@ struct IntegratorStateGPU {
   ccl_global uint *photon_detector_hash;
   ccl_global uint *photon_detector_query_next;
   uint photon_detector_capacity;
-  bool collect_detector_crossings;
   ccl_global uint *photon_caustics_query_hash;
   ccl_global uint *photon_caustics_query_next;
   ccl_global uint *photon_caustics_count;

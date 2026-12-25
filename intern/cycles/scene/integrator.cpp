@@ -120,9 +120,14 @@ NODE_DEFINE(Integrator)
               GUIDING_DIRECTIONAL_SAMPLING_TYPE_RIS);
   SOCKET_FLOAT(guiding_roughness_threshold, "Guiding Roughness Threshold", 0.05f);
 
+  SOCKET_BOOLEAN(use_far_origin_precision, "Far Origin Precision", false);
   SOCKET_BOOLEAN(caustics_reflective, "Reflective Caustics", true);
   SOCKET_BOOLEAN(caustics_refractive, "Refractive Caustics", true);
   SOCKET_BOOLEAN(use_photon_caustics, "Use Photon Caustics", false);
+  SOCKET_BOOLEAN(use_gaussian_surface_density, "3D Gaussian Surface Density", false);
+  SOCKET_FLOAT(gaussian_surface_support, "Maximum Gaussian Support", 0.05f);
+  SOCKET_INT(gaussian_surface_neighbors, "Gaussian Target Neighbors", 16);
+  SOCKET_FLOAT(gaussian_surface_frame, "Gaussian Surface Frame", 0.0f);
   SOCKET_INT(photon_caustics_count, "Photon Caustics Count", 65536);
   SOCKET_INT(photon_caustics_gather_max, "Photon Gather Limit", 0);
   SOCKET_INT(photon_caustics_update_interval, "Photon Caustics Update Interval", 1);
@@ -322,10 +327,17 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   kintegrator->volume_ray_marching = volume_ray_marching;
   kintegrator->volume_max_steps = volume_max_steps;
 
+  kintegrator->use_far_origin_precision = use_far_origin_precision;
   kintegrator->caustics_reflective = caustics_reflective;
   kintegrator->caustics_refractive = caustics_refractive;
   /* Scene device update validates the photon method after shaders, lights and geometry are
    * current. Do not overwrite its effective use_photon_caustics flag with the user preference. */
+  kintegrator->use_gaussian_surface_density = use_gaussian_surface_density;
+  kintegrator->gaussian_surface_support = isfinite_safe(gaussian_surface_support) ?
+                                             clamp(gaussian_surface_support, 1e-6f, 1e12f) :
+                                             0.05f;
+  kintegrator->gaussian_surface_neighbors = clamp(gaussian_surface_neighbors, 4, 128);
+  kintegrator->gaussian_surface_frame = gaussian_surface_frame;
   kintegrator->photon_caustics_count = clamp(photon_caustics_count, 1024, int(PHOTON_MAX_EMISSIONS));
   kintegrator->photon_caustics_gather_max = clamp(photon_caustics_gather_max, 0, 1 << 20);
   kintegrator->photon_caustics_update_interval = clamp(photon_caustics_update_interval, 1, 4096);
@@ -362,7 +374,8 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   kintegrator->photon_adaptive_max_scale = isfinite_safe(photon_adaptive_max_scale) ?
                                                clamp(photon_adaptive_max_scale, 1.0f, 4.0f) :
                                                2.0f;
-  kintegrator->use_photon_adaptive_radius = use_photon_adaptive_radius &&
+  kintegrator->use_photon_adaptive_radius = !use_gaussian_surface_density &&
+                                            use_photon_adaptive_radius &&
                                             kintegrator->photon_adaptive_max_scale > 1.0f;
   kintegrator->photon_reconstruction_method =
       kintegrator->use_photon_adaptive_radius ?
@@ -417,8 +430,9 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
       isfinite_safe(photon_caustics_ellipse_noise_strength) ?
           max(photon_caustics_ellipse_noise_strength, 0.0f) :
           0.25f;
-  kintegrator->photon_caustics_differentials = photon_caustics_differentials;
-  kintegrator->use_photon_spectral_differentials = photon_caustics_differentials &&
+  kintegrator->photon_caustics_differentials = !use_gaussian_surface_density &&
+                                              photon_caustics_differentials;
+  kintegrator->use_photon_spectral_differentials = kintegrator->photon_caustics_differentials &&
                                                    use_photon_spectral_differentials;
   kintegrator->photon_caustics_min_radius = clamp(
       (isfinite_safe(photon_caustics_min_radius) && photon_caustics_min_radius > 0.0f) ?

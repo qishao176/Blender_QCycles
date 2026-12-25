@@ -23,6 +23,7 @@ CPUKernels::CPUKernels()
       REGISTER_KERNEL(integrator_megakernel),
       REGISTER_KERNEL(integrator_photon_caustics_emit),
       REGISTER_KERNEL(integrator_photon_caustics_reconstruct),
+      REGISTER_KERNEL(integrator_gaussian_surface_build),
       REGISTER_KERNEL(integrator_photon_caustics_cells),
       /* Shader evaluation. */
       REGISTER_KERNEL(shader_eval_displace),

@@ -80,9 +80,14 @@ class Integrator : public Node {
   NODE_SOCKET_API(GuidingDirectionalSamplingType, guiding_directional_sampling_type);
   NODE_SOCKET_API(float, guiding_roughness_threshold);
 
+  NODE_SOCKET_API(bool, use_far_origin_precision)
   NODE_SOCKET_API(bool, caustics_reflective)
   NODE_SOCKET_API(bool, caustics_refractive)
   NODE_SOCKET_API(bool, use_photon_caustics)
+  NODE_SOCKET_API(bool, use_gaussian_surface_density)
+  NODE_SOCKET_API(float, gaussian_surface_support)
+  NODE_SOCKET_API(int, gaussian_surface_neighbors)
+  NODE_SOCKET_API(float, gaussian_surface_frame)
   NODE_SOCKET_API(int, photon_caustics_count)
   NODE_SOCKET_API(int, photon_caustics_gather_max)
   NODE_SOCKET_API(int, photon_caustics_update_interval)

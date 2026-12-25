@@ -274,7 +274,7 @@ const EnumPropertyItem rna_enum_curve_fit_method_items[] = {
 #define MEDIA_TYPE_ENUM_VIDEO {MEDIA_TYPE_VIDEO, "VIDEO", ICON_NONE, "Video", ""}
 #define MEDIA_TYPE_ENUM_DEEP_IMAGE \
   {MEDIA_TYPE_DEEP_IMAGE, "DEEP_EXR", ICON_NONE, "Deep EXR", \
-   "Save lighting samples with depth in a Deep EXR file"}
+   "QCycles: Save lighting samples with depth in a Deep EXR file"}
 
 static const EnumPropertyItem rna_enum_media_type_all_items[] = {
     MEDIA_TYPE_ENUM_IMAGE,
@@ -354,7 +354,7 @@ static const EnumPropertyItem rna_enum_media_type_file_output_items[] = {
    "DEEP_EXR", \
    0, \
    "Deep EXR (.exr)", \
-   "Output deep image with per-sample depth for compositing"},
+   "QCycles: Output deep image with per-sample depth for compositing"},
 
 #define R_IMF_ENUM_HDR \
   {R_IMF_IMTYPE_RADHDR, "HDR", 0, "Radiance HDR (.hdr)", "Output image in Radiance HDR format"},
@@ -5429,7 +5429,7 @@ static void rna_def_view_layer_lightgroup(BlenderRNA *brna)
       RNA_def_property_boolean_funcs(prop, pass.all_getter, nullptr);
     }
     RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-    RNA_def_property_ui_text(prop, pass.label, "Output this component for this light group");
+    RNA_def_property_ui_text(prop, pass.label, "QCycles: Output this component for this light group");
     RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, "rna_ViewLayer_pass_update");
   }
 }
@@ -5469,7 +5469,7 @@ void rna_def_view_layer_common(BlenderRNA *brna, StructRNA *srna, const bool sce
     RNA_def_property_struct_type(prop, "LPENodeTree");
     RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
     RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-    RNA_def_property_ui_text(prop, "LPE Node Tree", "Light path outputs for this view layer");
+    RNA_def_property_ui_text(prop, "LPE Node Tree", "QCycles: Light path outputs for this view layer");
     RNA_def_property_pointer_funcs(prop,
                                    nullptr,
                                    "rna_ViewLayer_lpe_node_tree_set",
@@ -7002,7 +7002,7 @@ static void rna_def_scene_image_format_data(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop,
       "Deep Merge Tolerance",
-      "Merge similar samples within this depth distance. Smaller values keep more samples.");
+      "QCycles: Merge similar samples within this depth distance. Smaller values keep more samples.");
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
   prop = RNA_def_property(srna, "deep_alpha_merge_tolerance", PROP_FLOAT, PROP_NONE);
@@ -7012,7 +7012,7 @@ static void rna_def_scene_image_format_data(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop,
       "Alpha Merge Tolerance",
-      "Merge similar samples within this alpha difference. Smaller values keep more samples.");
+      "QCycles: Merge similar samples within this alpha difference. Smaller values keep more samples.");
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
 #  ifdef WITH_IMAGE_OPENJPEG
@@ -7885,7 +7885,7 @@ static void rna_def_scene_render_data(BlenderRNA *brna)
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "scemode", R_COMP_MANUAL);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
-  RNA_def_property_ui_text(prop, "Auto Run", "Automatically composite after editing or rendering; disable to edit lighting before running the compositor");
+  RNA_def_property_ui_text(prop, "Auto Run", "QCycles: Automatically composite after editing or rendering; disable to edit lighting before running the compositor");
   RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, "rna_Scene_compositor_update");
 
   prop = RNA_def_property(srna, "use_sequencer", PROP_BOOLEAN, PROP_NONE);

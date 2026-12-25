@@ -9,6 +9,7 @@
 #include "kernel/integrator/path_state.h"
 #include "kernel/integrator/surface_shader.h"
 #include "kernel/integrator/photon_caustics.h"
+#include "kernel/integrator/gaussian_surface_density.h"
 #include "kernel/integrator/light_tracing.h"
 
 #include "kernel/film/data_passes.h"
@@ -27,6 +28,10 @@
 #include "kernel/integrator/shadow_linking.h"
 #include "kernel/integrator/subsurface.h"
 #include "kernel/integrator/volume_stack.h"
+
+#ifdef QCYCLES_SPARSE_VC_TEST
+#  include "kernel/integrator/sparse_vc.h"
+#endif
 
 #include "kernel/types.h"
 #include "kernel/util/caustics.h"
@@ -100,6 +105,9 @@ ccl_device_forceinline float3 integrate_surface_ray_offset(KernelGlobals kg,
 
   if (ray_triangle_intersect_self(local_ray_P, local_ray_D, verts)) {
     return ray_P;
+  }
+  if (kernel_data.integrator.use_far_origin_precision) {
+    return ray_offset_precision(ray_P, sd->Ng, ray_D);
   }
   return ray_offset(ray_P, sd->Ng);
 }
@@ -468,6 +476,11 @@ ccl_device
   {
     const float mis_weight = light_sample_mis_weight_nee(kg, ls.pdf, bsdf_pdf);
     bsdf_eval_mul(&bsdf_eval, light_shader_eval * ls.eval_fac / ls.pdf * mis_weight);
+#ifdef QCYCLES_SPARSE_VC_TEST
+    if (is_constant_light_shader) {
+      bsdf_eval_mul(&bsdf_eval, sparse_vc::nee(kg, state, *sd, ls));
+    }
+#endif
 
     /* Path termination for constant light shader. */
     if (is_constant_light_shader && !(kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_TREE)) {
@@ -590,7 +603,8 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
   if (CLOSURE_IS_BSSRDF(sc->type)) {
 #ifdef __PHOTON_CAUSTICS__
     if (photon_caustics_active(kg)) {
-      INTEGRATOR_STATE_WRITE(state, path, photon_caustics) = 0;
+      INTEGRATOR_STATE_WRITE(state, path, photon_caustics) =
+          INTEGRATOR_STATE(state, path, photon_caustics) & GAUSSIAN_PATH_MARKERS;
     }
 #endif
     const int label = subsurface_bounce(kg, state, sd, sc);
@@ -1057,6 +1071,9 @@ ccl_device int integrate_surface_with_shader(KernelGlobals kg,
 #endif
     /* Direct light. */
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_DIRECT_LIGHT);
+#ifdef QCYCLES_SPARSE_VC_TEST
+    sparse_vc::connect(kg, state, sd, render_buffer);
+#endif
     const ShaderEvalResult result = integrate_surface_direct_light<node_feature_mask>(
         kg, state, &sd, &rng_state);
     if (result == SHADER_EVAL_CACHE_MISS) {
@@ -1064,12 +1081,21 @@ ccl_device int integrate_surface_with_shader(KernelGlobals kg,
     }
 
 #ifdef __PHOTON_CAUSTICS__
-    /* World-space reconstruction is evaluated at indirect as well as primary vertices. */
-    if (receiver_sd && photon_caustics_detector_surface(&sd)) {
-      integrator_photon_caustics_gather<true>(kg, state, receiver_sd, render_buffer);
+    if (kernel_data.integrator.use_gaussian_surface_density) {
+      integrator_gaussian_surface_density(kg, state, &sd, receiver_sd, render_buffer);
     }
     else {
+      /* World-space reconstruction is evaluated at indirect as well as primary vertices. */
       integrator_photon_caustics_gather(kg, state, &sd, render_buffer);
+      if (receiver_sd && photon_caustics_detector_surface(&sd)) {
+        /* A material may contain a spatially masked capture. The regular map owns
+         * automatic rough deposits and the crossing map owns measurements only. */
+        integrator_photon_caustics_gather<true>(kg, state, receiver_sd, render_buffer);
+      }
+      else if ((sd.shader_flag & SD_HAS_PHOTON_CAPTURE) && !photon_caustics_detector_surface(&sd)) {
+        /* An opaque receiver can stop some incident paths and transmit others. */
+        integrator_photon_caustics_gather(kg, state, &sd, render_buffer, true);
+      }
     }
 #endif
 
@@ -1110,8 +1136,8 @@ ccl_device int integrate_surface_with_shader(KernelGlobals kg,
 }
 
 #if defined(__PHOTON_CAUSTICS__) && !(defined(__KERNEL_OPTIX__) && defined(__OSL__))
-/* OptiX photon emission uses SVM. Reserve a second closure array only for a
- * shader that uses the receiver socket.
+/* OptiX photon emission uses SVM. Reserve a second closure array only for an
+ * explicit photon capture shader.
  * Resolve its textures before ordinary lighting writes so cache misses are retryable. */
 template<uint64_t node_feature_mask>
 ccl_device_noinline int integrate_surface_with_photon_receiver(
@@ -1125,10 +1151,21 @@ ccl_device_noinline int integrate_surface_with_photon_receiver(
   dielectric_surface_setup<false>(kg, state, &receiver_sd);
   receiver_sd.runtime_flag |= SR_PHOTON_RECEIVER_EVAL;
   const auto visibility = INTEGRATOR_STATE(state, path, visibility);
-  surface_shader_eval<node_feature_mask & ~KERNEL_FEATURE_NODE_AOV>(
-      kg, state, &receiver_sd, nullptr, visibility, INTEGRATOR_STATE(state, path, flag));
-  if (receiver_sd.runtime_flag & SR_CACHE_MISS) {
-    return LABEL_CACHE_MISS;
+  if (sd.shader_flag & SD_HAS_PHOTON_RECEIVER_EVAL) {
+    surface_shader_eval<node_feature_mask & ~KERNEL_FEATURE_NODE_AOV>(
+        kg, state, &receiver_sd, nullptr, visibility, INTEGRATOR_STATE(state, path, flag));
+    if (receiver_sd.runtime_flag & SR_CACHE_MISS) {
+      return LABEL_CACHE_MISS;
+    }
+  }
+  else {
+    /* Default two-sided unit response. Each hemisphere contributes 1/pi.
+     * The additive capture does not change camera scattering or opacity. */
+    receiver_sd.num_closure = 0;
+    receiver_sd.num_closure_left = min(2, MAX_CLOSURE);
+    receiver_sd.closure_transparent_extinction = zero_spectrum();
+    bsdf_diffuse_setup(&receiver_sd, receiver_sd.Ng, one_spectrum());
+    bsdf_translucent_setup(&receiver_sd, receiver_sd.Ng, one_spectrum());
   }
   surface_shader_prepare_closures(kg, state, &receiver_sd, visibility);
   return integrate_surface_with_shader<node_feature_mask>(
@@ -1148,8 +1185,8 @@ ccl_device int integrate_surface(KernelGlobals kg,
   /* The ray-tracing variant only shades SD_HAS_RAYTRACE materials, which the photon
    * emitter cannot visit. Keep the second shader evaluation out of that device kernel. */
   if (!(node_feature_mask & KERNEL_FEATURE_NODE_RAYTRACE) &&
-      (sd.shader_flag & SD_HAS_PHOTON_RECEIVER_EVAL) && !covered_boundary &&
-      kernel_data.integrator.use_photon_caustics && !lpe_query_enabled(kg) &&
+      (sd.shader_flag & SD_HAS_PHOTON_CAPTURE) && !covered_boundary &&
+      kernel_data.integrator.use_photon_caustics &&
       (!(kernel_data.film.photon_segment_stride || kernel_data.film.photon_compact) ||
        path_state_photon_only(kg, state)) &&
       photon_caustics_cache(kg).detector_hash)

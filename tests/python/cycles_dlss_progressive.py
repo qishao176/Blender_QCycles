@@ -31,7 +31,7 @@ assert c.denoiser == 'DLSS'
 c.dlss_progressive = False
 assert c.denoiser == 'DLSS'
 c.use_denoising = True
-c.samples = 8
+c.dlss_animation_first_samples = c.samples = 8
 c.use_adaptive_sampling = False
 s.render.resolution_percentage = 100
 s.render.resolution_x = 640

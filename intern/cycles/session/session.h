@@ -14,6 +14,7 @@
 #include "session/cache_eviction.h"
 #include "session/tile.h"
 
+#include "util/map.h"
 #include "util/progress.h"
 #include "util/stats.h"
 #include "util/thread.h"
@@ -66,6 +67,11 @@ class SessionParams {
   int vcm_paths = 0;
   bool use_auto_tile;
   bool use_photon_cache;
+  bool photon_denoise = false;
+  DenoiserType photon_denoiser = DENOISER_NONE;
+  /* Positive values control RGB filter depth or adaptive OptiX blending. */
+  int photon_denoise_strength = 0;
+  bool photon_denoise_passes = false;
   enum class PhotonOrder { BEFORE, AFTER, SIMULTANEOUS };
   PhotonOrder photon_order;
   int tile_size;
@@ -114,6 +120,10 @@ class SessionParams {
              vcm_paths == params.vcm_paths &&
              threads == params.threads && use_profiling == params.use_profiling &&
              use_auto_tile == params.use_auto_tile && tile_size == params.tile_size &&
+             photon_denoise == params.photon_denoise &&
+             photon_denoiser == params.photon_denoiser &&
+             photon_denoise_strength == params.photon_denoise_strength &&
+             photon_denoise_passes == params.photon_denoise_passes &&
              use_photon_cache == params.use_photon_cache && photon_order == params.photon_order &&
              use_resolution_divider == params.use_resolution_divider &&
              deep_tile_budget_mb == params.deep_tile_budget_mb &&
@@ -164,6 +174,8 @@ class Session {
   std::atomic_uint64_t query_revision{0};
   enum class GPUQueryStatus { UNAVAILABLE, READY, READY_WITH_PHOTONS };
   std::atomic<GPUQueryStatus> gpu_query_status{GPUQueryStatus::UNAVAILABLE};
+  /* Native camera raster for a viewport reconstructed at a larger display size. */
+  std::atomic<int2> gpu_query_input_size{make_int2(0)};
   void queue_display_plan(std::function<bool()> update);
   bool lpe_display_update_requested_ = false;
   std::function<bool()> lpe_pending_display_plan_;
@@ -181,6 +193,7 @@ class Session {
 
   double get_estimated_remaining_time() const;
   PhotonViewportProbe get_photon_viewport_probe() const;
+  bool photon_memory_blocked() const;
 
   void device_free();
 
@@ -295,6 +308,17 @@ class Session {
   TileManager tile_manager_;
   BufferParams buffer_params_;
   int2 dlss_output_size_ = make_int2(0, 0);
+
+  /* Shutter motion samples span just the exposure. Keep frame transforms
+   * separately for the denoiser, indexed by stable instance ID. */
+  struct {
+    bool active = false;
+    bool reuse = false;
+    Transform world_to_camera;
+    ProjectionTransform world_to_raster;
+    map<uint, Transform> objects;
+  } dlss_shutter_;
+  void update_dlss_shutter_motion();
 
   /* Manages when image cache eviction happens. */
   CacheEvictionManager eviction_manager_;

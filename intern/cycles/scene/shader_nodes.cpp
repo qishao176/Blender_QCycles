@@ -3244,6 +3244,40 @@ void BackgroundNode::constant_fold(const ConstantFolder &folder)
   }
 }
 
+/* Photon path controls. No BSDF or closure storage on ordinary rays. */
+
+NODE_DEFINE(PhotonCaptureNode)
+{
+  NodeType *type = NodeType::add("photon_capture", create, NodeType::SHADER);
+  SOCKET_IN_FLOAT(capture_gain, "Capture Gain", 1.0f);
+  SOCKET_IN_FLOAT(transmission_gain, "Transmission Gain", 0.0f);
+  SOCKET_IN_INT(refract_photons, "Refract Photons", 0);
+  SOCKET_IN_FLOAT(refraction_boost, "Refraction Boost", 0.0f);
+  SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
+  SOCKET_OUT_CLOSURE(shader, "Shader");
+  return type;
+}
+
+PhotonCaptureNode::PhotonCaptureNode() : ShaderNode(get_node_type()) {}
+
+void PhotonCaptureNode::compile(SVMCompiler &compiler)
+{
+  compiler.add_node(this,
+                    NODE_PHOTON_CAPTURE,
+                    SVMNodePhotonCapture{
+                        .capture_gain = compiler.input_float("Capture Gain"),
+                        .transmission_gain = compiler.input_float("Transmission Gain"),
+                        .refract_photons = compiler.input_int("Refract Photons"),
+                        .refraction_boost = compiler.input_float("Refraction Boost"),
+                        .mix_weight_offset = compiler.closure_mix_weight_offset(),
+                    });
+}
+
+void PhotonCaptureNode::compile(OSLCompiler &compiler)
+{
+  compiler.add(this, "node_photon_capture");
+}
+
 /* Holdout Closure */
 
 NODE_DEFINE(HoldoutNode)

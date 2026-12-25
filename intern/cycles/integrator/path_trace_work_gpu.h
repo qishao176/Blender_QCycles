@@ -34,6 +34,18 @@ class PathTraceWorkGPU : public PathTraceWork {
 
   ~PathTraceWorkGPU() override;
   void alloc_work_memory() override;
+  void restore_photon_map() override
+  {
+    if (photon_map_released_) {
+      alloc_photon_caustics();
+      photon_map_released_ = false;
+    }
+  }
+  void release_photon_map() override
+  {
+    free_photon_records();
+    photon_map_released_ = true;
+  }
   void reset_lt_guides()
   {
     lt_guide_targets_.clear();
@@ -91,6 +103,15 @@ class PathTraceWorkGPU : public PathTraceWork {
   void alloc_integrator_sorting();
   void alloc_integrator_path_split();
   void alloc_photon_caustics(uint reserve = 0);
+  bool photon_map_released_ = false;
+  void free_photon_records();
+  bool fit_viewport_photon_map(uint round,
+                               uint event_stride,
+                               uint &capacity,
+                               uint &detectors,
+                               uint required,
+                               uint required_detectors,
+                               bool speculative = false);
   uint photon_batch_limit(uint emissions, uint event_stride) const;
   void free_photon_detector_map();
   bool resize_photon_detector_map(uint capacity);
@@ -200,6 +221,8 @@ class PathTraceWorkGPU : public PathTraceWork {
   double gpu_guiding_update_seconds_ = 0.0;
 
   /* Caustics prepass buffers, shared with camera shading for read-only gathers. */
+  device_only_memory<KernelGaussianSurface> gaussian_surface_;
+  device_only_memory<KernelGaussianSurface> gaussian_detector_;
   device_only_memory<KernelPhotonCaustic> photon_caustics_;
   device_only_memory<uint> photon_caustics_hash_;
   device_only_memory<KernelPhotonCaustic> photon_detector_photons_;

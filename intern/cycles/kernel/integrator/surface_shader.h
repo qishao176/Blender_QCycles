@@ -196,7 +196,7 @@ ccl_device_inline void surface_shader_prepare_closures(KernelGlobals kg,
 #ifdef __PHOTON_CAUSTICS__
       /* Keep the camera suffix consistent with the unblurred photon delta chain. */
       && !(kernel_data.integrator.use_photon_caustics &&
-           INTEGRATOR_STATE(state, path, photon_caustics))
+           (INTEGRATOR_STATE(state, path, photon_caustics) & ~GAUSSIAN_PATH_MARKERS))
 #endif
 #ifdef __MNEE__
       && !(INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_VALID)

@@ -152,6 +152,7 @@ def exr_format():
 def setup(side, spp, density, mode, seed):
     exr_format()
     r.resolution_x = r.resolution_y = side
+    c.dlss_animation_first_samples = spp
     c.samples, c.seed = spp, seed
     c.use_denoising = mode != 'raw'
     c.dlss_render_density = density

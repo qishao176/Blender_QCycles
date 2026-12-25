@@ -41,10 +41,12 @@ from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cycles_lpe_passes import item_input
 from cycles_photon_motion_volume import setup
+from cycles_photon_receiver import attach_capture
 from cycles_sss_passes import read_passes, render
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--device', default='CPU', choices=('CPU', 'CUDA', 'OPTIX'))
+parser.add_argument('--footprint', choices=('FIXED', 'GAUSSIAN_SURFACE_DENSITY'), default='FIXED')
 parser.add_argument('--output-dir', type=Path, required=True)
 args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
 device = args.device
@@ -88,17 +90,8 @@ def plane(name, z):
     new = t.nodes.new
     link = t.links.new
     ordinary = new('ShaderNodeBsdfTransparent')
-    detector = new('ShaderNodeAddShader')
-    for port, typ in enumerate(('ShaderNodeBsdfDiffuse', 'ShaderNodeBsdfTranslucent')):
-        n = new(typ)
-        n.inputs['Color'].default_value = (1, 1, 1, 1)
-        link(n.outputs[0], detector.inputs[port])
-    mix = new('ShaderNodeMixShader')
-    link(new('ShaderNodePhotonPath').outputs['Is Photon Receiver Evaluation'], mix.inputs[0])
-    link(ordinary.outputs[0], mix.inputs[1])
-    link(detector.outputs[0], mix.inputs[2])
-    link(mix.outputs[0], new('ShaderNodeOutputMaterial').inputs['Surface'])
-    return obj, ordinary.inputs['Color']
+    capture, _ = attach_capture(t, ordinary.outputs[0], new('ShaderNodeOutputMaterial').inputs['Surface'])
+    return obj, capture.inputs['Transmission Gain']
 
 
 def test_scene():
@@ -114,6 +107,9 @@ def test_scene():
     s.cycles.photon_caustics_separate_sampling = False
     s.cycles.diffuse_bounces = 1
     s.cycles.photon_caustics_update_interval = 8
+    s.cycles.photon_caustics_footprint = args.footprint
+    if args.footprint == 'GAUSSIAN_SURFACE_DENSITY':
+        s.cycles.gaussian_surface_support = s.cycles.photon_caustics_radius
     s.render.use_compositing = False
     s.render.use_persistent_data = True
     return s, mirror, floor, lamp, t, src, out
@@ -141,8 +137,8 @@ def ratio(a, b, key):
 
 s, mirror, floor, lamp, t, src, out = test_scene()
 s.camera.location.z = 3.05
-first, color = plane('First Sheet', 3.25)
-second, second_color = plane('Second Sheet', 3.5)
+first, gain = plane('First Sheet', 3.25)
+second, second_gain = plane('Second Sheet', 3.5)
 channel(t, src, out, 'First', first)
 channel(t, src, out, 'Second', second)
 channel(t, src, out, 'Floor', floor)
@@ -153,14 +149,10 @@ for name in ('LPE_First', 'LPE_Second', 'LPE_Floor'):
 # Light at Z=3, ideal mirror at Z=0, then the two sheets at Z=3.25 and 3.5.
 # Read the path at the second sheet, with the camera branch kept white in every case.
 material_tree = second.active_material.node_tree
-path_node = next(n for n in material_tree.nodes if n.bl_idname == 'ShaderNodePhotonPath')
-filter_color = material_tree.nodes.new('ShaderNodeMixRGB')
-filter_color.inputs[1].default_value = (1, 1, 1, 1)
-material_tree.links.new(path_node.outputs['Is Photon Ray'], filter_color.inputs[0])
-filter_link = material_tree.links.new(filter_color.outputs[0], second_color)
+path_node = material_tree.nodes.new('ShaderNodePhotonPath')
 threshold = material_tree.nodes.new('ShaderNodeMath')
 threshold.operation = 'GREATER_THAN'
-material_tree.links.new(threshold.outputs[0], filter_color.inputs[2])
+filter_link = material_tree.links.new(threshold.outputs[0], second_gain)
 for output, minimum, expected in (
         ('Is Singular Ray', .5, 1),
         ('Reflection Length', 3.49, 1),
@@ -194,6 +186,8 @@ layer.lpe_node_tree = ordinary_tree
 ordinary = case('serial_ordinary_lpe_only')
 assert ordinary['LPE_Ordinary'] > 1
 check('ordinary LPE keeps physical caustics', ratio(ordinary, unit, 'Combined'), 1, .005)
+check('total light includes transparent and opaque receivers',
+      ordinary['LPE_Ordinary'] / unit['Combined'], 1, .005)
 layer.lpe_node_tree = t
 explicit = case('serial_photon_lpe_only')
 check('explicit photon LPE keeps receiver', ratio(explicit, unit, 'LPE_Second'), 1, .005)
@@ -226,22 +220,22 @@ assert set(combined_only) == {'Combined'}, combined_only
 check('combined unchanged without measurement outputs', ratio(combined_only, unit, 'Combined'), 1, .005)
 layer.lpe_node_tree = t
 layer.cycles.use_pass_caustics = True
-color.default_value = (.5, .5, .5, 1)
+gain.default_value = .5
 tint = case('serial_half')
 check('first measures before its own attenuation', ratio(tint, unit, 'LPE_First'), 1, .03)
-# Both the light and camera traverse First on the way to the second sheet and floor.
-check('second preserves crossed color on light and camera paths', ratio(tint, unit, 'LPE_Second'), .25, .02)
-check('physical endpoint still receives downstream flux', ratio(tint, unit, 'LPE_Floor'), .25, .02)
+# The transmission gain acts only on the photon. The camera remains clear.
+check('second preserves light-side gain only', ratio(tint, unit, 'LPE_Second'), .5, .02)
+check('physical endpoint still receives downstream flux', ratio(tint, unit, 'LPE_Floor'), .5, .02)
 
 s, mirror, floor, lamp, t, src, out = test_scene()
 s.camera.location.z = 3.8
-sheet, color = plane('Sheet before mirror', 2)
+sheet, gain = plane('Sheet before mirror', 2)
 channel(t, src, out, 'Floor', floor)
 sheet.hide_render = True
 open_path = case('before_caster_absent')
 sheet.hide_render = False
 white = case('before_caster_white')
-color.default_value = (.5, .5, .5, 1)
+gain.default_value = .5
 half = case('before_caster_half')
 check('unmarked card before sampled caster keeps physical focus', ratio(white, open_path, 'LPE_Floor'), 1, .025)
 check('physical endpoint sees both crossings of one material', ratio(half, white, 'LPE_Floor'), .25, .02)
@@ -295,17 +289,22 @@ channel(t, src, out, 'Sheet', surface)
 tree = surface.active_material.node_tree
 socket = next(node for node in tree.nodes if node.type == 'OUTPUT_MATERIAL').inputs['Surface']
 sensor = socket.links[0].from_socket
-diffuse = next(node for node in tree.nodes if node.type == 'BSDF_DIFFUSE').outputs[0]
+white = tree.nodes.new('ShaderNodeBsdfDiffuse')
+white.inputs['Color'].default_value = (1, 1, 1, 1)
+diffuse = white.outputs[0]
 c = s.cycles
 c.use_photon_adaptive_radius = True
-c.photon_caustics_footprint = 'DIFFERENTIAL'
+if args.footprint == 'FIXED':
+    c.photon_caustics_footprint = 'DIFFERENTIAL'
 c.photon_reconstruction_pilot_scale = 2
 c.photon_adaptive_max_scale = 3
 c.photon_reconstruction_filter = 'PATH_NORMAL'
 c.use_photon_cell_statistics = c.use_photon_beam_continuity = True
 c.use_photon_neighbor_selection = True
-for method in ('LEGACY', 'REGIONAL', 'ANISOTROPIC', 'ELLIPSE_COVERAGE'):
-    c.photon_reconstruction_method = method
+for method in (('LEGACY', 'REGIONAL', 'ANISOTROPIC', 'ELLIPSE_COVERAGE')
+               if args.footprint == 'FIXED' else (args.footprint,)):
+    if args.footprint == 'FIXED':
+        c.photon_reconstruction_method = method
     tree.links.new(sensor, socket)
     measured = case(method + '_crossing')
     tree.links.new(diffuse, socket)
@@ -319,38 +318,27 @@ for method in ('LEGACY', 'REGIONAL', 'ANISOTROPIC', 'ELLIPSE_COVERAGE'):
 # absorb every photon after the measurement.
 s, mirror, floor, lamp, t, src, out = test_scene()
 s.camera.location.z = 3.05
-sheet, _ = plane('Photon-only stop', 3.25)
+sheet, gain = plane('Photon-only stop', 3.25)
 channel(t, src, out, 'Stop', sheet)
 channel(t, src, out, 'Rear', floor)
 mt = sheet.active_material.node_tree
 surface = next(n for n in mt.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Surface']
 dedicated = surface.links[0].from_node
-physical_select = mt.nodes.new('ShaderNodeMixShader')
-path = next(n for n in mt.nodes if n.bl_idname == 'ShaderNodePhotonPath')
-ordinary = dedicated.inputs[1].links[0].from_socket
-filter_bsdf = mt.nodes.new('ShaderNodeBsdfTransparent')
-diffuse = next(n for n in mt.nodes if n.type == 'BSDF_DIFFUSE')
-mt.links.new(path.outputs['Is Photon Ray'], physical_select.inputs[0])
-mt.links.new(ordinary, physical_select.inputs[1])
-mt.links.new(filter_bsdf.outputs[0], physical_select.inputs[2])
-mt.links.new(physical_select.outputs[0], dedicated.inputs[1])
+diffuse = mt.nodes.new('ShaderNodeBsdfDiffuse')
 clear = case('photon_only_clear')
-filter_bsdf.inputs['Color'].default_value = (.5, .5, .5, 1)
+gain.default_value = .5
 half = case('photon_only_half')
-filter_bsdf.inputs['Color'].default_value = (0, 0, 0, 1)
+gain.default_value = 0
 black = case('photon_only_black_transparent')
-mt.links.new(diffuse.outputs[0], physical_select.inputs[2])
-stop = case('photon_only_opaque')
-for name, result in [('half', half), ('black', black), ('opaque', stop)]:
+for name, result in [('half', half), ('black', black)]:
     check(name + ' light-side filter preserves measured incident flux',
           ratio(result, clear, 'LPE_Stop'), 1, 2e-5)
 check('half light-side transmission halves downstream focus', ratio(half, clear, 'LPE_Rear'), .5, .003)
-for name, result in [('black', black), ('opaque', stop)]:
-    check(name + ' blocks the downstream caustic', result['LPE_Rear'], 0, 1e-6)
+check('zero gain blocks the downstream caustic', black['LPE_Rear'], 0, 1e-6)
 
 # A regular opaque surface seen by camera and light paths keeps exactly its ordinary contribution
 # when the dedicated input is connected.
-mt.links.new(diffuse.outputs[0], dedicated.inputs[1])
+mt.links.new(diffuse.outputs[0], dedicated.inputs[0])
 marked = case('marked_opaque_receiver')
 mt.links.new(diffuse.outputs[0], surface)
 plain = case('plain_opaque_receiver')

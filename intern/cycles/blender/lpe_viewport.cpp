@@ -12,6 +12,7 @@
 #include "scene/integrator.h"
 #include "scene/image.h"
 #include "util/scoped_defer.h"
+#include "util/string.h"
 #include "BKE_layer.hh"
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
@@ -96,10 +97,6 @@ int update_lpe_sessions(blender::bNodeTree &tree)
   tree.ensure_topology_cache();
   int handled = 0;
   bool needs_sampling = false;
-  const auto request_sampling_sync = [](BlenderSession &owner) {
-    owner.sync->request_viewport_pass_resample();
-    owner.tag_update();
-  };
   for (const auto &[engine, owner] : sessions) {
     if (!owner->session || !owner->sync || owner->background ||
         owner->sync->lpe_synced_tree != tree.id.session_uid || blender_scene_uses_vcm(*owner->b_scene))
@@ -111,35 +108,55 @@ int update_lpe_sessions(blender::bNodeTree &tree)
     string error;
     LPEGraph graph = compile_lpe_graph(tree, error, true, owner->sync->lpe_viewport_sampled_output());
     if (!error.empty()) {
-      /* Invalid graphs cannot be rebound, even while sampling is paused. Use
-       * the normal session error channel; the main-thread UI exits rendered
-       * shading after its callback returns, without taking render locks here. */
-      owner->session->progress.set_error("LPE: " + error);
-      owner->tag_redraw();
-      handled = 1;
-      continue;
+      graph = lpe_viewport_fallback(error);
     }
+    Film &film = *owner->scene->film;
+    const auto request_sampling_sync = [&](const std::shared_ptr<LPEProgram> &program) {
+      /* A paused viewport defers scene sync. A known-invalid output can still
+       * be cleared immediately without binding unsampled expressions to old buffers. */
+      if (!program->shadow_link_error.empty()) {
+        const string selected = film.get_lpe_display_output();
+        const bool invalid_output = std::any_of(
+            program->outputs.begin(), program->outputs.end(), [&](const LPEOutput &output) {
+              if (output.name != selected || output.expression < 0) return false;
+              const LPEExpression &expr = program->expressions[output.expression];
+              return expr.operation == LPEOperation::CONSTANT && is_zero(expr.value);
+            });
+        if (!string_startswith(selected, "N:") && (program->outputs.empty() || invalid_output)) {
+          configure_lpe_preview(film, program, true);
+          owner->session->queue_display_plan({});
+          owner->tag_redraw();
+        }
+      }
+      owner->sync->request_viewport_pass_resample();
+      owner->tag_update();
+    };
     if (owner->sync->lpe_synced_revision != blender::DEG_get_render_data_update_count()) {
       if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater rev-mismatch -> -1\n");
-      request_sampling_sync(*owner);
+      request_sampling_sync(graph.program);
       needs_sampling = true;
       continue;
     }
     if (lpe_resident_keys(graph) != owner->sync->lpe_synced_resident_keys ||
         !lpe_can_reuse_sampling(graph, owner->sync->lpe_synced_sampling_keys)) {
       if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater resident paths changed -> sync\n");
-      request_sampling_sync(*owner);
+      request_sampling_sync(graph.program);
       needs_sampling = true;
       continue;
     }
-    const LPEPreviewUpdate update = update_lpe_preview_plan(*owner->scene->film, std::move(graph), tree);
+    const auto program = graph.program;
+    const LPEPreviewUpdate update = update_lpe_preview_plan(film, std::move(graph), tree);
     if (getenv("LPE_TRACE")) fprintf(stderr, "[LPE] updater plan=%d\n", int(update));
     if (update == LPEPreviewUpdate::NeedsSampling) {
-      request_sampling_sync(*owner);
+      request_sampling_sync(program);
       needs_sampling = true;
       continue;
     }
-    if (update == LPEPreviewUpdate::Changed) {
+    if (update == LPEPreviewUpdate::Changed || owner->sync->viewport_pass_resample_pending) {
+      if (update == LPEPreviewUpdate::Unchanged) {
+        /* A paused error overlay can have temporarily replaced this exact plan. */
+        configure_lpe_preview(film, film.get_lpe_program(), true);
+      }
       owner->session->queue_display_plan({});
       owner->tag_redraw();
     }

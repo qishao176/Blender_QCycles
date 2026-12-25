@@ -149,8 +149,37 @@ try:
     scene.view_layers.remove(second_layer)
     assert guide._guide_view_layer(ctx) == original_layer
     methods = scene.cycles.bl_rna.properties['caustics_method'].enum_items
+    from cycles import ui, translations
+    gaussian = 'GAUSSIAN_SURFACE_DENSITY'
+    menu = scene.cycles.bl_rna.properties['photon_caustics_footprint']
+    assert gaussian not in methods
+    assert [v.identifier for v in menu.enum_items] == ['FIXED', 'DIFFERENTIAL', gaussian]
+    assert translations.translations_dict["zh_HANS"][menu.translation_context, menu.enum_items[gaussian].name] == '表面光子估计'
+    for item in menu.enum_items:
+        scene.cycles.photon_caustics_footprint = item.identifier
+        assert scene.cycles.caustics_method == 'PHOTON'
+        native = draw_panel(ui.CYCLES_RENDER_PT_photon_footprint, ctx).controls
+        sidebar = draw_panel(bpy.types.GZGUIDE_PT_photon_footprint, ctx).controls
+        assert native == sidebar
+        props = [prop for _, prop in sidebar]
+        assert props.count('photon_caustics_footprint') == 1
+        for prop in ('gaussian_surface_support', 'gaussian_surface_neighbors', 'use_pass_gaussian_surface'):
+            assert props.count(prop) == int(item.identifier == gaussian), prop
+        for prop in ('photon_caustics_radius', 'photon_caustics_gather_max', 'photon_caustics_scatter'):
+            assert props.count(prop) == int(item.identifier != gaussian), prop
+        for adaptive in (ui.CYCLES_RENDER_PT_photon_adaptive_reconstruction,
+                         bpy.types.GZGUIDE_PT_photon_adaptive_reconstruction, guide.GZGUIDE_PT_reconstruction_help):
+            assert adaptive.poll(ctx) == (item.identifier != gaussian), adaptive
+        if item.identifier == gaussian:
+            assert draw_panel(guide.GZGUIDE_PT_footprint_help, ctx).help_ids == props
+    scene.cycles.property_unset('photon_caustics_footprint')
     for key in ('MNEE', 'PHOTON', 'LIGHT_TRACING'):
         scene.cycles.caustics_method = key
+        precision = scene.cycles.bl_rna.properties['use_far_origin_precision']
+        assert not precision.default and not scene.cycles.use_far_origin_precision
+        assert translations.translations_dict['zh_HANS'][precision.translation_context, precision.name] == '远坐标精度修复'
+        paths = draw_panel(ui.CYCLES_RENDER_PT_light_paths, ctx).controls
+        assert paths.count((scene.cycles, 'use_far_origin_precision')) == 1
         header = draw_panel(guide.GZGUIDE_PT_photons, ctx, expand=False)
         assert len(header.menus) == 1 and header.menus[0][0] == "CYCLES_MT_caustics_method"
         assert header.menus[0][1]['text'] == methods[key].name
@@ -200,7 +229,49 @@ try:
     assert (first.cycles, "use_disney_glossy_terminator") not in mat_controls
     assert (scene.cycles, "use_photon_guiding") in seen["GZGUIDE_PT_photon_guiding"].controls
     assert (scene.cycles, "use_photon_adaptive_radius") in seen["GZGUIDE_PT_photon_adaptive_reconstruction"].controls
-    assert (scene.cycles, "photon_cache_order") in seen["GZGUIDE_PT_photon_schedule"].controls
+    # Both surfaces expose the same controls immediately below the photon sampling settings.
+    settings = scene.cycles
+    native_schedule = ui.CYCLES_RENDER_PT_photon_schedule
+    sidebar_schedule = guide.GZGUIDE_PT_photon_schedule
+    for classes, schedule in ((ui.classes, native_schedule), (panels, sidebar_schedule)):
+        index = classes.index(schedule)
+        assert classes[index - 1].__name__.endswith('_PT_photon_sampling')
+        assert classes[index + 1].__name__.endswith('_PT_photon_footprint')
+        assert schedule.poll(ctx)
+    memory = ui.CYCLES_RENDER_PT_performance_memory
+    assert not settings.use_photon_denoising and not settings.use_photon_pass_denoising
+    assert settings.photon_denoising_strength == 5
+    independent = settings.bl_rna.properties["use_photon_denoising"]
+    assert independent.name == "Independent Photon Denoising"
+    saved = settings.use_auto_tile, settings.photon_caustics_separate_sampling
+    settings.use_auto_tile = False
+    settings.photon_caustics_separate_sampling = True
+    settings.photon_cache_order = 'SIMULTANEOUS'
+    expected = ['photon_cache_order', 'use_photon_cache', 'use_photon_denoising',
+                'photon_denoising_method', 'photon_denoising_strength', 'use_photon_pass_denoising']
+    for schedule in (native_schedule, sidebar_schedule):
+        assert [name for _, name in draw_panel(schedule, ctx).controls] == expected
+    assert not any(name in expected for _, name in draw_panel(memory, ctx).controls)
+    for flag in ('use_auto_tile', 'use_photon_denoising'):
+        setattr(settings, flag, True)
+        assert settings.photon_cache_order == 'BEFORE'
+        assert draw_panel(native_schedule, ctx).controls == draw_panel(sidebar_schedule, ctx).controls
+        assert (settings, 'ui_tiled_separate') in draw_panel(native_schedule, ctx).controls
+        setattr(settings, flag, False)
+        assert settings.photon_cache_order == 'SIMULTANEOUS'
+    assert settings.photon_denoising_method == 'OPTIX'
+    for method in ('OPTIX', 'RGB', 'OPENIMAGEDENOISE', 'PRESERVE_HUE'):
+        settings.photon_denoising_method = method
+        for schedule in (native_schedule, sidebar_schedule):
+            visible = (settings, 'photon_denoising_strength') in draw_panel(schedule, ctx).controls
+            assert visible == (method in {'OPTIX', 'RGB'})
+    settings.property_unset('photon_denoising_method')
+    settings.property_unset('photon_cache_order')
+    settings.use_auto_tile, settings.photon_caustics_separate_sampling = saved
+    settings.caustics_method = 'LIGHT_TRACING'
+    assert not native_schedule.poll(ctx)
+    assert [name for _, name in draw_panel(memory, ctx).controls if name in expected] == ['photon_cache_order']
+    settings.caustics_method = 'PHOTON'
     assert "disney_terminator" in seen["GZGUIDE_PT_materials"].help_ids
 
     # The ellipse method with path/normal filtering exposes every conditional reconstruction control.
@@ -227,7 +298,6 @@ try:
     assert translate(guide.GZGUIDE_PT_materials.bl_label) == '物体、灯光与材质'
     assert translate('Filter Events on a Light Path') == '筛选光路事件'
     assert 'DLSS 渲染' in translate(guide.bl_info['description'])
-    from cycles import ui
     from cycles.properties import enum_dlss_denoiser
     device_prefs = ctx.preferences.addons["cycles"].preferences
     old_backend = device_prefs.compute_device_type
@@ -263,7 +333,7 @@ try:
         device_prefs.compute_device_type = old_backend
     if enum_dlss_denoiser(scene.cycles, ctx):
         settings = scene.cycles
-        saved = (settings.use_denoising, settings.denoiser, settings.dlss_animation, settings.device,
+        saved = (settings.use_denoising, settings.denoiser, settings.device, settings.dlss_render_density,
                  settings.use_auto_tile, settings.photon_caustics_separate_sampling)
         try:
             device_prefs.compute_device_type = 'CUDA'
@@ -271,8 +341,8 @@ try:
             settings.use_denoising = True
             settings.denoiser = 'DLSS'
             settings.use_auto_tile = True
-            for animated in (False, True):
-                settings.dlss_animation = animated
+            for density in (65, 100):
+                settings.dlss_render_density = density
                 assert guide.QCYCLES_PT_dlss_render.poll(ctx)
                 header = draw_panel(guide.QCYCLES_PT_dlss_render, ctx)
                 caustics = draw_panel(guide.GZGUIDE_PT_photons, ctx)
@@ -285,11 +355,22 @@ try:
                 assert "DLSS disables separate caustic sampling during rendering" in native.labels
                 assert "DLSS renders the full frame. Tiling is temporarily disabled" in native.labels
                 assert not any("Camera changes" in label for label in native.labels)
-                for key in ('dlss_render_density', 'dlss_animation', 'dlss_denoise_passes'):
+                for key in ('dlss_render_density', 'dlss_denoise_passes'):
                     assert (settings, key) in header.controls, key
                     assert (settings, key) not in caustics.controls, key
+                sampling = draw_panel(ui.CYCLES_RENDER_PT_sampling_render, ctx)
+                assert (settings, 'samples') not in sampling.controls
                 for key in ('dlss_animation_first_samples', 'dlss_animation_next_samples'):
-                    assert ((settings, key) in header.controls) == animated, key
+                    assert (settings, key) in header.controls and (settings, key) in sampling.controls, key
+                settings.use_photon_denoising = True
+                try:
+                    separate = draw_panel(ui.CYCLES_RENDER_PT_sampling_render_denoise, ctx)
+                    assert "DLSS disables separate caustic sampling during rendering" not in separate.labels
+                    assert any("DLSS reconstructs only the camera image" in text for text in separate.labels)
+                    assert (settings, 'photon_cache_order') in draw_panel(native_schedule, ctx).controls
+                    assert (settings, 'ui_tiled_separate') in draw_panel(panel, ctx).controls
+                finally:
+                    settings.use_photon_denoising = False
             settings.use_auto_tile = settings.photon_caustics_separate_sampling = False
             if ui.has_dlss_gpu_devices(ctx):
                 native = draw_panel(ui.CYCLES_RENDER_PT_sampling_render_denoise, ctx)
@@ -301,7 +382,7 @@ try:
             settings.use_denoising = False
             assert not guide.QCYCLES_PT_dlss_render.poll(ctx)
         finally:
-            (settings.use_denoising, settings.denoiser, settings.dlss_animation, settings.device,
+            (settings.use_denoising, settings.denoiser, settings.device, settings.dlss_render_density,
              settings.use_auto_tile, settings.photon_caustics_separate_sampling) = saved
             device_prefs.compute_device_type = old_backend
     assert locale.pgettext('Operator', 'Select View Layer') == '选择视图层'
@@ -319,8 +400,8 @@ try:
         prefs.use_translate_interface = True
         prefs.use_translate_tooltips = True
         for language_id, segment_name, presence_name, presence_tip in (
-            ('zh_HANS', '到相机的连续散射', '至少一次', '整条光路中至少出现一次指定事件，允许夹杂其他事件'),
-            ('zh_HANT', '到相機的連續散射', '至少一次', '整條光路中至少出現一次指定事件，允許夾雜其他事件'),
+            ('zh_HANS', '到相机的连续散射', '至少一次', '选定光路中至少出现一次指定事件，允许夹杂其他事件'),
+            ('zh_HANT', '到相機的連續散射', '至少一次', '選定光路中至少出現一次指定事件，允許夾雜其他事件'),
         ):
             prefs.language = language_id
             tr = bpy.app.translations.pgettext_iface
@@ -328,7 +409,14 @@ try:
             if language_id == 'zh_HANS':
                 assert tr(guide.QCYCLES_PT_dlss_render.bl_label, '*') == 'DLSS 渲染'
                 assert tr("Photon count may exhaust GPU memory", "CyclesPhotonCaustics") == "每轮光子数过高，显存可能不足"
+                for schedule in (native_schedule, sidebar_schedule):
+                    assert tr(schedule.bl_label, schedule.bl_translation_context) == "光子渲染与降噪"
+                assert tr("Photon Render Order", "CyclesPhotonCaustics") == "光子渲染方式"
+                assert tr(independent.name, independent.translation_context) == "光子独立降噪"
                 from cycles import properties as cycles_props
+                assert [tr(v[1], "CyclesPhotonCaustics") for v in cycles_props._PHOTON_RENDER_ORDERS] == [
+                    "场景采样前", "场景采样后", "同时"]
+                assert all(tr(line) != line for _, *notes in guide.GZGUIDE_PT_schedule_help.topics for line in notes)
                 for cls in vars(cycles_props).values():
                     if not isinstance(cls, type) or not cls.__name__.startswith('Cycles') or not hasattr(cls, 'bl_rna'):
                         continue
@@ -338,7 +426,7 @@ try:
                                 part in prop.identifier for part in ('caustic', 'photon', 'light_tracing')):
                             continue
                         for entry in [prop] + (list(prop.enum_items) if prop.type == 'ENUM' else []):
-                            if entry.name:
+                            if entry.name and entry.name not in {'OptiX', 'OpenImageDenoise'}:
                                 assert tr(entry.name, ctxt) != entry.name, entry.name
                             if entry.description:
                                 assert tip(entry.description) != entry.description, entry.description
@@ -360,7 +448,7 @@ try:
             count_mode = event.bl_rna.properties['count_mode']
             presence = count_mode.enum_items['AT_LEAST_ONCE']
             assert tr(presence.name, count_mode.translation_context) == presence_name
-            assert tip(presence.description, count_mode.translation_context) == presence_tip
+            assert tip(presence.description, count_mode.translation_context) == 'QCycles: ' + presence_tip
             event.mode = 'PATH_COUNT'
             event.count_mode = 'AT_LEAST_ONCE'
             assert viewport.link_label(link) == '事件.001 · 光路'
@@ -384,7 +472,9 @@ try:
         prefs.use_translate_tooltips = tooltip_translation
     for panel in guide._registered:
         for identifier, *lines in getattr(panel, 'topics', ()):
-            if identifier == 'caustics_volume_spread':
+            if identifier in {'caustics_volume_spread', 'photon_cache_order', 'use_photon_cache',
+                              'use_photon_denoising', 'photon_denoising_method', 'photon_denoising_strength',
+                              'use_photon_pass_denoising'}:
                 from cycles.translations import translations_dict
                 assert all(translations_dict['zh_HANS']['*', line] != line for line in lines)
                 continue

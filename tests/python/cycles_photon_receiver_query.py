@@ -19,6 +19,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cycles_lpe_passes import item_input
 from cycles_photon_motion_volume import setup
+from cycles_photon_receiver import attach_capture
 from cycles_sss_passes import render
 
 
@@ -47,12 +48,8 @@ def scene_setup(args):
     sheet.data.materials.append(material)
     graph = material.node_tree
     graph.nodes.clear()
-    mix = graph.nodes.new('ShaderNodeMixShader')
-    graph.links.new(graph.nodes.new('ShaderNodePhotonPath').outputs['Is Photon Receiver Evaluation'],
-                    mix.inputs[0])
-    graph.links.new(graph.nodes.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[1])
-    graph.links.new(graph.nodes.new('ShaderNodeBsdfDiffuse').outputs[0], mix.inputs[2])
-    graph.links.new(mix.outputs[0], graph.nodes.new('ShaderNodeOutputMaterial').inputs['Surface'])
+    attach_capture(graph, graph.nodes.new('ShaderNodeBsdfTransparent').outputs[0],
+                   graph.nodes.new('ShaderNodeOutputMaterial').inputs['Surface'])
 
     lamps = []
     first.data.type = 'SPOT'

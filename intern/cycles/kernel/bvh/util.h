@@ -85,6 +85,23 @@ ccl_device_inline float3 ray_offset(const float3 P, const float3 Ng)
                      fabsf(P.z) < origin ? P.z + float_scale * Ng.z : p_i.z);
 }
 
+/* Opt-in fallback for a triangle that needs an origin offset. A transmitted ray
+ * can leave through the opposite half-space. Keep small offsets and limit the
+ * larger ones using the coordinate roundoff projected onto the normal. At
+ * 10000 the original 256-ULP bias can reach 0.25. Only move the traversal
+ * origin, never the surface vertex or a stored photon. */
+ccl_device_inline float3 ray_offset_precision(const float3 P, const float3 Ng, const float3 D)
+{
+  const float3 outward = dot(Ng, D) < 0.0f ? -Ng : Ng;
+  const float3 offset = ray_offset(P, outward);
+  const float min_offset = 1.0f / 65536.0f;
+  if (len_squared(offset - P) < sqr(min_offset)) {
+    return offset;
+  }
+  const float error = (3.0f * FLT_EPSILON) * reduce_add(fabs(P) * fabs(outward));
+  return P + outward * max(min_offset, error);
+}
+
 #ifndef __KERNEL_GPU__
 ccl_device int intersections_compare(const void *a, const void *b)
 {

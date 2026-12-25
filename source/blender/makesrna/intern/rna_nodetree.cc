@@ -7265,11 +7265,11 @@ static void def_cmp_file_output(BlenderRNA *brna, StructRNA *srna)
 
   static const EnumPropertyItem deep_output_modes[] = {
       {0, "OCCLUSION", 0, "Occlusion Deep",
-       "Retain full depth and alpha, including unlit fog and occluding surfaces. "
+       "QCycles: Retain full depth and alpha, including unlit fog and occluding surfaces. "
        "Suitable for depth occlusion and inserting objects. Do not composite each light's "
        "complete opacity repeatedly"},
       {1, "CONTRIBUTION", 0, "Contribution Deep",
-       "Keep only samples contributing to the selected lighting channels. Usually smaller and "
+       "QCycles: Keep only samples contributing to the selected lighting channels. Usually smaller and "
        "lighter. RGB preserves camera-path attenuation; alpha describes retained samples only. "
        "Add flattened lighting contributions; do not treat this as full scene occlusion. "
        "Use Combined Occlusion Deep when full scene occlusion is needed"},
@@ -7278,7 +7278,7 @@ static void def_cmp_file_output(BlenderRNA *brna, StructRNA *srna)
   prop = RNA_def_property(srna, "deep_output_mode", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "deep_output_mode");
   RNA_def_property_enum_items(prop, deep_output_modes);
-  RNA_def_property_ui_text(prop, "Deep Content", "Lighting contribution or complete occlusion");
+  RNA_def_property_ui_text(prop, "Deep Content", "QCycles: Lighting contribution or complete occlusion");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 
   prop = RNA_def_property(srna, "file_output_items", PROP_COLLECTION, PROP_NONE);
@@ -9731,33 +9731,33 @@ static void rna_def_lpe_items(BlenderRNA *brna,
   };
   StructRNA *srna = RNA_def_struct(brna, item_name, nullptr);
   RNA_def_struct_sdna(srna, "NodeLPEItem");
-  RNA_def_struct_ui_text(srna, "LPE Item", "Named selection or light path slot");
+  RNA_def_struct_ui_text(srna, "LPE Item", "QCycles: Named selection or light path slot");
   PropertyRNA *prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
   RNA_def_property_string_funcs(
       prop, nullptr, nullptr, callback("rna_Node_ItemArray_item_name_set"));
   RNA_def_struct_name_property(srna, prop);
-  RNA_def_property_ui_text(prop, "Name", "Selection or AOV name");
+  RNA_def_property_ui_text(prop, "Name", "QCycles: Selection or AOV name");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, callback("rna_Node_ItemArray_item_update"));
   prop = RNA_def_property(srna, "identifier", PROP_INT, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Identifier", "Stable socket identifier");
+  RNA_def_property_ui_text(prop, "Identifier", "QCycles: Stable socket identifier");
 
   if (STR_ELEM(item_name, "LPEOutputItem", "LPESceneEditItem")) {
     prop = RNA_def_property(srna, "has_linked_lights", PROP_BOOLEAN, PROP_NONE);
     RNA_def_property_boolean_funcs(prop, "rna_LPE_item_has_linked_lights", nullptr);
     RNA_def_property_clear_flag(prop, PROP_EDITABLE);
-    RNA_def_property_ui_text(prop, "Linked Light Data", "Create editable library overrides before applying these lights");
+    RNA_def_property_ui_text(prop, "Linked Light Data", "QCycles: Create editable library overrides before applying these lights");
   }
 
   srna = RNA_def_struct(brna, collection_name, nullptr);
   RNA_def_struct_sdna(srna, "bNode");
-  RNA_def_struct_ui_text(srna, "LPE Items", "Dynamic selection or path slots");
+  RNA_def_struct_ui_text(srna, "LPE Items", "QCycles: Dynamic selection or path slots");
   FunctionRNA *func = RNA_def_function(srna, "new", callback("rna_NodeLPEItems_new"));
-  RNA_def_function_ui_description(func, "Add a named slot");
+  RNA_def_function_ui_description(func, "QCycles: Add a named slot");
   RNA_def_function_flag(func, FUNC_USE_SELF_ID | FUNC_USE_MAIN);
   PropertyRNA *parm = RNA_def_string(func, "name", nullptr, MAX_NAME, "Name", "");
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
-  parm = RNA_def_pointer(func, "item", item_name, "Item", "New slot");
+  parm = RNA_def_pointer(func, "item", item_name, "Item", "QCycles: New slot");
   RNA_def_function_return(func, parm);
   rna_def_node_item_array_common_functions(srna, item_name, accessor);
 
@@ -9765,78 +9765,78 @@ static void rna_def_lpe_items(BlenderRNA *brna,
   prop = RNA_def_property(node_srna, "node_identifier", PROP_INT, PROP_NONE);
   RNA_def_property_int_funcs(prop, "rna_LPE_node_identifier_get", nullptr, nullptr);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Node Identifier", "Stable native node identifier");
+  RNA_def_property_ui_text(prop, "Node Identifier", "QCycles: Stable native node identifier");
   prop = RNA_def_property(node_srna, "path_items", PROP_COLLECTION, PROP_NONE);
   RNA_def_property_collection_sdna(prop, nullptr, "items", "items_num");
   RNA_def_property_struct_type(prop, item_name);
   RNA_def_property_srna(prop, collection_name);
-  RNA_def_property_ui_text(prop, "Items", "Dynamic selection or path slots");
+  RNA_def_property_ui_text(prop, "Items", "QCycles: Dynamic selection or path slots");
   prop = RNA_def_property(node_srna, "active_index", PROP_INT, PROP_UNSIGNED);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_ui_text(prop, "Active Item Index", "Index of the active slot");
+  RNA_def_property_ui_text(prop, "Active Item Index", "QCycles: Index of the active slot");
   RNA_def_property_update(prop, NC_NODE, nullptr);
 }
 
 static void def_lpe_merge(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   static const EnumPropertyItem modes[] = {
-      {0, "UNION", 0, "Path Union", "Count each matching contribution once across all input paths"},
-      {1, "ADD", 0, "Add Contributions", "Sum the inputs, counting overlapping contributions for each input"},
+      {0, "UNION", 0, "Path Union", "QCycles: Count each matching contribution once across all input paths"},
+      {1, "ADD", 0, "Add Contributions", "QCycles: Sum the inputs, counting overlapping contributions for each input"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   PropertyRNA *prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "custom1");
   RNA_def_property_enum_items(prop, modes);
-  RNA_def_property_ui_text(prop, "Mode", "Combine light paths by union or add their contributions");
+  RNA_def_property_ui_text(prop, "Mode", "QCycles: Combine light paths by union or add their contributions");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
 static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   static const EnumPropertyItem events[] = {
-      {0, "TOTAL", 0, "Total Light", "Count all scattering events"},
+      {0, "TOTAL", 0, "Total Light", "QCycles: Count all scattering events"},
       {1, "DIFFUSE", 0, "Diffuse", ""},
       {2, "SSS", 0, "SSS", ""},
       {4, "GLOSSY", 0, "Glossy", ""},
       {8, "TRANSMISSION", 0, "Transmission", ""},
       {16, "TRANSPARENT", 0, "Transparent", ""},
       {32, "VOLUME", 0, "Volume", ""},
-      {64, "EMISSION", 0, "Emission", "Count one when the light originates from an emissive material"},
+      {64, "EMISSION", 0, "Emission", "QCycles: Count one when the light originates from an emissive material"},
       {128,
        "CAUSTICS",
        0,
        "Caustics",
-       "Count a caustic light path once, including paths crossing multiple interfaces"},
+       "QCycles: Count a caustic light path once, including paths crossing multiple interfaces"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   PropertyRNA *prop = RNA_def_property(srna, "event", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "custom1");
   RNA_def_property_enum_items(prop, events);
-  RNA_def_property_ui_text(prop, "Event", "Event to count along the selected light path");
+  RNA_def_property_ui_text(prop, "Event", "QCycles: Event to count along the selected light path");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
   prop = RNA_def_property(srna, "count", PROP_INT, PROP_UNSIGNED);
   RNA_def_property_int_sdna(prop, nullptr, "custom2");
   RNA_def_property_range(prop, 0, 62);
   RNA_def_property_int_default(prop, 1);
-  RNA_def_property_ui_text(prop, "Count", "Exact number of occurrences between the camera and emitter");
+  RNA_def_property_ui_text(prop, "Count", "QCycles: Exact number of occurrences on the selected path");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 
   static const EnumPropertyItem modes[] = {
       {NODE_LPE_EVENT_PATH_COUNT, "PATH_COUNT", 0, "Path Event Count",
-       "Count the selected event anywhere between the light and camera, even when other events intervene"},
+       "QCycles: Count events from the light to the camera. For Photon, count up to and including the receiver"},
       {NODE_LPE_EVENT_PATH_SEGMENT, "PATH_SEGMENT", 0, "Scattering to Camera",
-       "After the last selected object or material, every remaining scattering step toward the camera must match"},
+       "QCycles: After the last selected object or material, every remaining scattering step toward the camera must match"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem count_modes[] = {
       {NODE_LPE_COUNT_EXACT, "EXACT", 0, "Exact Count",
-       "Match exactly this many occurrences on the entire path. Set zero to exclude the event"},
+       "QCycles: Match exactly this many occurrences on the selected path. Set zero to exclude the event"},
       {NODE_LPE_COUNT_AT_LEAST_ONCE, "AT_LEAST_ONCE", 0, "At Least Once",
-       "Require the event at least once anywhere along the selected path, allowing other events"},
+       "QCycles: Require the event at least once anywhere along the selected path, allowing other events"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem scattering[] = {
-      {0, "ANY", 0, "Any Scattering", "Allow a mixture of scattering event types"},
+      {0, "ANY", 0, "Any Scattering", "QCycles: Allow a mixture of scattering event types"},
       {1, "DIFFUSE", 0, "Diffuse", ""},
       {2, "SSS", 0, "SSS", ""},
       {4, "GLOSSY", 0, "Glossy", ""},
@@ -9847,28 +9847,28 @@ static void def_lpe_event(BlenderRNA * /*brna*/, StructRNA *srna)
   };
   static const EnumPropertyItem repetitions[] = {
       {0, "ZERO_OR_MORE", 0, "Allow Direct View",
-       "Include paths that reach the camera directly, as well as paths with matching extra scattering"},
+       "QCycles: Include paths that reach the camera directly, as well as paths with matching extra scattering"},
       {1, "ONE_OR_MORE", 0, "Require Further Scattering",
-       "Exclude direct views. At least one scattering step must follow the selection and every step must match"},
+       "QCycles: Exclude direct views. At least one scattering step must follow the selection and every step must match"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   RNA_def_struct_sdna_from(srna, "NodeLPE", "storage");
   prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, modes);
-  RNA_def_property_ui_text(prop, "Mode", "Where to apply the event filter");
+  RNA_def_property_ui_text(prop, "Mode", "QCycles: Where to apply the event filter");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
   prop = RNA_def_property(srna, "count_mode", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, count_modes);
-  RNA_def_property_ui_text(prop, "Condition", "How to test the number of events on the entire path");
+  RNA_def_property_ui_text(prop, "Condition", "QCycles: How to test the number of events on the selected path");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
   prop = RNA_def_property(srna, "segment_event", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, scattering);
-  RNA_def_property_ui_text(prop, "Event", "Scattering allowed at every step between the selection and the camera");
+  RNA_def_property_ui_text(prop, "Event", "QCycles: Scattering allowed at every step between the selection and the camera");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
   prop = RNA_def_property(srna, "segment_repetition", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "segment_minimum");
   RNA_def_property_enum_items(prop, repetitions);
-  RNA_def_property_ui_text(prop, "Direct View", "Whether the selection can reach the camera without further scattering");
+  RNA_def_property_ui_text(prop, "Direct View", "QCycles: Whether the selection can reach the camera without further scattering");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
@@ -9877,7 +9877,7 @@ static void def_lpe_viewer(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_struct_sdna_from(srna, "NodeLPE", "storage");
   PropertyRNA *denoise = RNA_def_property(srna, "use_denoising", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(denoise, nullptr, "use_denoising", 1);
-  RNA_def_property_ui_text(denoise, "Denoise", "Denoise this light path after LPE evaluation");
+  RNA_def_property_ui_text(denoise, "Denoise", "QCycles: Denoise this light path after LPE evaluation");
   RNA_def_property_flag(denoise, PROP_NO_DEG_UPDATE);
   RNA_def_property_clear_flag(denoise, PROP_ANIMATABLE);
   RNA_def_property_update(denoise, NC_NODE | NA_EDITED, "rna_Node_update");
@@ -9885,23 +9885,23 @@ static void def_lpe_viewer(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_boolean_funcs(prop, "rna_LPE_viewer_active_get", "rna_LPE_viewer_active_set");
   RNA_def_property_boolean_default(prop, true);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_ui_text(prop, "Active", "Use this viewer for direct viewport paths and captured/final expression preview");
+  RNA_def_property_ui_text(prop, "Active", "QCycles: Use this viewer for direct viewport paths and captured/final expression preview");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
 static void def_lpe_route_match(StructRNA *srna, const bool allow_caster)
 {
   static const EnumPropertyItem modes[] = {
-      {NODE_LPE_ROUTE_DEFAULT, "DEFAULT", 0, "Standard", "Use the socket's normal path matching"},
-      {NODE_LPE_ROUTE_EXACT, "EXACT", 0, "Exact", "Match the sampled event at this position in the path"},
-      {NODE_LPE_ROUTE_CASTER, "CASTER", 0, "Exact Caustic Caster", "Match one sampled light-side caustic interface"},
+      {NODE_LPE_ROUTE_DEFAULT, "DEFAULT", 0, "Standard", "QCycles: Use the socket's normal path matching"},
+      {NODE_LPE_ROUTE_EXACT, "EXACT", 0, "Exact", "QCycles: Match the sampled event at this position in the path"},
+      {NODE_LPE_ROUTE_CASTER, "CASTER", 0, "Exact Caustic Caster", "QCycles: Match one sampled light-side caustic interface"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   PropertyRNA *prop = RNA_def_property(srna, "route_match", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "custom2");
   static const EnumPropertyItem source_modes[] = {modes[0], modes[1], {0, nullptr, 0, nullptr, nullptr}};
   RNA_def_property_enum_items(prop, allow_caster ? modes : source_modes);
-  RNA_def_property_ui_text(prop, "Route Match", "How to match this vertex of a contribution query");
+  RNA_def_property_ui_text(prop, "Route Match", "QCycles: How to match this vertex of a contribution query");
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
@@ -9926,7 +9926,7 @@ static void def_lpe_object(BlenderRNA *brna, StructRNA *srna)
   RNA_def_property_boolean_sdna(prop, nullptr, "mode", 1);
   RNA_def_property_ui_text(prop,
                            "Legacy Shadow Caustics",
-                           "Compatibility for older receiver-side selections; use the caster "
+                           "QCycles: Compatibility for older receiver-side selections; use the caster "
                            "Caustics output in new graphs");
   RNA_def_property_flag(prop, PROP_HIDDEN);
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
@@ -9947,8 +9947,8 @@ static void def_lpe_output(BlenderRNA *brna, StructRNA *srna)
    * and refreshes it when its links change; Render Only produces the output in
    * the final render without driving interactive updates. */
   static const EnumPropertyItem output_modes[] = {
-      {0, "ALWAYS", 0, "Always", "Preview this output and refresh it in IPR"},
-      {1, "RENDER_ONLY", 0, "Render Only", "Produce this output only in the final render"},
+      {0, "ALWAYS", 0, "Always", "QCycles: Preview this output and refresh it in IPR"},
+      {1, "RENDER_ONLY", 0, "Render Only", "QCycles: Produce this output only in the final render"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   PropertyRNA *mode = RNA_def_property(srna, "output_mode", PROP_ENUM, PROP_NONE);
@@ -9956,7 +9956,7 @@ static void def_lpe_output(BlenderRNA *brna, StructRNA *srna)
   RNA_def_property_enum_sdna(mode, nullptr, "mode");
   RNA_def_property_enum_default(mode, 1);
   RNA_def_property_ui_text(
-      mode, "Output Mode", "Whether this output takes part in the interactive preview");
+      mode, "Output Mode", "QCycles: Whether this output takes part in the interactive preview");
   RNA_def_property_clear_flag(mode, PROP_ANIMATABLE);
   RNA_def_property_flag(mode, PROP_NO_DEG_UPDATE);
   RNA_def_property_update(mode, NC_NODE | NA_EDITED, "rna_Node_update");
@@ -9981,7 +9981,7 @@ static PropertyRNA *rna_def_lpe_float(StructRNA *srna,
    * a value by hand is what unlocks the full range. */
   RNA_def_property_range(prop, hard_min, hard_max);
   RNA_def_property_ui_range(prop, ui_min, ui_max, 1, 3);
-  RNA_def_property_ui_text(prop, name, "Light edit parameter evaluated against the rendered source");
+  RNA_def_property_ui_text(prop, name, "QCycles: Light edit parameter evaluated against the rendered source");
   if (STREQ(identifier, "power")) {
     RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_LIGHT);
   }
@@ -10000,18 +10000,18 @@ static void def_lpe_light_override(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_array(prop, 3);
   RNA_def_property_range(prop, 0, FLT_MAX);
   RNA_def_property_ui_range(prop, 0, 1, 1, 3);
-  RNA_def_property_ui_text(prop, "Color", "Light color or temperature tint");
+  RNA_def_property_ui_text(prop, "Color", "QCycles: Light color or temperature tint");
   RNA_def_property_flag(prop, PROP_CONTEXT_UPDATE | PROP_NO_DEG_UPDATE);
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_LPE_edit_update");
   prop = RNA_def_property(srna, "use_temperature", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "use_temperature", 1);
-  RNA_def_property_ui_text(prop, "Use Temperature", "Multiply the color by the temperature color");
+  RNA_def_property_ui_text(prop, "Use Temperature", "QCycles: Multiply the color by the temperature color");
   RNA_def_property_flag(prop, PROP_CONTEXT_UPDATE | PROP_NO_DEG_UPDATE);
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_LPE_edit_update");
   prop = RNA_def_property(srna, "temperature", PROP_FLOAT, PROP_COLOR_TEMPERATURE);
   RNA_def_property_range(prop, 800, 20000);
   RNA_def_property_ui_range(prop, 800, 20000, 400, 1);
-  RNA_def_property_ui_text(prop, "Temperature", "Light color temperature in Kelvin");
+  RNA_def_property_ui_text(prop, "Temperature", "QCycles: Light color temperature in Kelvin");
   RNA_def_property_flag(prop, PROP_CONTEXT_UPDATE | PROP_NO_DEG_UPDATE);
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_LPE_edit_update");
   prop = rna_def_lpe_float(srna, "power", "Power", 0, FLT_MAX);
@@ -10050,39 +10050,39 @@ static void def_lpe_light_brightness_contrast(BlenderRNA * /*brna*/, StructRNA *
 static void rna_def_lpe_nodetree(BlenderRNA *brna)
 {
   StructRNA *srna = RNA_def_struct(brna, "LPENodeTree", "NodeTree");
-  RNA_def_struct_ui_text(srna, "LPE Node Tree", "Native light path selection and editing graph");
+  RNA_def_struct_ui_text(srna, "LPE Node Tree", "QCycles: Native light path selection and editing graph");
   RNA_def_struct_sdna(srna, "bNodeTree");
   RNA_def_struct_ui_icon(srna, ICON_NODETREE);
 
   PropertyRNA *prop = RNA_def_property(srna, "state_count", PROP_INT, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_int_funcs(prop, "rna_LPE_tree_state_count", nullptr, nullptr);
-  RNA_def_property_ui_text(prop, "Matcher States", "Compiled lighting, mask and light-edit path states; -1 if unavailable or invalid");
+  RNA_def_property_ui_text(prop, "Matcher States", "QCycles: Compiled lighting, mask and light-edit path states; -1 if unavailable or invalid");
 
   prop = RNA_def_property(srna, "state_count_viewport", PROP_INT, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_int_funcs(prop, "rna_LPE_tree_state_count_viewport", nullptr, nullptr);
-  RNA_def_property_ui_text(prop, "Viewport Matcher States", "States needed when previews keep one contribution per edited light");
+  RNA_def_property_ui_text(prop, "Viewport Matcher States", "QCycles: States needed when previews keep one contribution per edited light");
 
   prop = RNA_def_property(srna, "state_weak_lights", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_boolean_funcs(prop, "rna_LPE_tree_state_weak_lights", nullptr);
-  RNA_def_property_ui_text(prop, "Weak Light Channel", "An edited light has a color channel below 0.2, so cached preview edits cannot be trusted there");
+  RNA_def_property_ui_text(prop, "Weak Light Channel", "QCycles: An edited light has a color channel below 0.2, so cached preview edits cannot be trusted there");
 
   prop = RNA_def_property(srna, "state_limit", PROP_INT, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_int_funcs(prop, "rna_LPE_tree_state_limit", nullptr, nullptr);
-  RNA_def_property_ui_text(prop, "State Limit", "Maximum matcher states per view layer");
+  RNA_def_property_ui_text(prop, "State Limit", "QCycles: Maximum matcher states per view layer");
 
   prop = RNA_def_property(srna, "state_count_is_exact", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_boolean_funcs(prop, "rna_LPE_tree_state_count_is_exact", nullptr);
-  RNA_def_property_ui_text(prop, "Exact Count", "No dynamic light-edit instance states remain to be counted");
+  RNA_def_property_ui_text(prop, "Exact Count", "QCycles: No dynamic light-edit instance states remain to be counted");
 
   prop = RNA_def_property(srna, "state_error", PROP_STRING, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_string_funcs(prop, "rna_LPE_tree_state_error_get", "rna_LPE_tree_state_error_length", nullptr);
-  RNA_def_property_ui_text(prop, "Graph Error", "Error preventing the LPE graph from being compiled");
+  RNA_def_property_ui_text(prop, "Graph Error", "QCycles: Error preventing the LPE graph from being compiled");
 }
 
 static void rna_def_shader_node(BlenderRNA *brna)
@@ -10982,7 +10982,7 @@ static void rna_def_nodetree(BlenderRNA *brna)
       {NTREE_TEXTURE, "TEXTURE", ICON_TEXTURE, "Texture", "Texture nodes"},
       {NTREE_COMPOSIT, "COMPOSITING", ICON_RENDERLAYERS, "Compositing", "Compositing nodes"},
       {NTREE_GEOMETRY, "GEOMETRY", ICON_GEOMETRY_NODES, "Geometry", "Geometry nodes"},
-      {NTREE_LPE, "LPE", ICON_NODETREE, "LPE", "Light path selection and editing nodes"},
+      {NTREE_LPE, "LPE", ICON_NODETREE, "LPE", "QCycles: Light path selection and editing nodes"},
       {0, nullptr, 0, nullptr, nullptr},
   };
 
@@ -11500,6 +11500,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("ShaderNode", "ShaderNodeLightIterInternalOutput");
   define("ShaderNode", "ShaderNodeLightPath");
   define("ShaderNode", "ShaderNodePhotonPath");
+  define("ShaderNode", "ShaderNodePhotonCapture");
   define("ShaderNode", "ShaderNodeMapping", def_sh_mapping);
   define("ShaderNode", "ShaderNodeMapRange", def_map_range);
   define("ShaderNode", "ShaderNodeMath", def_math);

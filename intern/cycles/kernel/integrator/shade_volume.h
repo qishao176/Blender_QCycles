@@ -3085,7 +3085,8 @@ volume_integrate_event(KernelGlobals kg,
       if (kernel_data.integrator.use_photon_caustics) {
         /* Volume is the first non-specular event next to the photon specular suffix.
          * A subsequent volume event resets the suffix, exactly as a diffuse surface does. */
-        INTEGRATOR_STATE_WRITE(state, path, photon_caustics) = 1u;
+        INTEGRATOR_STATE_WRITE(state, path, photon_caustics) =
+            1u | (INTEGRATOR_STATE(state, path, photon_caustics) & GAUSSIAN_PATH_MARKERS);
       }
 #  endif
       return VOLUME_PATH_SCATTERED;

@@ -53,6 +53,9 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("emission", PASS_EMISSION);
     pass_type_enum.insert("background", PASS_BACKGROUND);
     pass_type_enum.insert("caustics", PASS_CAUSTICS);
+    pass_type_enum.insert("gaussian_surface_radiance", PASS_GAUSSIAN_SURFACE_RADIANCE);
+    pass_type_enum.insert("gaussian_surface_rgb", PASS_GAUSSIAN_SURFACE_RGB);
+    pass_type_enum.insert("gaussian_surface_value", PASS_GAUSSIAN_SURFACE_VALUE);
     pass_type_enum.insert("ao", PASS_AO);
     pass_type_enum.insert("diffuse", PASS_DIFFUSE);
     pass_type_enum.insert("diffuse_direct", PASS_DIFFUSE_DIRECT);
@@ -222,6 +225,7 @@ PassInfo Pass::get_info(const PassType type,
     case PASS_EMISSION:
     case PASS_BACKGROUND:
     case PASS_CAUSTICS:
+    case PASS_GAUSSIAN_SURFACE_RADIANCE:
     case PASS_LPE:
       pass_info.num_components = 3;
       pass_info.use_exposure = true;
@@ -389,6 +393,10 @@ PassInfo Pass::get_info(const PassType type,
     case PASS_AOV_COLOR:
       pass_info.num_components = 4;
       break;
+    case PASS_GAUSSIAN_SURFACE_RGB:
+      pass_info.num_components = 3;
+      break;
+    case PASS_GAUSSIAN_SURFACE_VALUE:
     case PASS_AOV_VALUE:
       pass_info.num_components = 1;
       break;

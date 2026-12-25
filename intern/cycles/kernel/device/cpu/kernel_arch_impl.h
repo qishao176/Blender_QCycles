@@ -117,6 +117,19 @@ void KERNEL_FUNCTION_FULL_NAME(integrator_photon_caustics_emit)(const ThreadKern
 #endif
 }
 
+void KERNEL_FUNCTION_FULL_NAME(integrator_gaussian_surface_build)(
+    const ThreadKernelGlobalsCPU *kg, const uint stored_index, const int extend)
+{
+#ifdef KERNEL_STUB
+  STUB_ASSERT(KERNEL_ARCH, integrator_gaussian_surface_build);
+  (void)kg;
+  (void)stored_index;
+  (void)extend;
+#else
+  integrator_gaussian_surface_build(kg, stored_index, extend);
+#endif
+}
+
 void KERNEL_FUNCTION_FULL_NAME(integrator_photon_caustics_reconstruct)(
     const ThreadKernelGlobalsCPU *kg, const uint stored_index)
 {

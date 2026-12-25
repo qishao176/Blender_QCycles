@@ -5,7 +5,7 @@
 """Photon receiver evaluation on transparent surfaces, run inside Blender.
 
 Use --mode benchmark with both builds to compare the same scene without a receiver
-node. Use --mode regression on the build that exposes Is Photon Receiver Evaluation.
+node. Regression checks explicit capture and the read-only Photon Path socket.
 """
 
 import argparse
@@ -40,9 +40,26 @@ def relative_error(actual, expected):
                  max(np.abs(expected).sum(dtype=np.float64), 1e-10))
 
 
+def attach_capture(graph, shader, surface, transmission=1.0):
+    """Keep ordinary camera shading, add an explicit photon control to the material."""
+    capture = graph.nodes.new('ShaderNodePhotonCapture')
+    capture.inputs['Transmission Gain'].default_value = transmission
+    add = graph.nodes.new('ShaderNodeAddShader')
+    graph.links.new(shader, add.inputs[0])
+    graph.links.new(capture.outputs['Shader'], add.inputs[1])
+    graph.links.new(add.outputs[0], surface)
+    return capture, add.outputs[0]
+
+
 def run(args):
     args.output_dir.mkdir(parents=True, exist_ok=True)
     scene, mirror, rear, lamp, tree, caster_selection, output = setup(args)
+    gaussian = args.footprint == 'GAUSSIAN_SURFACE_DENSITY'
+    scene.cycles.photon_caustics_footprint = args.footprint
+    scene.cycles.photon_caustics_ellipse_noise_strength = 0
+    if gaussian:
+        scene.cycles.gaussian_surface_support = scene.cycles.photon_caustics_radius
+        bpy.context.view_layer.cycles.use_pass_gaussian_surface = True
     scene.render.resolution_x = scene.render.resolution_y = args.resolution
     scene.render.use_persistent_data = True
     scene.render.film_transparent = True
@@ -117,7 +134,7 @@ def run(args):
                 material.links.new(signal, mix.inputs[0])
                 material.links.new(transparent.outputs[0], mix.inputs[1])
                 material.links.new(diffuse.outputs[0], mix.inputs[2])
-                material.links.new(mix.outputs[0], surface)
+                attach_capture(material, mix.outputs[0], surface)
         bpy.ops.render.render()
         seconds = []
         for _ in range(args.repeats):
@@ -157,15 +174,34 @@ def run(args):
 
     material.links.new(transparent.outputs[0], mix.inputs[1])
     material.links.new(diffuse.outputs[0], mix.inputs[2])
+    legacy = case('legacy_receiver_socket_without_capture')
+    check('path_socket_alone_cannot_capture', legacy['LPE_Card'].max() == 0,
+          legacy['LPE_Card'].max())
+    # A Principled thin wall and a nonzero film no longer opt into a detector via a link.
+    thin = material.nodes.new('ShaderNodeBsdfPrincipled')
+    thin.inputs['Thin Wall'].default_value = True
+    thin.inputs['Thin Film Thickness'].default_value = 300
+    thin.inputs['Subsurface Weight'].default_value = 1
+    material.links.new(thin.outputs[0], mix.inputs[2])
+    legacy = case('legacy_thin_wall_without_capture')
+    check('thin_wall_cannot_enable_capture', legacy['LPE_Card'].max() == 0,
+          legacy['LPE_Card'].max())
+    material.links.new(diffuse.outputs[0], mix.inputs[2])
+    _, sensor = attach_capture(material, mix.outputs[0], surface)
     measured = case('transparent_rough_diffuse')
     match('rough_diffuse_response', measured['LPE_Card'], physical['LPE_Card'])
     match('rear_flux', measured['LPE_Rear'], empty['LPE_Rear'])
     match('caustics_sums_receivers', measured['Caustics'],
           measured['LPE_Card'] + measured['LPE_Rear'])
-    match('transparent_beauty', measured['Combined'], empty['Combined'])
-    match('ordinary_light_excludes_measurement', measured['LPE_Ordinary'], empty['LPE_Ordinary'])
-    match('union_includes_measurement_once', measured['LPE_Union'],
-          measured['LPE_Ordinary'] + measured['LPE_Card'])
+    match('transparent_beauty', measured['Combined'], empty['Combined'] + measured['LPE_Card'])
+    match('total_light_includes_measurement', measured['LPE_Ordinary'],
+          empty['LPE_Ordinary'] + measured['LPE_Card'])
+    match('union_includes_measurement_once', measured['LPE_Union'], measured['LPE_Ordinary'], .0005)
+    if gaussian:
+        match('gaussian_all_receivers', measured['Gaussian Radiance'], measured['Caustics'], .0005)
+        match('first_visible_density', measured['Gaussian Surface Density'],
+              physical['Gaussian Surface Density'], .0005)
+        assert 0 < measured['Gaussian Query'].max() <= 1.0001
     np.testing.assert_array_equal(measured['Alpha'], empty['Alpha'])
 
     # Keep ordinary transparent intersections, optical visibility and target geometry
@@ -173,9 +209,10 @@ def run(args):
     card.cycles.is_caustics_caster = True
     material.links.new(transparent.outputs[0], surface)
     passthrough = case('ordinary_transparent_caster')
-    material.links.new(mix.outputs[0], surface)
+    material.links.new(sensor, surface)
     instrumented = case('measured_transparent_caster')
-    match('same_transparent_geometry_beauty', instrumented['Combined'], passthrough['Combined'], .0005)
+    match('same_transparent_geometry_beauty', instrumented['Combined'],
+          passthrough['Combined'] + instrumented['LPE_Card'], .0005)
     match('same_transparent_geometry_rear', instrumented['LPE_Rear'], passthrough['LPE_Rear'], .0005)
     np.testing.assert_array_equal(instrumented['Alpha'], passthrough['Alpha'])
     card.cycles.is_caustics_caster = False
@@ -215,7 +252,7 @@ def run(args):
     material.links.new(diffuse.outputs[0], surface)
     independent_physical = case('independent_ordinary')
     match('independent_card', independent['LPE_Card'], independent_physical['LPE_Card'])
-    material.links.new(mix.outputs[0], surface)
+    material.links.new(sensor, surface)
     cycles.use_photon_cache = True
     cycles.photon_cache_order = 'AFTER'
     replayed = case('compact_cache_after')
@@ -231,7 +268,7 @@ def run(args):
     material.links.new(diffuse.outputs[0], surface)
     coupled_physical = case('coupled_ordinary')
     match('coupled_physical_card', coupled['LPE_Card'], coupled_physical['LPE_Card'])
-    material.links.new(mix.outputs[0], surface)
+    material.links.new(sensor, surface)
     cycles.photon_caustics_separate_sampling = True
     cycles.photon_caustics_sampling_budget = 'SHARED'
     cycles.photon_cache_order = 'BEFORE'
@@ -239,7 +276,7 @@ def run(args):
     rear.hide_render = True
     isolated = case('transparent_film')
     check('transparent_film_alpha', isolated['Alpha'].max() == 0, isolated['Alpha'].max())
-    check('transparent_film_rgb', isolated['Combined'].max() == 0, isolated['Combined'].max())
+    match('transparent_film_rgb', isolated['Combined'], isolated['LPE_Card'], .0005)
     match('transparent_film_keeps_measurement', isolated['LPE_Card'], measured['LPE_Card'])
 
     scene.camera.location.z = 3
@@ -268,25 +305,19 @@ def run(args):
     material.links.new(mixed.outputs[0], mix.inputs[2])
     weighted = case('mixed_reflection_transmission')
     match('only_transmitted_fraction_on_back', weighted['LPE_Card'], .3 * transmitted['LPE_Card'])
-    thin = material.nodes.new('ShaderNodeBsdfPrincipled')
-    thin.inputs['Thin Wall'].default_value = True
-    thin.inputs['Base Color'].default_value = (.7, .45, .25, 1)
-    thin.inputs['Diffuse Roughness'].default_value = .85
-    thin.inputs['IOR'].default_value = 1
-    material.links.new(thin.outputs[0], mix.inputs[2])
-    reflection = case('thin_wall_no_diffuse_transmission')
-    check('thin_wall_alone_on_back', reflection['LPE_Card'].max() == 0,
-          reflection['LPE_Card'].max())
-    thin.inputs['Subsurface Weight'].default_value = 1
-    indirect = case('thin_wall_with_diffuse_transmission')
-    check('thin_wall_transmits', indirect['LPE_Card'].sum() > 0, indirect['LPE_Card'].sum())
+    material.links.new(translucent.outputs[0], mix.inputs[2])
     cycles.diffuse_bounces = 0
-    no_reflection = case('thin_wall_no_diffuse_bounces')
-    match('thin_transmission_uses_transmission_budget', no_reflection['LPE_Card'], indirect['LPE_Card'])
+    no_reflection = case('capture_no_diffuse_bounces')
+    match('capture_uses_transmission_budget', no_reflection['LPE_Card'], transmitted['LPE_Card'])
     cycles.transmission_bounces = 0
-    no_transmission = case('thin_wall_no_transmission_bounces')
-    check('thin_wall_exhausted_transmission_budget', no_transmission['LPE_Card'].max() == 0,
+    no_transmission = case('capture_no_transmission_bounces')
+    check('capture_exhausted_transmission_budget', no_transmission['LPE_Card'].max() == 0,
           no_transmission['LPE_Card'].max())
+
+    if gaussian:
+        report['passed'] = True
+        save()
+        return  # The following tests exercise the legacy differential reconstruction options.
 
     # Use the exact same sample stream and surface position on both sides of each
     # comparison. The floor behind the transparent card supplies independent physical
@@ -312,7 +343,7 @@ def run(args):
         reconstructed = case(method.lower() + '_physical')
         changed = relative_error(reconstructed['LPE_Card'], raw['LPE_Card'])
         check(method + '_modifies_reference_footprints', changed > .002, changed)
-        material.links.new(mix.outputs[0], surface)
+        material.links.new(sensor, surface)
         measured = case(method.lower() + '_measured')
         match(method + '_same_reconstructed_image', measured['LPE_Card'],
               reconstructed['LPE_Card'], tolerance=.0005)
@@ -323,6 +354,8 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--device', choices=('CPU', 'CUDA', 'OPTIX'), default='CPU')
+    parser.add_argument('--footprint', choices=('FIXED', 'DIFFERENTIAL', 'GAUSSIAN_SURFACE_DENSITY'),
+                        default='FIXED')
     parser.add_argument('--mode', choices=('benchmark', 'regression'), default='regression')
     parser.add_argument('--timing-surface', choices=('opaque', 'transparent', 'measured'), default='opaque')
     parser.add_argument('--samples', type=int, default=64)

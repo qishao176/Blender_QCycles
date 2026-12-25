@@ -414,17 +414,6 @@ static PyObject *bake_func(PyObject * /*self*/, PyObject *args)
   Py_RETURN_NONE;
 }
 
-static PyObject *viewport_lpe_error(BlenderSession *session)
-{
-  if (session->session && session->session->progress.get_error()) {
-    const string error = session->session->progress.get_error_message();
-    if (string_startswith(error, "LPE:")) {
-      return pyunicode_from_string(error.c_str());
-    }
-  }
-  Py_RETURN_NONE;
-}
-
 static PyObject *view_draw_func(PyObject * /*self*/, PyObject *args)
 {
   PyObject *pysession;
@@ -447,12 +436,6 @@ static PyObject *view_draw_func(PyObject * /*self*/, PyObject *args)
 
   BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
 
-  PyObject *error = viewport_lpe_error(session);
-  if (error != Py_None) {
-    return error;
-  }
-  Py_DECREF(error);
-
   if (PyLong_AsVoidPtr(pyrv3d)) {
     /* 3d view drawing */
     int viewport[4];
@@ -463,7 +446,7 @@ static PyObject *view_draw_func(PyObject * /*self*/, PyObject *args)
     Py_END_ALLOW_THREADS;
   }
 
-  return viewport_lpe_error(session);
+  Py_RETURN_NONE;
 }
 
 static PyObject *view_pause_func(PyObject * /*self*/, PyObject *args)
@@ -536,7 +519,7 @@ static PyObject *sync_func(PyObject * /*self*/, PyObject *args)
   session->synchronize(*b_depsgraph);
   Py_END_ALLOW_THREADS;
 
-  return viewport_lpe_error(session);
+  Py_RETURN_NONE;
 }
 
 static PyObject *prewarm_optix_cache_func(PyObject * /*self*/, PyObject *args)
@@ -1492,6 +1475,21 @@ static PyObject *query_gpu_ready(PyObject *, PyObject *owner)
                                                 Session::GPUQueryStatus::UNAVAILABLE));
 }
 
+static PyObject *query_gpu_input_size(PyObject *, PyObject *owner)
+{
+  auto *bs = static_cast<BlenderSession *>(PyLong_AsVoidPtr(owner));
+  if (PyErr_Occurred()) {
+    return nullptr;
+  }
+  if (bs && bs->session) {
+    const int2 size = bs->session->gpu_query_input_size.load();
+    if (size.x && size.y) {
+      return Py_BuildValue("(ii)", size.x, size.y);
+    }
+  }
+  Py_RETURN_NONE;
+}
+
 static PyObject *query_gpu_submit(PyObject *, PyObject *args)
 {
   PyObject *owner;
@@ -1558,6 +1556,7 @@ static PyMethodDef methods[] = {
     {"query_display_processor", query_display_processor_func, METH_O, nullptr},
     {"query_display_apply", query_display_apply_func, METH_VARARGS, nullptr},
     {"query_gpu_ready", query_gpu_ready, METH_O, nullptr},
+    {"query_gpu_input_size", query_gpu_input_size, METH_O, nullptr},
     {"photon_viewport_probe", photon_viewport_probe, METH_O, nullptr},
     {"photon_device_memory", photon_device_memory_func, METH_VARARGS, nullptr},
     {"query_gpu_submit", query_gpu_submit, METH_VARARGS, nullptr},

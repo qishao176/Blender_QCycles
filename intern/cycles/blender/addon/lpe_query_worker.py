@@ -229,6 +229,9 @@ def run(job):
     c.samples = job['samples']
     c.use_adaptive_sampling = c.use_denoising = False
     c.time_limit = 0
+    # Query raw events. Independent denoising also removes SIMULTANEOUS from the
+    # dynamic order enum, even when the saved scene does not use tiling.
+    c.use_photon_denoising = c.use_photon_pass_denoising = False
     c.use_auto_tile = c.use_photon_cache = False
     c.photon_cache_order = 'SIMULTANEOUS'
     c.photon_caustics_sampling_budget = 'SHARED'

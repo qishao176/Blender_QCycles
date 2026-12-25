@@ -309,6 +309,11 @@ class NODE_MT_shader_node_shader_base(node_add_menu.NodeMenu):
         )
         self.node_operator(
             layout,
+            "ShaderNodePhotonCapture",
+            poll=object_material_shader_nodes_poll(context) and not eevee_shader_nodes_poll(context),
+        )
+        self.node_operator(
+            layout,
             "ShaderNodeBsdfPrincipled",
             poll=object_material_shader_nodes_poll(context),
         )

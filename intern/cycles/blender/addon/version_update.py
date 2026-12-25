@@ -101,7 +101,7 @@ def do_versions(self):
         library_versions.setdefault(library.version, []).append(library)
 
     # Do versioning per library, since they might have different versions.
-    max_need_versioning = (5, 2, 8)
+    max_need_versioning = (5, 3, 31)
     for version, libraries in library_versions.items():
         if version > max_need_versioning:
             continue
@@ -110,6 +110,11 @@ def do_versions(self):
         for scene in bpy.data.scenes:
             if scene.library not in libraries:
                 continue
+
+            # The short-lived QCycles dispersion experiment stored footprint 3.
+            # Keep the underlying Gaussian capture, leaving denoising opt-in.
+            if version == (5, 3, 31) and scene.cycles.get("photon_caustics_footprint") == 3:
+                scene.cycles["photon_caustics_footprint"] = 2
 
             # Auto tiling is always enabled now
             if version <= (5, 0, 77):

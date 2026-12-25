@@ -952,6 +952,18 @@ struct SVMNodeClosureBackground {
 static_assert(alignof(SVMNodeClosureBackground) <= alignof(uint));
 static_assert(sizeof(SVMNodeClosureBackground) % sizeof(uint) == 0);
 
+/* NODE_PHOTON_CAPTURE */
+struct SVMNodePhotonCapture {
+  SVMInputFloat capture_gain;
+  SVMInputFloat transmission_gain;
+  SVMInputInt refract_photons;
+  SVMInputFloat refraction_boost;
+  SVMStackOffset mix_weight_offset;
+  uint8_t _pad[3];
+};
+static_assert(alignof(SVMNodePhotonCapture) <= alignof(uint));
+static_assert(sizeof(SVMNodePhotonCapture) % sizeof(uint) == 0);
+
 /* NODE_CLOSURE_HOLDOUT */
 struct SVMNodeClosureHoldout {
   SVMStackOffset mix_weight_offset;

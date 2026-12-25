@@ -247,6 +247,8 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->photon_compact = 0;
   kfilm->pass_photon_sample_count = PASS_UNUSED;
   kfilm->pass_caustics = PASS_UNUSED;
+#define GAUSSIAN_SURFACE_PASS(member, label, type) kfilm->member = PASS_UNUSED;
+#include "kernel/film/gaussian_surface_passes_template.h"
   kfilm->pass_shadow_catcher = PASS_UNUSED;
   kfilm->pass_shadow_catcher_sample_count = PASS_UNUSED;
   kfilm->pass_shadow_catcher_matte = PASS_UNUSED;
@@ -369,6 +371,15 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_BACKGROUND:
         kfilm->pass_background = kfilm->pass_stride;
+        break;
+      case PASS_GAUSSIAN_SURFACE_RADIANCE:
+      case PASS_GAUSSIAN_SURFACE_RGB:
+      case PASS_GAUSSIAN_SURFACE_VALUE:
+#define GAUSSIAN_SURFACE_PASS(member, label, type) \
+  if (pass->get_type() == type && pass->get_name() == label) { \
+    kfilm->member = kfilm->pass_stride; \
+  }
+#include "kernel/film/gaussian_surface_passes_template.h"
         break;
       case PASS_CAUSTICS:
         kfilm->pass_caustics = kfilm->pass_stride;
@@ -603,12 +614,15 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         continue;
       }
       const PassInfo info = pass->get_info();
+      /* Gaussian statistics are photon-sample averages, independent of film exposure. */
+      const bool photon_stat = pass->get_type() == PASS_GAUSSIAN_SURFACE_RGB ||
+                               pass->get_type() == PASS_GAUSSIAN_SURFACE_VALUE;
       for (int c = 0; c < info.num_components; ++c) {
         /* 2 preserves denoised output between updates; 1 merges radiance; 0 copies
          * native metadata/alpha only, retaining its own camera-sample normalization. */
         merge[offset + c] = pass->get_mode() == PassMode::DENOISED ?
                                 2 :
-                                (info.use_exposure && c < 3 ? 1 : 0);
+                                ((info.use_exposure || photon_stat) && c < 3 ? 1 : 0);
       }
       offset += info.num_components;
     }

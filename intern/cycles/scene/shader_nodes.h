@@ -830,6 +830,17 @@ class BackgroundNode : public ShaderNode {
   NODE_SOCKET_API(float, surface_mix_weight)
 };
 
+class PhotonCaptureNode : public ShaderNode {
+ public:
+  SHADER_NODE_CLASS(PhotonCaptureNode)
+
+  NODE_SOCKET_API(float, capture_gain)
+  NODE_SOCKET_API(float, transmission_gain)
+  NODE_SOCKET_API(int, refract_photons)
+  NODE_SOCKET_API(float, refraction_boost)
+  NODE_SOCKET_API(float, surface_mix_weight)
+};
+
 class HoldoutNode : public ShaderNode {
  public:
   SHADER_NODE_CLASS(HoldoutNode)

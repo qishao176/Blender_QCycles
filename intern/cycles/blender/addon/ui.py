@@ -65,6 +65,30 @@ class CYCLES_PT_photon_presets(CyclesPresetPanel):
     preset_subdir = "cycles/photon"
     preset_add_operator = "render.cycles_photon_preset_add"
 
+    def draw(self, context):
+        layout = self.layout
+        layout.emboss = 'PULLDOWN_MENU'
+        layout.operator_context = 'EXEC_DEFAULT'
+        paths = bpy.utils.preset_paths(self.preset_subdir)
+        # Keep bundled entries ordered, without hiding or overwriting artists' own presets.
+        bundled = [path for path in paths if bpy.utils.is_path_builtin(path)]
+        for name in ("High Precision", "Fog", "Fast"):
+            for path in bundled:
+                filename = os.path.join(path, name.replace(" ", "_") + ".py")
+                if os.path.isfile(filename):
+                    op = layout.operator(self.preset_operator, text=name, text_ctxt=photon_caustics_context)
+                    op.filepath, op.menu_idname = filename, self.bl_idname
+                    break
+        # Older installations can still contain the retired built-in Preview.py.
+        for path in bundled:
+            self.path_menu([path], self.preset_operator,
+                           filter_path=lambda name: name not in {"High_Precision.py", "Fog.py", "Fast.py", "Preview.py"},
+                           filter_ext=lambda ext: ext.lower() in {".py", ".xml"})
+        custom = [path for path in paths if path not in bundled]
+        self.path_menu(custom or bundled, self.preset_operator, add_operator=self.preset_add_operator,
+                       filter_ext=lambda ext: bool(custom) and ext.lower() in {".py", ".xml"},
+                       display_name=lambda name: bpy.path.display_name(name, title_case=False))
+
 
 class CYCLES_PT_performance_presets(CyclesPresetPanel):
     bl_label = "Performance Presets"
@@ -342,6 +366,12 @@ class CYCLES_RENDER_PT_sampling_render(CyclesButtonsPanel, Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
 
+        if final_dlss_active(scene) and has_dlss_gpu_devices(context):
+            layout.prop(cscene, "dlss_animation_first_samples")
+            layout.prop(cscene, "dlss_animation_next_samples")
+            layout.prop(cscene, "time_limit")
+            return
+
         heading = layout.column(align=True, heading="Noise Threshold")
         row = heading.row(align=True)
         row.prop(cscene, "use_adaptive_sampling", text="")
@@ -390,14 +420,17 @@ class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
             col.prop(cscene, "dlss_render_density", slider=True)
             guide = getattr(self, "bl_category", "") == 'QCycles'
             if guide and cscene.dlss_render_density >= 100:
-                col.label_multiline(text="100% uses native resolution without upscaling. Consider regular rendering",
+                col.label_multiline(text="100% density uses native resolution and keeps temporal reconstruction",
                                     icon='INFO')
             deep = photon_caustics_uses_deep_output(scene)
             dlss = final_dlss_active(scene)
             if dlss and (guide or cscene.use_auto_tile):
                 col.label_multiline(text="DLSS renders the full frame. Tiling is temporarily disabled",
                                     icon='ERROR' if cscene.use_auto_tile else 'INFO')
-            if dlss and cscene.caustics_method in {'PHOTON', 'LIGHT_TRACING'} and (
+            if dlss and cscene.caustics_method == 'PHOTON' and cscene.use_photon_denoising and not deep:
+                col.label_multiline(text="DLSS reconstructs only the camera image. Independent photons are added "
+                                          "afterwards. Animation history is disabled", icon='INFO')
+            elif dlss and cscene.caustics_method in {'PHOTON', 'LIGHT_TRACING'} and (
                     guide or cscene.photon_caustics_separate_sampling):
                 if cscene.photon_caustics_separate_sampling:
                     col.label_multiline(text="DLSS disables separate caustic sampling during rendering", icon='ERROR')
@@ -407,25 +440,23 @@ class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
             animation = col.box()
             animation.use_property_split = False
             animation.enabled = dlss
-            animation.prop(cscene, "dlss_animation")
-            if cscene.dlss_animation:
-                rd = scene.render
+            rd = scene.render
+            if guide:
                 settings = animation.column()
                 settings.use_property_split = True
                 settings.prop(cscene, "dlss_animation_first_samples")
                 settings.prop(cscene, "dlss_animation_next_samples")
-                if (deep or rd.use_border or (rd.use_motion_blur and context.view_layer.use_motion_blur) or rd.use_multiview or
-                        len(scene.view_layers) > 1 or cscene.use_sample_subset or cscene.time_limit or
-                        cscene.use_overscan):
-                    animation.label_multiline(
-                        text="Use one full frame and view layer, fixed samples, no motion blur or overscan. Unsupported outputs use regular samples",
-                        icon='ERROR')
-                elif guide:
-                    animation.label_multiline(
-                        text="Animation only. Fixed camera samples with a new seed per frame. Camera changes and frame gaps restart history",
-                        icon='INFO')
-                if dlss and scene.frame_step > 1:
-                    animation.label_multiline(text="Frame Step above 1 restarts history on each frame", icon='ERROR')
+            if (deep or rd.use_border or rd.use_multiview or len(scene.view_layers) > 1 or
+                    cscene.use_sample_subset or cscene.use_overscan):
+                animation.label_multiline(
+                    text="Frame history unavailable. DLSS uses first frame samples for each render",
+                    icon='INFO')
+            else:
+                animation.label_multiline(
+                    text="Stills and camera cuts use first frame samples. Consecutive frames reuse history",
+                    icon='INFO')
+            if dlss and scene.frame_step > 1:
+                animation.label_multiline(text="Frame Step above 1 restarts history on each frame", icon='ERROR')
             passes = col.row()
             passes.active = not deep and not scene.render.use_border
             passes.prop(cscene, "dlss_denoise_passes")
@@ -740,7 +771,10 @@ class CYCLES_RENDER_PT_light_paths(CyclesButtonsPanel, Panel):
         CYCLES_PT_integrator_presets.draw_panel_header(self.layout)
 
     def draw(self, context):
-        pass
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(context.scene.cycles, "use_far_origin_precision")
 
 
 class CYCLES_RENDER_PT_light_paths_integrator(CyclesButtonsPanel, Panel):
@@ -985,21 +1019,23 @@ def draw_caustic_sampling(layout, scene, *, guide=False):
     cscene = scene.cycles
     lt = cscene.caustics_method == 'LIGHT_TRACING'
     deep = photon_caustics_uses_deep_output(scene)
-    dlss = final_dlss_active(scene)
-    tiled = cscene.use_auto_tile and not dlss and not deep
+    filtering = cscene.caustics_method == 'PHOTON' and not deep and cscene.use_photon_denoising
+    reconstruct = final_dlss_active(scene)
+    dlss = reconstruct and not filtering
+    tiled = cscene.use_auto_tile and not reconstruct and not deep
     sampling = layout.column(align=True)
     sampling.enabled = not deep
     label = "Separate Caustic Sampling" if lt else "Separate Photon Sampling"
     separate = sampling.row()
-    separate.enabled = not (dlss or tiled)
-    prop = ("ui_dlss_separate" if dlss else "ui_tiled_separate" if tiled else
+    separate.enabled = not (dlss or tiled or filtering)
+    prop = ("ui_dlss_separate" if dlss else "ui_tiled_separate" if tiled or filtering else
             "photon_caustics_separate_sampling")
     separate.prop(cscene, prop, text=label, text_ctxt=photon_caustics_context)
     if dlss:
         if cscene.photon_caustics_separate_sampling:
             sampling.label_multiline(text="DLSS disables separate caustic sampling during rendering", icon='ERROR')
         return
-    if cscene.photon_caustics_separate_sampling or tiled:
+    if cscene.photon_caustics_separate_sampling or tiled or filtering:
         sampling.prop(cscene, "photon_caustics_sampling_budget",
                       text="Caustic Sampling Budget" if lt else "Photon Sampling Budget",
                       text_ctxt=photon_caustics_context)
@@ -1014,7 +1050,7 @@ def draw_caustic_sampling(layout, scene, *, guide=False):
                                f"  {min(maximum, cscene.photon_caustics_samples)}", translate=False)
     if tiled and (guide or not cscene.photon_caustics_separate_sampling):
         sampling.label_multiline(text="Tiling automatically separates caustics and shares one full-frame cache", icon='INFO')
-    elif guide and not deep and not cscene.photon_caustics_separate_sampling:
+    elif guide and not deep and not filtering and not cscene.photon_caustics_separate_sampling:
         sampling.label(text="Using camera sample limit", text_ctxt=photon_caustics_context, icon='INFO')
     elif guide and not deep and cscene.photon_caustics_sampling_budget == 'SHARED':
         sampling.label_multiline(text="Shared keeps the camera limit. Select Independent Maximum Samples to set a different limit", icon='INFO')
@@ -1114,19 +1150,22 @@ def _photon_map_cost(c, lpe, receiver):
     # Match PathTraceWorkGPU::alloc_photon_caustics and resize_photon_detector_map.
     # Charge a full map before the first IPR probe. A sparse first frame says little
     # about later guided rounds or the next frame of an animation.
-    adaptive = c.use_photon_adaptive_radius and c.photon_adaptive_max_scale > 1
+    gaussian = c.photon_caustics_footprint == 'GAUSSIAN_SURFACE_DENSITY'
+    adaptive = not gaussian and c.use_photon_adaptive_radius and c.photon_adaptive_max_scale > 1
     method = c.photon_reconstruction_method if adaptive else 'LEGACY'
     ellipse = method == 'ELLIPSE_COVERAGE'
     statistics = ellipse and c.use_photon_cell_statistics and c.photon_reconstruction_pilot_scale > 1
     pilot = ellipse or (adaptive and method != 'REGIONAL' and c.use_photon_gradient_guard and
                         c.photon_gradient_strength > 0 and c.photon_caustics_footprint == 'DIFFERENTIAL')
     filter_mode = c.photon_reconstruction_filter if adaptive else 'LEGACY'
-    history = lpe or filter_mode in {'PATH', 'PATH_NORMAL'}
+    history = gaussian or lpe or filter_mode in {'PATH', 'PATH_NORMAL'}
     events = 12 * (c.max_bounces + 1 + c.transparent_max_bounces) if history else 0
     guide = 16 if c.use_photon_guiding or c.use_photon_area_guiding else 0
     beam = 48 if method != 'LEGACY' and c.use_photon_beam_continuity else 0
     query = 4 if c.use_photon_query_index else 0
     record = 64 + 4 + query + 16 * pilot + 8 * (filter_mode != 'LEGACY') + beam + events
+    if gaussian:
+        record += 96  # KernelGaussianSurface
     bucket = 4 + query + 8 * statistics
     detector = record + 4 * (ellipse and c.use_photon_neighbor_selection) if receiver else 0
 
@@ -1215,8 +1254,24 @@ class CYCLES_RENDER_PT_photon_sampling(CyclesButtonsPanel, Panel):
         layout.prop(cscene, "use_photon_query_index")
         layout.separator()
         draw_caustic_sampling(layout, context.scene, guide=guide)
-        if guide:
+        if guide and cscene.photon_caustics_footprint != 'GAUSSIAN_SURFACE_DENSITY':
             draw_photon_size_hint(context, layout, memory_limit)
+
+
+class CYCLES_RENDER_PT_photon_schedule(CyclesButtonsPanel, Panel):
+    bl_label = "Photon Rendering and Denoising"
+    bl_translation_context = photon_caustics_context
+    bl_parent_id = "CYCLES_RENDER_PT_light_paths_caustics"
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON'
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        draw_photon_cache_settings(layout, context.scene)
 
 
 def _photon_ipr_budget(cscene):
@@ -1433,6 +1488,12 @@ class CYCLES_RENDER_PT_photon_footprint(CyclesButtonsPanel, Panel):
         differential = cscene.photon_caustics_footprint == 'DIFFERENTIAL'
         col = layout.column(align=True)
         col.prop(cscene, "photon_caustics_footprint")
+        if cscene.photon_caustics_footprint == 'GAUSSIAN_SURFACE_DENSITY':
+            col.prop(cscene, "gaussian_surface_support")
+            col.prop(cscene, "gaussian_surface_neighbors")
+            col.prop(cscene, "caustics_volume_spread")
+            col.prop(context.view_layer.cycles, "use_pass_gaussian_surface")
+            return
         if differential:
             col.prop(cscene, "use_photon_spectral_differentials")
         col.prop(cscene, "photon_caustics_radius")
@@ -1463,7 +1524,8 @@ class CYCLES_RENDER_PT_photon_adaptive_reconstruction(CyclesButtonsPanel, Panel)
 
     @classmethod
     def poll(cls, context):
-        return super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON'
+        return (super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON' and
+                context.scene.cycles.photon_caustics_footprint != 'GAUSSIAN_SURFACE_DENSITY')
 
     def draw(self, context):
         layout = self.layout
@@ -1749,18 +1811,43 @@ def draw_photon_cache_settings(layout, scene):
     cscene = scene.cycles
     if cscene.caustics_method not in {'PHOTON', 'LIGHT_TRACING'}:
         return
-    dlss = final_dlss_active(scene)
     deep = photon_caustics_uses_deep_output(scene)
-    tiled = cscene.use_auto_tile and not dlss and not deep
-    separate = not dlss and not deep and (cscene.photon_caustics_separate_sampling or tiled)
-    if cscene.caustics_method == 'PHOTON':
-        cache = layout.row()
-        cache.enabled = separate and not tiled and cscene.photon_cache_order != 'SIMULTANEOUS'
-        prop = "ui_dlss_cache" if dlss else "ui_tiled_separate" if tiled else "use_photon_cache"
-        cache.prop(cscene, prop, text="Use Photon Cache", text_ctxt=photon_caustics_context)
+    filtering = cscene.caustics_method == 'PHOTON' and not deep and cscene.use_photon_denoising
+    reconstruct = final_dlss_active(scene)
+    dlss = reconstruct and not filtering
+    tiled = cscene.use_auto_tile and not reconstruct and not deep
+    separate = not dlss and not deep and (cscene.photon_caustics_separate_sampling or tiled or filtering)
     order = layout.row()
-    order.enabled = not dlss and (separate or (cscene.caustics_method == 'LIGHT_TRACING' and not deep))
-    order.prop(cscene, "ui_dlss_order" if dlss else "photon_cache_order")
+    prop = "ui_dlss_order" if dlss else "photon_cache_order"
+    if cscene.caustics_method == 'LIGHT_TRACING':
+        order.enabled = not dlss and not deep
+        order.prop(cscene, prop)
+        return
+
+    order.enabled = separate
+    order.prop(cscene, prop, text="Photon Render Order", text_ctxt=photon_caustics_context)
+    cache = layout.row()
+    cache.enabled = separate and not filtering and not tiled and cscene.photon_cache_order != 'SIMULTANEOUS'
+    prop = "ui_dlss_cache" if dlss else "ui_tiled_separate" if tiled or filtering else "use_photon_cache"
+    cache.prop(cscene, prop, text="Use Photon Cache", text_ctxt=photon_caustics_context)
+    layout.separator()
+    denoise = layout.column(align=True)
+    denoise.enabled = not deep
+    denoise.prop(cscene, "use_photon_denoising")
+    options = denoise.column(align=True)
+    options.enabled = filtering
+    options.prop(cscene, "photon_denoising_method")
+    if cscene.photon_denoising_method in {'RGB', 'OPTIX'}:
+        options.prop(cscene, "photon_denoising_strength", slider=True)
+    options.prop(cscene, "use_photon_pass_denoising")
+    if not dlss and not deep:
+        if filtering or tiled:
+            layout.label_multiline(text="Tiling or photon denoising requires a full photon image. "
+                                        "Choose before or after scene sampling.",
+                                   text_ctxt=photon_caustics_context, icon='INFO')
+        elif not separate:
+            layout.label_multiline(text="Enable Separate Photon Sampling to choose the render order.",
+                                   text_ctxt=photon_caustics_context, icon='INFO')
 
 
 class CYCLES_RENDER_PT_performance_memory(CyclesButtonsPanel, Panel):
@@ -1788,7 +1875,8 @@ class CYCLES_RENDER_PT_performance_memory(CyclesButtonsPanel, Panel):
         tiles.prop(cscene, "ui_dlss_tile_size" if dlss else "tile_size")
         if dlss and cscene.use_auto_tile:
             layout.label_multiline(text="DLSS renders the full frame. Tiling is temporarily disabled", icon='ERROR')
-        draw_photon_cache_settings(layout, scene)
+        if cscene.caustics_method == 'LIGHT_TRACING':
+            draw_photon_cache_settings(layout, scene)
         layout.prop(cscene, "deep_simple_mode")
         layout.prop(cscene, "deep_tile_budget_mb")
         if (cscene.deep_simple_mode and cscene.caustics_method == 'PHOTON' and
@@ -2069,6 +2157,9 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
 
         col = layout.column(heading="Other", align=True)
         col.prop(cycles_view_layer, "use_pass_caustics")
+        if (context.scene.cycles.caustics_method == 'PHOTON' and
+                context.scene.cycles.photon_caustics_footprint == 'GAUSSIAN_SURFACE_DENSITY'):
+            col.prop(cycles_view_layer, "use_pass_gaussian_surface")
         col.prop(view_layer, "use_pass_emit", text="Emission")
         col.prop(view_layer, "use_pass_environment")
         col.prop(view_layer, "use_pass_ambient_occlusion", text="Ambient Occlusion")
@@ -3693,6 +3784,7 @@ classes = (
     CYCLES_MT_caustics_method,
     CYCLES_RENDER_PT_light_paths_caustics,
     CYCLES_RENDER_PT_photon_sampling,
+    CYCLES_RENDER_PT_photon_schedule,
     CYCLES_RENDER_PT_photon_footprint,
     CYCLES_RENDER_PT_photon_adaptive_reconstruction,
     CYCLES_RENDER_PT_photon_guiding,

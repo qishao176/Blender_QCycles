@@ -92,6 +92,8 @@ struct FresnelGeneralizedSchlick {
   Spectrum f0, f90;
   /* Negative exponent signals a special case where the real Fresnel is remapped to F0...F90. */
   float exponent;
+  /* Light-side Principled glass attenuates only transmitted flux, after lobe selection. */
+  float transmission_scale;
 };
 
 struct FresnelF82Tint {
@@ -203,7 +205,8 @@ generalized_schlick_setup(const float ior,
           /* .tint = */ tint,
           /* .f0 = */ F0_from_ior(ior) * reflection_tint,
           /* .f90 = */ one_spectrum(),
-          /* .exponent = */ -ior};
+          /* .exponent = */ -ior,
+          /* .transmission_scale = */ 1.0f};
 }
 
 /* Beckmann VNDF importance sampling algorithm from:
@@ -906,6 +909,18 @@ ccl_device_forceinline int bsdf_microfacet_eval_flag(const ccl_private Microface
   return alpha_is_almost_specular(bsdf->alpha_x, bsdf->alpha_y) ? 0 : SR_BSDF_HAS_EVAL;
 }
 
+/* Keep the Fresnel probabilities independent of the light-side transmission control. */
+ccl_device_forceinline Spectrum microfacet_transmitted_flux(
+    const ccl_private MicrofacetBsdf *bsdf, const FresnelCoeff coeff)
+{
+  if (bsdf->fresnel_type == MicrofacetFresnel::GENERALIZED_SCHLICK) {
+    const ccl_private FresnelGeneralizedSchlick *fresnel =
+        (const ccl_private FresnelGeneralizedSchlick *)bsdf->fresnel;
+    return coeff.transmittance * fresnel->transmission_scale;
+  }
+  return coeff.transmittance;
+}
+
 template<MicrofacetType m_type>
 ccl_device Spectrum bsdf_microfacet_eval(KernelGlobals kg,
                                          const ccl_private ShaderClosure *sc,
@@ -992,8 +1007,9 @@ ccl_device Spectrum bsdf_microfacet_eval(KernelGlobals kg,
   const float lobe_pdf = is_transmission ? 1.0f - pdf_reflect : pdf_reflect;
 
   *pdf = common * lobe_pdf / (1.0f + lambdaI);
-  return (is_transmission ? coeff.transmittance : coeff.reflectance) * common /
-         (1.0f + lambdaO + lambdaI);
+  const Spectrum value = is_transmission ? microfacet_transmitted_flux(bsdf, coeff) :
+                                           coeff.reflectance;
+  return value * common / (1.0f + lambdaO + lambdaI);
 }
 
 template<MicrofacetType m_type>
@@ -1082,7 +1098,7 @@ ccl_device int bsdf_microfacet_sample(KernelGlobals kg,
   }
 
   if (do_refract) {
-    *eval = coeff.transmittance;
+    *eval = microfacet_transmitted_flux(bsdf, coeff);
     *pdf = 1.0f - pdf_reflect;
     /* If the IOR is close enough to 1.0, just treat the interaction as specular. */
     m_singular = m_singular || (fabsf(m_eta - 1.0f) < 1e-4f);
@@ -1160,8 +1176,10 @@ ccl_device void bsdf_microfacet_setup_fresnel_generalized_schlick(
     ccl_private MicrofacetBsdf *bsdf,
     const float3 wi,
     ccl_private FresnelGeneralizedSchlick *fresnel,
-    const bool preserve_energy)
+    const bool preserve_energy,
+    const float transmission_scale = 1.0f)
 {
+  fresnel->transmission_scale = transmission_scale;
   fresnel->f0 = saturate(fresnel->f0);
   bsdf->fresnel_type = MicrofacetFresnel::GENERALIZED_SCHLICK;
   bsdf->fresnel = fresnel;
@@ -1529,7 +1547,8 @@ ccl_device_inline void bsdf_thin_glass_transmission_setup(KernelGlobals kg,
                                                           const float alpha,
                                                           const float ior,
                                                           const PathRayVisibility ray_visibility,
-                                                          const uint32_t path_flag)
+                                                          const uint32_t path_flag,
+                                                          const float transmission_scale)
 {
   const float transmission_alpha = bsdf_thin_glass_transmission_alpha(alpha, ior);
   if (!(ray_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
@@ -1537,7 +1556,7 @@ ccl_device_inline void bsdf_thin_glass_transmission_setup(KernelGlobals kg,
   {
     /* Smooth thin glass does not bend the ray and is effectively transparent, allocate transparent
      * closures for non-camera rays to improve sampling and keep render passes intact. */
-    bsdf_transparent_setup(sd, weight, path_flag);
+    bsdf_transparent_setup(sd, weight, path_flag, transmission_scale);
     return;
   }
 
@@ -1546,6 +1565,7 @@ ccl_device_inline void bsdf_thin_glass_transmission_setup(KernelGlobals kg,
   ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
       sd, sizeof(MicrofacetBsdf), weight);
   if (bsdf) {
+    bsdf->weight *= transmission_scale;
     bsdf->N = -N;
     bsdf->T = zero_float3();
     bsdf->alpha_x = bsdf->alpha_y = transmission_alpha;
@@ -1613,7 +1633,8 @@ ccl_device FresnelCoeff bsdf_thin_glass_setup(KernelGlobals kg,
                                               const float ior,
                                               const FresnelThinFilm thinfilm,
                                               const PathRayVisibility ray_visibility,
-                                              const uint32_t path_flag)
+                                              const uint32_t path_flag,
+                                              const float transmission_scale = 1.0f)
 {
   const float cos_theta_i = dot(N, sd->wi);
   const FresnelCoeff fresnel = bsdf_thin_glass_fresnel(
@@ -1622,7 +1643,8 @@ ccl_device FresnelCoeff bsdf_thin_glass_setup(KernelGlobals kg,
   bsdf_thin_glass_reflection_setup(
       kg, sd, tint.reflectance, fresnel.reflectance * weight, N, alpha);
   bsdf_thin_glass_transmission_setup(
-      kg, sd, fresnel.transmittance * weight, N, alpha, ior, ray_visibility, path_flag);
+      kg, sd, fresnel.transmittance * weight, N, alpha, ior, ray_visibility, path_flag,
+      transmission_scale);
 
   return fresnel;
 }

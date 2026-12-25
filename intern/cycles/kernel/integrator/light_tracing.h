@@ -29,10 +29,14 @@ ccl_device_inline bool light_tracing_zero_roughness(const ccl_private ShaderData
 
 /* Match the photon caster's microfacet-only restriction for PT replacement.
  * A mixed diffuse lobe must keep its native direct lighting. */
-ccl_device_inline bool light_tracing_forced_caster(const ccl_private ShaderData *sd)
+ccl_device_inline bool light_tracing_forced_caster(const ccl_private ShaderData *sd,
+                                                   const bool transmission)
 {
   if (!light_tracing_zero_roughness(sd) || (sd->shader_flag & SD_HAS_RAYTRACE)) {
     return false;
+  }
+  if (transmission && (sd->runtime_flag & SR_CAUSTIC_PARTIAL_TRANSMISSION)) {
+    return true;
   }
   for (int i = 0; i < sd->num_closure; ++i) {
     if (sd->closure[i].sample_weight && !CLOSURE_IS_BSDF_MICROFACET(sd->closure[i].type)) {
@@ -128,7 +132,8 @@ ccl_device_inline void light_tracing_bounce(KernelGlobals kg,
       }
     }
     else if ((old & LT_RECEIVER) &&
-             (singular || ((label & LABEL_GLOSSY) && light_tracing_forced_caster(sd))) &&
+             (singular || ((label & LABEL_GLOSSY) &&
+                           light_tracing_forced_caster(sd, label & LABEL_TRANSMIT))) &&
              light_tracing_event_allowed(kg, sd, label)) {
       /* Only the suffix after a receiver is replaced. Never modify the camera BSDF. */
       next = LT_RECEIVER | (old & LT_EXTENDED) |
@@ -166,7 +171,7 @@ ccl_device_inline bool light_tracing_owns_nee(KernelGlobals kg,
          (INTEGRATOR_STATE(state, path, mnee) & LT_RECEIVER) &&
          !INTEGRATOR_STATE(state, path, volume_bounce) &&
          !INTEGRATOR_STATE(state, path, transparent_bounce) &&
-         light_tracing_forced_caster(sd) && light_tracing_surface(sd) &&
+         light_tracing_forced_caster(sd, transmission) && light_tracing_surface(sd) &&
          light_tracing_event_allowed(kg, sd, transmission ? LABEL_TRANSMIT : LABEL_REFLECT) &&
          light_tracing_lamp(kg, light, direction, INTEGRATOR_STATE(state, path, mnee));
 }

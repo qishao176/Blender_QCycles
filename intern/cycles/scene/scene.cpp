@@ -333,10 +333,10 @@ static const char *photon_caustics_unavailable_reason(Scene *scene,
  * can therefore be selected independently, even in a scene with many volumes. Validate
  * potential overlap after displacement, instances and motion bounds have been updated,
  * rather than rejecting all multi-medium scenes during Blender synchronization. */
-static void validate_lpe_volume_selections(Scene *scene, Progress &progress)
+static string lpe_volume_selection_error(Scene *scene)
 {
   if (scene->film->lpe_volume_selections.empty()) {
-    return;
+    return {};
   }
   const Shader *world = scene->background->get_shader(scene);
   const bool world_volume = world && world->has_volume;
@@ -366,12 +366,12 @@ static void validate_lpe_volume_selections(Scene *scene, Progress &progress)
       overlaps |= size.x > 0.0f && size.y > 0.0f && size.z > 0.0f;
     }
     if (overlaps) {
-      progress.set_error("LPE: Object/Material volume selection for '" + object->name.string() +
-                         "' has overlapping volume bounds or a World medium; use Light Volume "
-                         "for combined media");
-      return;
+      return "LPE: Object/Material volume selection for '" + object->name.string() +
+             "' has overlapping volume bounds or a World medium; use Light Volume "
+             "for combined media";
     }
   }
+  return {};
 }
 
 /* Surface closure flags are available only after shader compilation. In a persistent
@@ -928,10 +928,14 @@ void Scene::device_update(Device *device_, Progress &progress)
       dscene.data.film.lpe_shadow_count = error ? 0 : shadow_count;
       dscene.data.film.lpe_native_shadow_count = dscene.data.film.lpe_shadow_count;
     }
-    validate_lpe_volume_selections(this, progress);
-    if (progress.get_error()) {
+    const string volume_error = lpe_volume_selection_error(this);
+    const auto lpe_program = film->get_lpe_program();
+    if (!volume_error.empty() && (!lpe_program || !lpe_program->viewport)) {
+      progress.set_error(volume_error);
       return;
     }
+    std::atomic_store(&film->lpe_volume_preview_error,
+                      volume_error.empty() ? nullptr : std::make_shared<const string>(volume_error));
     if (lpe_query_active()) {
       std::map<int, std::string> object_names, shader_names;
       for (const Object *ob : objects) {

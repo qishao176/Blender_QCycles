@@ -393,13 +393,12 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
     }
   }
   auto steps = compile_selection_states(selection, resolve, photon, error, light_tracing);
-  if (!steps.empty() && requests_caustics(path)) {
-    steps.back().flags |= LPE_INCLUDE_RECEIVER_EVALUATION;
-  }
   if (steps.empty() || (counts.empty() && !segment)) {
     return {std::move(steps), {}};
   }
-  /* Whole-path counts run alongside the ordered matcher, including the segment. */
+  /* Photon counts describe the deposited light path, including its receiver. The
+   * ordered matcher can still select objects between the receiver and camera. */
+  const bool photon_source = (steps.back().flags & LPE_PHOTON_SOURCE) != 0;
   vector<KernelLPEState> counters;
   for (const auto &[event, count, presence] : counts) {
     if (event == LPE_EMISSION || event == LPE_CAUSTICS) {
@@ -416,12 +415,36 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
       }
       continue;
     }
-    if (event != LPE_ALL) {
+    /* Photon gather evaluates each receiver lobe directly. A sampled camera lobe
+     * weight is only needed if the selection itself classifies that prefix. */
+    if (event != LPE_ALL && !photon_source) {
       steps.back().flags |= LPE_WEIGHTED;
+    }
+    if (photon_source) {
+      /* Wait for the actual gather, then start at zero or one according to its
+       * evaluated lobe. Only the stored light events advance the counter from
+       * there. For exact zero a matching receiver must never start the chain. */
+      constexpr int receiver_events = LPE_DIFFUSE | LPE_GLOSSY | LPE_TRANSMISSION | LPE_VOLUME;
+      const int unmatched = receiver_events & ~event;
+      const int matched = count > 0 ? receiver_events & event : 0;
+      const size_t first = counters.size() + (unmatched != 0) + (matched != 0);
+      const auto start_at_receiver = [&](const int events, const size_t initial_count) {
+        if (!events) {
+          return;
+        }
+        KernelLPEState start = {};
+        start.flags = LPE_COUNTER_START | LPE_MNEE_RECEIVER | LPE_LOOP;
+        start.events = events;
+        start.pass_offset = PASS_UNUSED;
+        start.next = first + initial_count - counters.size();
+        counters.push_back(start);
+      };
+      start_at_receiver(unmatched, 0);
+      start_at_receiver(matched, 1);
     }
     for (int i = 0; i <= count; i++) {
       KernelLPEState state = {};
-      state.flags = LPE_EVENT_COUNTER | (i == 0 ? LPE_COUNTER_START : 0);
+      state.flags = LPE_EVENT_COUNTER | (i == 0 && !photon_source ? LPE_COUNTER_START : 0);
       /* A presence counter stays satisfied once its first event advances it. */
       state.events = presence && i == count ? 0 : event;
       state.pass_offset = PASS_UNUSED;
@@ -722,11 +745,15 @@ bool lpe_can_reuse_sampling(const LPEGraph &graph, const std::set<string> &sampl
 bool lpe_paths_disjoint(const std::vector<const blender::bNodeSocket *> &a,
                         const std::vector<const blender::bNodeSocket *> &b)
 {
-  /* Whole-path predicates apply even across a Light Edit. A presence test
-   * overlaps every positive exact count of the same event. */
+  /* A photon with one diffuse receiver can also be part of a full path with
+   * two diffuse events. Only compare counts with the same starting point. */
+  const auto photon_scope = [](const auto &path) {
+    return !path.empty() && STREQ(path.front()->identifier, "Photon");
+  };
+  const bool same_scope = photon_scope(a) == photon_scope(b);
   for (const auto *left : a) {
     const auto &node = left->owner_node();
-    if (!STREQ(node.idname, "LPENodeEvent") || lpe_is_path_segment(node)) continue;
+    if (!same_scope || !STREQ(node.idname, "LPENodeEvent") || lpe_is_path_segment(node)) continue;
     const bool presence = lpe_is_path_presence(node);
     const int count = presence ? 1 : node.custom2;
     for (const auto *right : b) {
@@ -989,15 +1016,17 @@ LPESecondPhase lpe_second_phase(const blender::Scene &scene,
     return LPESecondPhase::None;
   blender::PointerRNA cycles = RNA_pointer_get(&ptr, "cycles");
   const bool tiled = RNA_boolean_get(&cycles, "use_auto_tile");
-  if (BlenderSync::use_dlss_render(scene, layer) ||
-      RNA_enum_get(&cycles, "integrator_method") != 0 ||
-      (!tiled && RNA_enum_get(&cycles, "photon_cache_order") == 2))
+  const int method = RNA_enum_get(&cycles, "caustics_method");
+  const bool independent = method == 1 && RNA_boolean_get(&cycles, "use_photon_denoising");
+  if (RNA_enum_get(&cycles, "integrator_method") != 0 ||
+      (!independent && (BlenderSync::use_dlss_render(scene, layer) ||
+                        (!tiled && RNA_enum_get(&cycles, "photon_cache_order") == 2))))
     return LPESecondPhase::None;
   /* LT has a separate dispatch even when its round budget follows camera spp. */
-  const int method = RNA_enum_get(&cycles, "caustics_method");
   if (method == 2)
     return LPESecondPhase::LightTracing;
-  if (method == 1 && (tiled || RNA_boolean_get(&cycles, "photon_caustics_separate_sampling")))
+  if (method == 1 && (tiled || independent ||
+                      RNA_boolean_get(&cycles, "photon_caustics_separate_sampling")))
     return LPESecondPhase::Photon;
   return LPESecondPhase::None;
 }
@@ -1260,6 +1289,16 @@ bool validate_lpe_state_budget(const LPEGraph &graph,
   return false;
 }
 
+LPEGraph lpe_viewport_fallback(const string &error)
+{
+  LPEGraph graph;
+  graph.program->viewport = true;
+  graph.program->shadow_link_error = error;
+  graph.program->expressions.emplace_back();
+  graph.program->viewer_expression = 0;
+  return graph;
+}
+
 void configure_lpe_preview(Film &film, std::shared_ptr<const LPEProgram> program, const bool enabled)
 {
   const string selected = film.get_lpe_display_output();
@@ -1272,6 +1311,12 @@ void configure_lpe_preview(Film &film, std::shared_ptr<const LPEProgram> program
     }
     if (const auto edit = program->edit_previews.find(selected); edit != program->edit_previews.end())
       display->viewer_expression = edit->second;
+    if (display->viewer_expression < 0 && !string_startswith(selected, "N:") &&
+        program->outputs.empty() && !program->shadow_link_error.empty()) {
+      /* A failed graph has no output table. Use its black fallback for named LPE
+       * channels too, leaving native viewport passes available. */
+      display->viewer_expression = program->viewer_expression;
+    }
     program = std::move(display);
   }
   if (enabled && string_startswith(selected, "N:") && selected != "N:COMBINED") {
@@ -1300,6 +1345,16 @@ void configure_lpe_preview(Film &film, std::shared_ptr<const LPEProgram> program
     return;
   }
   const auto &expression = program->expressions[program->viewer_expression];
+  if (expression.operation == LPEOperation::CONSTANT && is_zero(expression.value)) {
+    /* Invalid connections need no device buffer readback or denoising. Do not
+     * pick up an earlier expression's cached image while sampling is paused. */
+    film.lpe_preview_cache.reset();
+    film.set_lpe_preview(ustring(), [](const OutputDriver::Tile &tile, std::vector<float> &pixels) {
+      pixels.assign(size_t(tile.size.x) * tile.size.y * 3, 0.0f);
+      return true;
+    });
+    return;
+  }
   if (expression.operation == LPEOperation::MIX) {
     /* Merge of disjoint edited paths is a linear radiance union. Reuse the
      * native GPU pass mixer during interaction instead of reading pixels back
@@ -1470,41 +1525,46 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       })) {
     scene->light_manager->tag_update(scene, LightManager::LIGHT_MODIFIED);
   }
-  /* Persistent sessions may switch view layers or remove the LPE tree. */
-  for (Object *object : scene->objects) {
-    if (object->has_lpe_light_strength) {
-      object->has_lpe_light_strength = false;
-      scene->light_manager->tag_update(scene, LightManager::LIGHT_MODIFIED);
+  /* Clear all matcher state together, including temporary passes and any live
+   * light overrides installed before an invalid selection was discovered. */
+  const auto clear_matcher = [&]() {
+    /* Persistent sessions may switch view layers or remove the LPE tree. */
+    for (Object *object : scene->objects) {
+      if (object->has_lpe_light_strength) {
+        object->has_lpe_light_strength = false;
+        scene->light_manager->tag_update(scene, LightManager::LIGHT_MODIFIED);
+      }
     }
-  }
-  film.lpe_states.clear();
-  film.photon_lpe_states.clear();
-  film.photon_lpe_pass_names.clear();
-  film.photon_lpe_initial = 0;
-  const auto second_phase = lpe_second_phase(*b_scene, preview, film.get_use_deep_output(), &b_view_layer);
-  film.lpe_independent_photon = second_phase != LPESecondPhase::None;
-  film.lpe_selections.clear();
-  film.lpe_volume_selections.clear();
-  film.lpe_pass_names.clear();
-  film.lpe_initial = 0;
-  film.set_lpe_program(nullptr);
-  configure_lpe_preview(film, nullptr, false);
-  film.tag_modified();
-  set<Pass *> old_raw;
-  for (Pass *pass : scene->passes) {
-    if (string_startswith(pass->get_name().string(), "__LPE_raw_") ||
-        string_startswith(pass->get_name().string(), "__LPE_union_") ||
-        string_startswith(pass->get_name().string(), "__LPE_mask_") ||
-        string_startswith(pass->get_name().string(), "__LPE_edit_") ||
-        string_startswith(pass->get_name().string(), "__LPE_shadow_"))
-      old_raw.insert(pass);
-  }
-  scene->delete_nodes(old_raw);
-  blender::bNodeTree *tree = b_view_layer.lpe_node_tree;
-  if (!tree) {
+    film.lpe_states.clear();
+    film.photon_lpe_states.clear();
+    film.photon_lpe_pass_names.clear();
+    film.photon_lpe_initial = 0;
+    film.lpe_selections.clear();
+    film.lpe_volume_selections.clear();
+    film.lpe_pass_names.clear();
+    film.lpe_initial = 0;
+    film.set_lpe_program(nullptr);
+    configure_lpe_preview(film, nullptr, false);
+    film.tag_modified();
+    set<Pass *> old_raw;
+    for (Pass *pass : scene->passes) {
+      if (string_startswith(pass->get_name().string(), "__LPE_raw_") ||
+          string_startswith(pass->get_name().string(), "__LPE_union_") ||
+          string_startswith(pass->get_name().string(), "__LPE_mask_") ||
+          string_startswith(pass->get_name().string(), "__LPE_edit_") ||
+          string_startswith(pass->get_name().string(), "__LPE_shadow_"))
+        old_raw.insert(pass);
+    }
+    scene->delete_nodes(old_raw);
     lpe_synced_edits = 0;
     lpe_synced_resident_keys.clear();
     lpe_synced_sampling_keys.clear();
+  };
+  clear_matcher();
+  const auto second_phase = lpe_second_phase(*b_scene, preview, film.get_use_deep_output(), &b_view_layer);
+  film.lpe_independent_photon = second_phase != LPESecondPhase::None;
+  blender::bNodeTree *tree = b_view_layer.lpe_node_tree;
+  if (!tree) {
     return;
   }
   if (graph.shadow_catcher) {
@@ -1716,7 +1776,12 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       size_t first_selection = 0;
       for (size_t i = 0; i < steps.size(); i++) {
         auto &step = steps[i];
-        if (step.flags & LPE_EVENT_COUNTER) {
+        if ((step.flags & LPE_COUNTER_START) && (step.flags & LPE_MNEE_RECEIVER)) {
+          /* Receiver gates use relative offsets to enter the counter chain. */
+          film.lpe_initial |= uint64_t(1) << (base + i);
+          step.next = uint64_t(1) << (base + i + step.next);
+        }
+        else if (step.flags & LPE_EVENT_COUNTER) {
           first_selection = i + 1;
           if (step.flags & LPE_COUNTER_START) {
             film.lpe_initial |= uint64_t(1) << (base + i);
@@ -2178,14 +2243,15 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     }
   }
   if (!error.empty()) {
-    film.photon_lpe_states.clear();
-    film.photon_lpe_pass_names.clear();
-    film.photon_lpe_initial = 0;
-    film.lpe_states.clear();
-    film.lpe_selections.clear();
-    film.lpe_pass_names.clear();
-    film.lpe_initial = 0;
-    progress.set_error("LPE: " + error);
+    clear_matcher();
+    if (!preview) {
+      progress.set_error("LPE: " + error);
+      return;
+    }
+    LPEGraph fallback = lpe_viewport_fallback(error);
+    fallback.program->resample_light_edits = graph.program->resample_light_edits;
+    configure_lpe_preview(film, fallback.program, true);
+    film.set_lpe_program(std::move(fallback.program));
     return;
   }
   configure_lpe_preview(film, graph.program, preview);

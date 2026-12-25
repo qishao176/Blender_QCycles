@@ -16,6 +16,10 @@
 #include "kernel/sample/photon_gaussian.h"
 #include "kernel/sample/photon_spectrum.h"
 
+#if defined(QCYCLES_VCM_TRIAL) || defined(QCYCLES_VCM_GLASS)
+#  include "kernel/integrator/vcm_trial.h"
+#endif
+
 CCL_NAMESPACE_BEGIN
 
 /* A secondary ray on the shared edge of two triangles can hit the neighbour at t=0.
@@ -96,7 +100,7 @@ ccl_device_inline bool vcm_scatter(KernelGlobals kg,
                    refract_angle(sd->wi, sc->N, cos_t, 1.0f / bsdf->ior);
     v.label = LABEL_SINGULAR | (reflect ? LABEL_REFLECT : LABEL_TRANSMIT);
     v.pdf_forward = v.pdf_reverse = mass;
-    *flux *= sc->weight * (reflect ? f.reflectance : f.transmittance) / mass;
+    *flux *= sc->weight * (reflect ? f.reflectance : microfacet_transmitted_flux(bsdf, f)) / mass;
   }
   v.outgoing = wo;
   const float sign = (v.label & LABEL_TRANSMIT) ? -1.0f : 1.0f;
@@ -356,6 +360,11 @@ ccl_device void vcm_emit_point(KernelGlobals kg, IntegratorState state, const VC
     pdf = (1.0f - batch.guide_fraction) * pdf + batch.guide_fraction *
           photon_gaussian_direction_pdf(center, batch.guide_sigma, ray.D);
   }
+#ifdef QCYCLES_VCM_TRIAL
+  if ((vcm_trial::mode(kg) & 3) == 2) {
+    vcm_trial::propose(batch, path, ray, pdf);
+  }
+#endif
   const float intensity = vcm_point_intensity(kg, light, ray.D);
   Transform world, center;
   if (light_motion_transform(kg, light, ray.time, &world, &center)) {

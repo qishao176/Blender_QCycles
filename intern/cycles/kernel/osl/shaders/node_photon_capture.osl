@@ -1,0 +1,14 @@
+/* SPDX-FileCopyrightText: 2026 Blender Authors
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+#include "stdcycles.h"
+
+/* The photon emitter uses SVM. Ordinary shading gets an empty additive closure. */
+shader node_photon_capture(float CaptureGain = 1.0,
+                           float TransmissionGain = 0.0,
+                           int RefractPhotons = 0,
+                           float RefractionBoost = 0.0,
+                           output closure color Shader = 0)
+{
+}

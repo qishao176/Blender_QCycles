@@ -139,10 +139,14 @@ class PathTraceWork {
                                 const int samples_num,
                                 const int sample_offset);
   virtual void merge_photon_estimates() = 0;
+  virtual void release_photon_map() {}
+  virtual void restore_photon_map() {}
 
   /* Each replica keeps the full per-device budget and an independent random stream. */
   void set_photon_replica(const uint index);
   bool viewport_photon_probe = false;
+  /* Written by this worker only. The scheduler reads it after joining all devices. */
+  bool photon_memory_blocked = false;
   PhotonViewportProbe photon_probe;
   uint photon_sampling_seed() const;
   void set_photon_cache_native(const bool native)
@@ -209,7 +213,6 @@ class PathTraceWork {
    * Note that it is an actual render device (and never is a multi-device). */
   Device *device_;
   bool begin_photon_probe(uint round, bool restart);
-  bool photon_receiver_pass_requested() const;
   void record_photon_probe(const uint *counts, uint capacity, uint max_emission);
 
   /* Each estimator owns its raw film, masks and count; display only reads merged output. */

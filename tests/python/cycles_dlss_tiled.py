@@ -40,7 +40,7 @@ c.use_denoising = True
 c.denoiser = 'DLSS'
 c.dlss_progressive = False
 c.seed = 41
-c.samples = 8
+c.dlss_animation_first_samples = c.samples = 8
 c.use_adaptive_sampling = False
 c.photon_caustics_separate_sampling = True
 c.photon_caustics_sampling_budget = 'INDEPENDENT'

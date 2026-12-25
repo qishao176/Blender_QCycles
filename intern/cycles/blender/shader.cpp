@@ -856,6 +856,9 @@ static ShaderNode *add_node(Scene *scene,
   else if (b_node.is_type("ShaderNodeBlackbody"_ustr)) {
     node = graph->create_node<BlackbodyNode>();
   }
+  else if (b_node.is_type("ShaderNodePhotonCapture"_ustr)) {
+    node = graph->create_node<PhotonCaptureNode>();
+  }
   else if (b_node.is_type("ShaderNodePhotonPath"_ustr)) {
     node = graph->create_node<PhotonPathNode>();
   }

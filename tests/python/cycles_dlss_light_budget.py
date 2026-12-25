@@ -6,6 +6,7 @@ the fixture and -P this.py -- output_dir PHOTON (or LIGHT_TRACING) BEFORE (or SI
 Only the master checkbox changes between renders. Confirm the executed light and camera
 counts in the log. DLSS uses the camera budget regardless of the stored checkbox.
 """
+import os
 import sys
 from pathlib import Path
 
@@ -19,12 +20,14 @@ folder, method, order = sys.argv[sys.argv.index('--') + 1:]
 out = Path(folder).resolve()
 out.mkdir(exist_ok=True, parents=True)
 prefs = bpy.context.preferences.addons['cycles'].preferences
-prefs.compute_device_type = 'OPTIX'
+backend = os.environ.get('TEST_DLSS_DEVICE', 'OPTIX')
+prefs.compute_device_type = backend
 prefs.refresh_devices()
 for d in prefs.devices:
-    d.use = d.type == 'OPTIX'
+    d.use = d.type == backend
 scene = bpy.context.scene
 scene.render.engine = 'CYCLES'
+scene.render.use_motion_blur = os.environ.get('TEST_DLSS_SHUTTER') == '1'
 scene.render.resolution_percentage = 100
 scene.render.resolution_x = 480
 scene.render.resolution_y = 270
@@ -34,6 +37,7 @@ image = scene.render.image_settings
 image.media_type = 'MULTI_LAYER_IMAGE'
 image.file_format = 'OPEN_EXR_MULTILAYER'
 image.color_depth = '32'
+image.exr_codec = 'ZIP'
 layer = bpy.context.view_layer
 layer.lpe_node_tree = None
 layer.cycles.use_pass_caustics = True
@@ -41,8 +45,11 @@ layer.cycles.pass_debug_sample_count = False
 c = scene.cycles
 c.device = 'GPU'
 c.caustics_method = method
+if method == 'PHOTON':
+    c.use_photon_guiding = False
 c.caustics_reflective = c.caustics_refractive = True
-c.samples = 6
+c.samples = 9
+c.dlss_animation_first_samples = 6
 c.seed = 41
 c.use_animated_seed = c.use_adaptive_sampling = False
 c.denoiser = 'DLSS'
@@ -60,7 +67,7 @@ c.photon_caustics_samples = 3
 images = []
 for i, enabled in enumerate((True, False, True)):
     c.photon_caustics_separate_sampling = enabled
-    print('SWITCH', method, order, enabled, 'expected', c.samples, flush=True)
+    print('SWITCH', method, order, enabled, 'expected', c.dlss_animation_first_samples, flush=True)
     scene.render.filepath = str(out / f'{method}_{order}_{i}.exr')
     assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
     p = read_passes(scene.render.filepath)

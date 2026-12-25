@@ -18,6 +18,8 @@
 #include "BKE_path_templates.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
+#include "BLT_translation.hh"
+#include "GPU_framebuffer.hh"
 
 #include "device/device.h"
 
@@ -844,20 +846,17 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
     /* Decide the camera budget before freeing the evaluated scene. Persistent Data
      * is optional: keep the engine only for the lifetime of this animation job. */
     SessionParams effective_session_params = session_params;
-    const int samples = sync->get_layer_samples();
-    if (samples != 0 && (!sync->get_layer_bound_samples() || samples < session_params.samples)) {
-      effective_session_params.samples = samples;
-    }
     const bool in_sequence = background && (b_engine.flag & blender::RE_ENGINE_ANIMATION) &&
                              !(b_engine.flag & blender::RE_ENGINE_PREVIEW);
     blender::PointerRNA id = RNA_id_pointer_create(&b_scene->id);
     blender::PointerRNA cycles = RNA_pointer_get(&id, "cycles");
     const DenoiseParams denoise = scene->integrator->get_denoise_params();
-    const bool requested = in_sequence && get_boolean(cycles, "dlss_animation") &&
-                           denoise.use && denoise.type == DENOISER_DLSS;
+    const bool dlss = background && !(b_engine.flag & blender::RE_ENGINE_PREVIEW) &&
+                      denoise.use && denoise.type == DENOISER_DLSS;
     string history_key;
     const int frame = b_scene->r.cfra;
-    if (requested) {
+    /* Deferred camera-only reconstruction publishes no joint temporal history. */
+    if (dlss && in_sequence && !session_params.photon_denoise) {
       const int2 output = make_int2(buffer_params.width, buffer_params.height);
       const int2 input = make_int2(max(1, int(output.x / denoise.upscale_factor)),
                                    max(1, int(output.y / denoise.upscale_factor)));
@@ -867,41 +866,66 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
                               (scene->dscene.light_tracing_paths ||
                                scene->integrator->get_use_photon_caustics());
       const blender::Object *camera = RE_GetCamera(b_engine.re);
-      /* The motion passes describe exactly one frame back. Shutter samples
-       * and multiple views require different motion or independent histories. */
+      /* A changing focal length within the shutter already uses both projection
+       * matrices for ray generation. Never overwrite those with frame motion. */
+      const auto motion = scene->need_motion();
+      const bool frame_motion = motion == Scene::MOTION_PASS ||
+                                (motion == Scene::MOTION_BLUR &&
+                                 !scene->camera->get_use_perspective_motion());
       if (camera && !is_multi_view && b_scene->view_layers.count() == 1 && !need_deep_output &&
           !use_overscan && !(b_render->mode & blender::R_BORDER) && !tiled && !late_light &&
-          !session_params.use_sample_subset && !session_params.time_limit &&
-          scene->need_motion() == Scene::MOTION_PASS && !scene->has_shadow_catcher())
+          !session_params.use_sample_subset && frame_motion)
       {
-        history_key = string_printf("%u/%u/%dx%d/%.9g/%d/%d/%s",
+        history_key = string_printf("%u/%u/%dx%d/%.9g/%d/%d/%d/%d/%s",
                                     blender::DEG_get_original(b_scene)->id.session_uid,
                                     camera->id.session_uid,
                                     output.x, output.y, double(denoise.upscale_factor),
                                     int(scene->dscene.light_tracing_paths != 0),
                                     int(scene->integrator->get_use_photon_caustics()),
+                                    int(motion), int(scene->has_shadow_catcher()),
                                     b_rlay_name.c_str());
+        /* A new frame gets fresh photon evidence but may reuse DLSS motion history.
+         * A change of estimator, fit or ray precision policy starts a new history. */
+        if (scene->integrator->get_use_far_origin_precision()) {
+          history_key += "/far-origin";
+        }
+        if (scene->integrator->get_use_gaussian_surface_density()) {
+          history_key += string_printf("/gaussian/%.9g/%d",
+                                       double(scene->integrator->get_gaussian_surface_support()),
+                                       scene->integrator->get_gaussian_surface_neighbors());
+        }
       }
       else {
-        LOG_WARNING << "DLSS animation unavailable for this output. Using regular render samples.";
+        LOG_WARNING << "DLSS frame history unavailable for this output. Using first frame samples.";
       }
     }
-    if (!(b_engine.flag & blender::RE_ENGINE_KEEP_ANIMATION) || history_key.empty()) {
+    if (!(b_engine.flag & blender::RE_ENGINE_KEEP_ANIMATION) && !history_key.empty()) {
       session->begin_dlss_animation_frame(frame, {});
     }
-    if (!history_key.empty()) {
-      b_engine.flag |= blender::RE_ENGINE_KEEP_ANIMATION;
-      const bool reuse = session->begin_dlss_animation_frame(frame, history_key);
+    const bool reuse = session->begin_dlss_animation_frame(frame, history_key);
+    if (dlss) {
+      /* The budget belongs to the denoiser. A still or a history reset always
+       * starts a new exposure, regardless of scene and view layer overrides. */
       const int budget = get_int(cycles, reuse ? "dlss_animation_next_samples" :
                                                  "dlss_animation_first_samples");
       effective_session_params.samples = budget;
+      scene->integrator->set_photon_caustics_native_samples(budget);
       scene->integrator->set_use_adaptive_sampling(false);
-      /* Consecutive frames must not repeat a fixed noise pattern on static objects. */
-      if (!get_boolean(cycles, "use_animated_seed")) {
-        scene->integrator->set_seed(hash_uint2(frame, get_int(cycles, "seed")));
+      if (!history_key.empty()) {
+        b_engine.flag |= blender::RE_ENGINE_KEEP_ANIMATION;
+        /* Consecutive frames must not repeat a fixed noise pattern on static objects. */
+        if (!get_boolean(cycles, "use_animated_seed")) {
+          scene->integrator->set_seed(hash_uint2(frame, get_int(cycles, "seed")));
+        }
       }
-      LOG_INFO << "DLSS animation frame " << frame << " samples " << budget << " reuse " << reuse
-               << " key " << history_key;
+      LOG_INFO << (in_sequence ? "DLSS animation frame " : "DLSS still frame ") << frame
+               << " samples " << budget << " reuse " << reuse << " key " << history_key;
+    }
+    else {
+      const int samples = sync->get_layer_samples();
+      if (samples != 0 && (!sync->get_layer_bound_samples() || samples < session_params.samples)) {
+        effective_session_params.samples = samples;
+      }
     }
 
     /* At the moment we only free if we are not doing multi-view
@@ -1595,8 +1619,24 @@ void BlenderSession::view_pause(const bool pause)
   session->set_pause(pause);
 }
 
+static std::shared_ptr<const string> active_volume_preview_error(const Film &film)
+{
+  const auto error = std::atomic_load(&film.lpe_volume_preview_error);
+  return error && !string_startswith(film.get_lpe_display_output(), "N:") ? error : nullptr;
+}
+
 void BlenderSession::view_draw(const int w, const int h)
 {
+  if (session->photon_memory_blocked()) {
+    /* Do not retry a failed map on every camera move or resize. Scene edits
+     * still go through synchronize(), including a reduced emission budget. */
+    update_status_progress();
+    if (!headless) {
+      blender::GPU_framebuffer_clear_color(blender::GPU_framebuffer_active_get(),
+                                           {0.0, 0.0, 0.0, 1.0});
+    }
+    return;
+  }
   /* Update navigating state. */
   const bool dimensions_changed = (width != w || height != h || pixelsize != blender::U.pixelsize);
   const bool is_navigating = region_view3d_navigating_or_transforming(b_rv3d) ||
@@ -1681,6 +1721,10 @@ void BlenderSession::view_draw(const int w, const int h)
 
   /* draw */
   session->draw();
+  if (!headless && active_volume_preview_error(*scene->film)) {
+    blender::GPU_framebuffer_clear_color(blender::GPU_framebuffer_active_get(),
+                                         {0.0, 0.0, 0.0, 1.0});
+  }
 }
 
 void BlenderSession::get_status(string &status, string &substatus)
@@ -1720,6 +1764,10 @@ void BlenderSession::update_status_progress()
   if (!background && session->progress.get_error()) {
     status = session->progress.get_error_message();
   }
+  else if (!background && session->photon_memory_blocked()) {
+    status = blender::BLT_translate_do_iface(
+        nullptr, "Insufficient GPU memory for photon preview. Reduce photons per round to resume");
+  }
   else if (!background && scene) {
     const auto program = scene->film->get_lpe_program();
     if (program) {
@@ -1727,6 +1775,9 @@ void BlenderSession::update_status_progress()
       if (!error.empty()) {
         status = error;
       }
+    }
+    if (const auto error = active_volume_preview_error(*scene->film)) {
+      status = *error;
     }
   }
   if (background && !substatus.empty()) {

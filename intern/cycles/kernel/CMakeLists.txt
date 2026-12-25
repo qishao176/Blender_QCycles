@@ -179,6 +179,7 @@ set(SRC_KERNEL_FILM_HEADERS
   film/denoising_passes.h
   film/volume_guiding_denoise.h
   film/cryptomatte_passes.h
+  film/gaussian_surface_passes_template.h
   film/photon_merge.h
   film/light_passes.h
   film/lpe.h
@@ -212,6 +213,8 @@ set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/deep_bounded_types.h
   integrator/deep_bounded_records.h
   integrator/path_state.h
+  integrator/gaussian_surface_density.h
+  integrator/gaussian_surface_build.h
   integrator/photon_caustics.h
   integrator/photon_reconstruction.h
   integrator/photon_cells.h
@@ -264,6 +267,7 @@ set(SRC_KERNEL_SAMPLE_HEADERS
   sample/mapping.h
   sample/mis.h
   sample/pattern.h
+  sample/gaussian_surface.h
   sample/photon_gaussian.h
   sample/photon_area.h
   sample/photon_reconstruction.h
@@ -280,6 +284,7 @@ set(SRC_KERNEL_SAMPLE_HEADERS
   sample/sobol_burley.h
   sample/tabulated_sobol.h
   sample/util.h
+  sample/wavelength.h
 )
 
 set(SRC_KERNEL_UTIL_HEADERS

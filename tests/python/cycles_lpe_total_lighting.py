@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cycles_lpe_instance_emission import emission_material
 from cycles_lpe_passes import item_input
 from cycles_photon_motion_volume import setup
+from cycles_photon_receiver import attach_capture
 from cycles_sss_passes import render, setup as setup_sss
 
 
@@ -111,6 +112,10 @@ def check_scattering_channels(args):
 def run(args):
     args.output_dir.mkdir(parents=True, exist_ok=True)
     scene, _, receiver, red, tree, _, _ = setup(args)
+    scene.cycles.photon_caustics_footprint = args.footprint
+    if args.footprint == 'GAUSSIAN_SURFACE_DENSITY':
+        scene.cycles.gaussian_surface_support = scene.cycles.photon_caustics_radius
+        bpy.context.view_layer.cycles.use_pass_gaussian_surface = True
     scene.cycles.use_photon_guiding = False
     scene.cycles.use_photon_cache = False
     scene.render.film_transparent = False
@@ -161,20 +166,47 @@ def run(args):
     scene.collection.objects.link(card)
     shader = card.active_material.node_tree
     surface = shader.nodes['Material Output'].inputs['Surface']
-    diffuse = surface.links[0].from_socket
-    mix = shader.nodes.new('ShaderNodeMixShader')
-    signal = shader.nodes.new('ShaderNodePhotonPath').outputs['Is Photon Receiver Evaluation']
-    shader.links.new(signal, mix.inputs[0])
-    shader.links.new(shader.nodes.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[1])
-    shader.links.new(diffuse, mix.inputs[2])
-    shader.links.new(mix.outputs[0], surface)
+    capture, _ = attach_capture(shader, shader.nodes.new('ShaderNodeBsdfTransparent').outputs[0], surface)
     detector = tree.nodes.new('LPENodeObject')
     item_input(detector).default_value = card
     tree.links.new(total.outputs['Photon'], detector.inputs['Light Path'])
     connect(tree, output, 'Card', detector.outputs['Total Light'])
+    # The wildcard also matches a transparent crossing on the light path to
+    # the rear object. The Diffuse selector isolates the direct camera response.
+    connect(tree, output, 'DirectCard', detector.outputs['Diffuse'])
     measured = render(args.output_dir, 'transparent_measurement')
     assert measured['LPE_Card'].max() > .01
-    equal(measured['LPE_AllTotal'], measured['Combined'], 'wildcard beauty excludes the measurement')
+    equal(measured['LPE_AllTotal'], measured['Combined'], 'wildcard beauty includes the measurement')
+    equal(measured['LPE_RedTotal'] + measured['LPE_BlueTotal'], measured['Combined'],
+          'measurement in each source total')
+    # Keep the same transparency, geometry and transport so the only change is the
+    # additive capture. Comparing Total with Combined alone misses a shared omission.
+    capture.inputs['Capture Gain'].default_value = 0
+    muted = render(args.output_dir, 'measurement_zero_gain')
+    assert measured['LPE_DirectCard'].max() > .01 and not np.any(muted['LPE_DirectCard'])
+    assert muted['LPE_Card'].max() > .01
+    response = measured['LPE_Card'] - muted['LPE_Card']
+    for key in ('Combined', 'LPE_AllTotal', 'Caustics', 'LPE_AllPhoton'):
+        equal(measured[key] - muted[key], response, 'one capture in ' + key)
+    for label in ('Red', 'Blue'):
+        equal(measured['LPE_' + label + 'Total'] - muted['LPE_' + label + 'Total'],
+              measured['LPE_' + label + 'Photon'] - muted['LPE_' + label + 'Photon'],
+              'one capture from ' + label)
+    # Without indirect camera bounces the independent direct-response selector
+    # must recover the entire increment, including in the unfiltered beauty.
+    limits = [lamp.data.cycles.max_bounces for lamp in (red, blue)]
+    for lamp in (red, blue):
+        lamp.data.cycles.max_bounces = 1
+    direct_zero = render(args.output_dir, 'direct_zero_gain')
+    capture.inputs['Capture Gain'].default_value = 1
+    direct = render(args.output_dir, 'direct_measurement')
+    assert direct['LPE_DirectCard'].max() > .01 and not np.any(direct_zero['LPE_DirectCard'])
+    for key in ('Combined', 'LPE_AllTotal', 'Caustics', 'LPE_AllPhoton'):
+        equal(direct[key] - direct_zero[key], direct['LPE_DirectCard'], 'direct capture in ' + key)
+    for lamp, limit in zip((red, blue), limits):
+        lamp.data.cycles.max_bounces = limit
+    if args.footprint == 'GAUSSIAN_SURFACE_DENSITY':
+        equal(measured['Gaussian Radiance'], measured['Caustics'], 'surface and crossing radiance')
     for channel in ('Photon', 'Caustics'):
         equal(measured['LPE_All' + channel], measured['Caustics'], 'measurement in ' + channel)
         equal(measured['LPE_All' + channel], measured['LPE_Red' + channel] + measured['LPE_Blue' + channel],
@@ -235,6 +267,20 @@ def run(args):
         equal(passes['LPE_' + label], passes['LPE_Mesh'], 'mesh endpoint ' + label)
     equal(passes['LPE_DefaultDiffuse'], passes['LPE_ExplicitDiffuse'], 'Diffuse event default source')
     assert passes['LPE_DefaultDiffuse'].max() > .01
+    # A persistent scene must retire the map when only the World light's
+    # permitted connection depth changes. Other sources must keep their energy.
+    scene.render.use_persistent_data = True
+    current = render(args.output_dir, 'world_on')
+    world_limit = world_data.cycles.max_bounces
+    world_data.cycles.max_bounces = 0
+    blocked = render(args.output_dir, 'world_off')
+    world_data.cycles.max_bounces = world_limit
+    restored = render(args.output_dir, 'world_restored')
+    assert not np.any(blocked['LPE_WorldPhoton'])
+    for label in ('Red', 'Blue'):
+        key = 'LPE_' + label + 'Photon'
+        equal(blocked[key], current[key], 'unchanged ' + key)
+    equal(restored['LPE_WorldPhoton'], current['LPE_WorldPhoton'], 'restored World photons')
     check_scattering_channels(args)
     print('Total Lighting render checks passed on', args.device)
 
@@ -245,4 +291,6 @@ if __name__ == '__main__':
     parser.add_argument('--device', choices=('CPU', 'CUDA', 'OPTIX'), default='CPU')
     parser.add_argument('--samples', type=int, default=32)
     parser.add_argument('--photons', type=int, default=16384)
+    parser.add_argument('--footprint', choices=('FIXED', 'DIFFERENTIAL', 'GAUSSIAN_SURFACE_DENSITY'),
+                        default='FIXED')
     run(parser.parse_args(sys.argv[sys.argv.index('--') + 1:]))

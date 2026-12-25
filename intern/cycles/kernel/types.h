@@ -407,6 +407,7 @@ enum PassType {
   PASS_VOLUME_TRANSMIT,
   PASS_LPE,
   PASS_CAUSTICS,
+  PASS_GAUSSIAN_SURFACE_RADIANCE,
   PASS_CATEGORY_LIGHT_END = 31,
 
   /* Data passes */
@@ -459,6 +460,8 @@ enum PassType {
    * When reading this pass, it is converted to majorant transmittance */
   PASS_VOLUME_MAJORANT,
   PASS_VOLUME_MAJORANT_SAMPLE_COUNT,
+  PASS_GAUSSIAN_SURFACE_RGB,
+  PASS_GAUSSIAN_SURFACE_VALUE,
   PASS_CATEGORY_DATA_END = 63,
 
   /* Denoising passes */
@@ -986,15 +989,21 @@ enum ShaderRuntimeFlag {
   SR_PHOTON_ZERO_ROUGHNESS = (1 << 14),
   /* Retained through closure initialization during dedicated photon receiver shading. */
   SR_PHOTON_RECEIVER_EVAL = (1 << 15),
+  /* A connected capture can still be disabled by a textured shader mix at this hit. */
+  SR_PHOTON_CAPTURE_ACTIVE = (1 << 16),
+  /* Camera-side Principled glass with an opaque base omitted on the light side. */
+  SR_CAUSTIC_PARTIAL_TRANSMISSION = (1 << 17),
 
   /* Flags that indicate the presence of closures. */
   SR_CLOSURE_FLAG = (SR_EMISSION | SR_BSDF | SR_BSDF_HAS_EVAL | SR_BSSRDF | SR_HOLDOUT |
                      SR_EXTINCTION | SR_SCATTER | SR_IS_VOLUME_SHADER_EVAL | SR_TRANSPARENT |
-                     SR_BSDF_HAS_TRANSMISSION | SR_RAY_PORTAL | SR_BSDF_HAS_DISPERSION)
+                     SR_BSDF_HAS_TRANSMISSION | SR_RAY_PORTAL | SR_BSDF_HAS_DISPERSION |
+                     SR_PHOTON_CAPTURE_ACTIVE | SR_CAUSTIC_PARTIAL_TRANSMISSION)
 };
 
 /* Shader flags that are set after compiling the shaders. */
 enum ShaderDataFlag {
+  SD_HAS_PHOTON_CAPTURE = (1 << 6),
   SD_HAS_PHOTON_RECEIVER_EVAL = (1 << 7),
   SD_PHOTON_GEOMETRY_NORMAL = (1 << 8),
   SD_PHOTON_ZERO_ROUGHNESS = (1 << 9),
@@ -1548,7 +1557,6 @@ enum LPEStateFlag {
   LPE_EXCLUDE_CAUSTICS = 65536,
   LPE_EXACT_VERTEX = 131072,
   LPE_EXACT_CASTER = 262144,
-  LPE_INCLUDE_RECEIVER_EVALUATION = 524288,
   LPE_PATH_SEGMENT = 1048576,
 };
 struct KernelLPEState {
@@ -1730,6 +1738,61 @@ enum PhotonCausticsFlags : uint {
   PHOTON_CAUSTICS_PASSTHROUGH_SHIFT = 20,
 };
 
+/* Independent 3D surface estimator. The prefix is immutable once the evidence hash
+ * is complete. Each stage has one writer per slot. Neighbors never read
+ * mutable stage or fit fields during construction. */
+enum GaussianSurfaceReceiver : uint {
+  GAUSSIAN_RECEIVE_DIFFUSE = 1u,
+  GAUSSIAN_RECEIVE_GLOSSY = 2u,
+  GAUSSIAN_RECEIVE_MEASUREMENT = 4u,
+};
+
+/* A transparent capture can own the first diagnostic point without consuming
+ * the first physical receiver. Neither bit is a transient caustic suffix. */
+constexpr uint GAUSSIAN_SURFACE_VISITED = 1u << 2;
+constexpr uint GAUSSIAN_DIAGNOSTICS_WRITTEN = 1u << 3;
+constexpr uint GAUSSIAN_PATH_MARKERS = GAUSSIAN_SURFACE_VISITED | GAUSSIAN_DIAGNOSTICS_WRITTEN;
+
+enum GaussianSurfaceStage : uint16_t {
+  GAUSSIAN_SURFACE_EVIDENCE,
+  GAUSSIAN_SURFACE_PILOT,
+  GAUSSIAN_SURFACE_READY,
+};
+
+struct ccl_align(16) KernelGaussianSurface {
+  packed_float3 mean;
+  uint normal;
+  packed_float3 tau;
+  uint direction;
+  int object;
+  int shader;
+  int light;
+  int prim;
+  uint emission;
+  /* The ordered event row is derived from emission on CPU, physical slot on GPU. */
+  uint path; /* Packed lobe depths, transparent count and spectral flag. */
+  uint generation;
+  uint16_t receivers;
+  GaussianSurfaceStage stage;
+  /* Unpublished incomplete fits keep sufficient statistics in the same storage.
+   * Transition from pilot to ready exactly once, after adding the outer cells. */
+  union {
+    struct {
+      float x, y, weight, weight2;
+      float uu, uv, vv, height2;
+    } pilot;
+    struct {
+      float uu, uv, vv, nn; /* Precision in the normal frame. */
+      float normalization;
+      float confidence;
+      float effective_count;
+      float condition;
+    } fit;
+  };
+};
+static_assert(sizeof(KernelGaussianSurface) == 96);
+static_assert_align(KernelGaussianSurface, 16);
+
 struct KernelPhotonCaustic {
   packed_float3 P;
   packed_float3 power;
@@ -1798,6 +1861,9 @@ struct KernelPhotonGuideStatistics {
 /* Non-owning view of a completed photon map. CPU workers share host allocations;
  * GPU kernels construct the same view from the integrator's device allocations. */
 struct KernelPhotonCausticsCache {
+  ccl_global KernelGaussianSurface *gaussians;
+  ccl_global KernelGaussianSurface *detector_gaussians;
+  uint gaussian_generation;
   ccl_global KernelPhotonCaustic *photons;
   ccl_global uint *hash;
   ccl_global KernelPhotonCaustic *detector_photons;
@@ -1811,7 +1877,6 @@ struct KernelPhotonCausticsCache {
   ccl_global uint *detector_hash;
   ccl_global uint *detector_query_next;
   uint detector_capacity;
-  bool collect_detector_crossings;
   bool dense_detector; /* Reconstruction view of the compact crossing array. */
   uint emission_capacity; /* Independent of the number of crossings. */
   /* Optional light/domain query chains. The reconstruction map and photon identity are intact. */
@@ -2078,6 +2143,7 @@ enum DeviceKernel : int {
   /* A standalone OptiX prepass, not a camera-path queue stage. */
   DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT,
   DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_RECONSTRUCT,
+  DEVICE_KERNEL_INTEGRATOR_GAUSSIAN_SURFACE_BUILD,
   DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_CELLS,
   DEVICE_KERNEL_INTEGRATOR_PHOTON_AREA_GUIDE_COMMIT,
 

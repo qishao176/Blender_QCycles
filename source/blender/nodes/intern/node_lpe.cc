@@ -42,7 +42,7 @@ void register_node_tree_type_lpe()
   type->type = NTREE_LPE;
   type->idname = "LPENodeTree"_ustr;
   type->ui_name = N_("LPE Node Editor");
-  type->ui_description = N_("Author light path selections and edits");
+  type->ui_description = N_("QCycles: Author light path selections and edits");
   type->ui_icon = ICON_NODETREE;
   type->rna_ext.srna = RNA_LPENodeTree;
   type->no_group_interface = true;
@@ -101,7 +101,7 @@ static void node_type_base(bke::bNodeType &type, const UString idname, const cha
 {
   bke::node_type_base(type, idname);
   type.ui_name = name;
-  type.ui_description = "Select lighting contributions for LPE render outputs";
+  type.ui_description = "QCycles: Select lighting contributions for LPE render outputs";
   type.default_width = 180;
   type.minwidth = 140;
   type.maxwidth = 600;
@@ -165,15 +165,15 @@ static void declare_path_outputs(NodeDeclarationBuilder &b)
                            N_("Volume")})
   {
     b.add_output<decl::Color>(UString(name))
-        .description("Light path selection; evaluated by the LPE render backend");
+        .description("QCycles: Light path selection; evaluated by the LPE render backend");
   }
 }
 
 static void declare_photon_output(NodeDeclarationBuilder &b)
 {
   b.add_output<decl::Color>("Photon"_ustr)
-      .description("Photon illumination from this source, including reflected and transmitted "
-                   "views and subsequent indirect light; already included in Total Light");
+      .description("QCycles: Photon illumination including reflected, transmitted and indirect views. "
+                   "Event counts stop at the photon receiver, including the receiver itself");
 }
 
 template<typename Accessor> static void declare_items(NodeDeclarationBuilder &b)
@@ -199,15 +199,15 @@ template<typename Accessor> static void declare_items(NodeDeclarationBuilder &b)
   {
     b.add_output<decl::Color>("Emission"_ustr)
         .description(
-            "Select emitted surface light, including its reflected and transmitted contribution");
+            "QCycles: Select emitted surface light, including its reflected and transmitted contribution");
     b.add_output<decl::Color>("Caustics"_ustr)
         .description(
-            "Caustic paths through selected caster objects or materials; objects must enable "
+            "QCycles: Caustic paths through selected caster objects or materials; objects must enable "
             "Cast Shadow Caustics. Chain casters in Photon mode, connect a receiver, or output "
             "directly for all receivers");
     b.add_output<decl::Color>("Shadow"_ustr)
         .description(
-            "Cast shadow from the preceding Light or World onto the following Object or Material "
+            "QCycles: Cast shadow from the preceding Light or World onto the following Object or Material "
             "receiver");
   }
   b.add_default_layout();
@@ -217,10 +217,10 @@ template<typename Accessor> static void declare_items(NodeDeclarationBuilder &b)
     b.add_input<decl::Color>("Light Path"_ustr)
         .translation_context(BLT_I18NCONTEXT_ID_NODETREE)
         .hide_value()
-        .description("Optional preceding path selection for ordered filtering");
+        .description("QCycles: Optional preceding path selection for ordered filtering");
     b.add_output<decl::Float>("Mask"_ustr)
         .description(
-            "Path coverage of the selected objects or materials, including reflected and "
+            "QCycles: Path coverage of the selected objects or materials, including reflected and "
             "transmitted influence");
   }
   const auto &storage = *static_cast<const NodeLPE *>(node->storage);
@@ -256,7 +256,7 @@ template<typename Accessor> static void declare_items(NodeDeclarationBuilder &b)
         RNA_string_set(&op, "item_identifier", params.socket.identifier);
       });
       b.add_output<decl::Color>(UString(item.name), identifier)
-          .description("Pass through the corresponding input path selection");
+          .description("QCycles: Pass through the corresponding input path selection");
     }
   }
   b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr)
@@ -333,7 +333,7 @@ static void register_apply_operator()
     ot->name = "Apply Light Edit";
     ot->idname = "NODE_OT_lpe_apply";
     ot->description =
-        "Apply node light settings to editable source data; linked lights require editable "
+        "QCycles: Apply node light settings to editable source data; linked lights require editable "
         "library overrides";
     ot->flag = OPTYPE_UNDO | OPTYPE_REGISTER;
     ot->poll = [](bContext *C) { return !G.is_rendering && CTX_data_scene(C); };
@@ -503,7 +503,7 @@ template<typename Accessor> static void register_items_node(const char *name)
   if constexpr (std::is_same_v<Accessor, LPESceneEditItemsAccessor>) {
     type.nclass = NODE_CLASS_OP_COLOR;
     type.ui_description =
-        "Use upstream light operations for rendering and IPR; Apply writes source data";
+        "QCycles: Use upstream light operations for rendering and IPR; Apply writes source data";
     type.internally_linked_input = [](const bNodeTree &,
                                       const bNode &node,
                                       const bNodeSocket &output) -> const bNodeSocket * {
@@ -572,14 +572,14 @@ void register_lpe_nodes()
   static bke::bNodeType collection_type;
   lpe::node_type_base(collection_type, "LPENodeCollection"_ustr, N_("Collection"));
   collection_type.nclass = NODE_CLASS_INPUT;
-  collection_type.ui_description = "Select lights or objects recursively from a collection";
+  collection_type.ui_description = "QCycles: Select lights or objects recursively from a collection";
   collection_type.declare = [](NodeDeclarationBuilder &b) {
     b.add_input<decl::Collection>("Collection"_ustr);
     b.add_output<decl::Object>("Lights"_ustr)
-        .description("All lights in this collection and its child collections");
+        .description("QCycles: All lights in this collection and its child collections");
     b.add_output<decl::Object>("Objects"_ustr)
         .description(
-            "Mesh, volume and instance objects in this collection and its child collections");
+            "QCycles: Mesh, volume and instance objects in this collection and its child collections");
   };
   bke::node_register_type(collection_type);
 
@@ -587,7 +587,7 @@ void register_lpe_nodes()
   lpe::node_type_base(event_type, "LPENodeEvent"_ustr, N_("Event"));
   event_type.nclass = NODE_CLASS_CONVERTER;
   event_type.ui_description =
-      "Count events on the entire path or restrict every scattering step from the selection "
+      "QCycles: Count events on the selected path or restrict every scattering step from the selection "
       "to the camera";
   event_type.declare = lpe::declare_light_edit;
   event_type.initfunc = [](bNodeTree *, bNode *node) {
@@ -614,7 +614,7 @@ void register_lpe_nodes()
   static bke::bNodeType merge_type;
   lpe::node_type_base(merge_type, "LPENodeMerge"_ustr, N_("Merge Paths"));
   merge_type.nclass = NODE_CLASS_CONVERTER;
-  merge_type.ui_description = "Combine light paths by union or add their contributions";
+  merge_type.ui_description = "QCycles: Combine light paths by union or add their contributions";
   merge_type.declare = [](NodeDeclarationBuilder &b) {
     b.add_input<decl::Color>("Paths"_ustr)
         .translation_context(BLT_I18NCONTEXT_ID_NODETREE)
@@ -630,7 +630,7 @@ void register_lpe_nodes()
   static bke::bNodeType viewer_type;
   lpe::node_type_base(viewer_type, "LPENodeViewer"_ustr, N_("LPE Viewer"));
   viewer_type.nclass = NODE_CLASS_OUTPUT;
-  viewer_type.ui_description = "Preview light paths and expressions while sampling or paused";
+  viewer_type.ui_description = "QCycles: Preview light paths and expressions while sampling or paused";
   viewer_type.declare = [](NodeDeclarationBuilder &b) {
     b.add_input<decl::Color>("Light Path"_ustr)
         .translation_context(BLT_I18NCONTEXT_ID_NODETREE)
@@ -661,13 +661,13 @@ void register_lpe_nodes()
   lpe::node_type_base(total_lighting_type, "LPENodeTotalLighting"_ustr, N_("Total Lighting"));
   total_lighting_type.nclass = NODE_CLASS_INPUT;
   total_lighting_type.ui_description =
-      "Select contributions from all lights, the world and emissive geometry";
+      "QCycles: Select contributions from all lights, the world and emissive geometry";
   total_lighting_type.declare = [](NodeDeclarationBuilder &b) {
     lpe::declare_path_outputs(b);
     b.add_output<decl::Color>("Emission"_ustr)
-        .description("Light emitted by geometry, including its indirect illumination");
+        .description("QCycles: Light emitted by geometry, including its indirect illumination");
     b.add_output<decl::Color>("Caustics"_ustr)
-        .description("Caustic illumination from all sources");
+        .description("QCycles: Caustic illumination from all sources");
     lpe::declare_photon_output(b);
   };
   bke::node_register_type(total_lighting_type);
@@ -676,7 +676,7 @@ void register_lpe_nodes()
   lpe::node_type_base(world_type, "LPENodeWorld"_ustr, N_("World"));
   world_type.nclass = NODE_CLASS_INPUT;
   world_type.ui_description =
-      "Select illumination and background from the rendered world, including the view layer "
+      "QCycles: Select illumination and background from the rendered world, including the view layer "
       "override";
   world_type.declare = [](NodeDeclarationBuilder &b) {
     lpe::declare_path_outputs(b);
@@ -691,14 +691,14 @@ void register_lpe_nodes()
   lpe::node_type_base(shadow_type, "LPENodeShadowCatcher"_ustr, N_("Shadow Catcher"));
   shadow_type.nclass = NODE_CLASS_INPUT;
   shadow_type.ui_description =
-      "Native shadow catcher result for this view layer; mark receiver objects as Shadow Catcher";
+      "QCycles: Native shadow catcher result for this view layer; mark receiver objects as Shadow Catcher";
   shadow_type.declare = [](NodeDeclarationBuilder &b) {
     b.add_output<decl::Color>("Shadow"_ustr)
         .description(
-            "Native RGB shadow factor: multiply the background by this value; white is neutral");
+            "QCycles: Native RGB shadow factor: multiply the background by this value; white is neutral");
     b.add_output<decl::Float>("Shadow Mask"_ustr)
         .description(
-            "Approximate shadow strength, one minus clamped average RGB; excludes foreground "
+            "QCycles: Approximate shadow strength, one minus clamped average RGB; excludes foreground "
             "matte alpha");
   };
   shadow_type.draw_buttons = [](ui::Layout &layout, bContext *, PointerRNA *) {
@@ -710,7 +710,7 @@ void register_lpe_nodes()
   lpe::node_type_base(mask_type, "LPENodeMask"_ustr, N_("Path Mask"));
   mask_type.nclass = NODE_CLASS_CONVERTER;
   mask_type.ui_description =
-      "Convert an object/material scattering path to scalar influence coverage";
+      "QCycles: Convert an object/material scattering path to scalar influence coverage";
   mask_type.declare = [](NodeDeclarationBuilder &b) {
     b.add_input<decl::Color>("Light Path"_ustr)
         .translation_context(BLT_I18NCONTEXT_ID_NODETREE)
@@ -723,7 +723,7 @@ void register_lpe_nodes()
   lpe::node_type_base(override_type, "LPENodeLightOverride"_ustr, N_("Light Override"));
   override_type.nclass = NODE_CLASS_OP_COLOR;
   override_type.ui_description =
-      "Override rendered light settings without changing the source data until Apply";
+      "QCycles: Override rendered light settings without changing the source data until Apply";
   override_type.declare = lpe::declare_light_edit;
   override_type.draw_buttons = lpe::draw_override;
   bke::node_register_type(override_type);
@@ -731,7 +731,7 @@ void register_lpe_nodes()
   static bke::bNodeType offset_type;
   lpe::node_type_base(offset_type, "LPENodeLightOffset"_ustr, N_("Hue Saturation Value"));
   offset_type.nclass = NODE_CLASS_OP_COLOR;
-  offset_type.ui_description = "Offset emitted light color using sampled contributions";
+  offset_type.ui_description = "QCycles: Offset emitted light color using sampled contributions";
   offset_type.declare = lpe::declare_light_edit;
   offset_type.draw_buttons = lpe::draw_offset;
   bke::node_register_type(offset_type);

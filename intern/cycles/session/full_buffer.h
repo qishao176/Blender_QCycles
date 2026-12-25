@@ -53,6 +53,14 @@ struct FullBufferState {
     vector<int> offsets;
     vector<uint> merge;
     KernelFilm native_film;
+    /* Single scalar for Preserve Hue or three channel factors for RGB. */
+    vector<float> photon_gain;
+    bool rgb_gain = false;
+    struct FilteredChannel {
+      int offset;
+      int component;
+    };
+    vector<FilteredChannel> filtered_channels;
   };
   map<string, PhotonCacheResult> photons;
   map<string, ProjectionCache> projections;

@@ -14,15 +14,17 @@
 CCL_NAMESPACE_BEGIN
 
 ccl_device void bsdf_transparent_setup(ccl_private ShaderData *sd,
-                                       const Spectrum weight,
-                                       const uint32_t path_flag)
+                                       const Spectrum unscaled_weight,
+                                       const uint32_t path_flag,
+                                       const float transmission_scale = 1.0f)
 {
-  /* Check cutoff weight. */
-  const float sample_weight = fabsf(average(weight));
+  /* Thin glass keeps the original lobe probability even for faint transmission. */
+  const float sample_weight = fabsf(average(unscaled_weight));
   if (!(sample_weight >= CLOSURE_WEIGHT_CUTOFF)) {
     return;
   }
 
+  const Spectrum weight = unscaled_weight * transmission_scale;
   sd->closure_transparent_extinction += weight;
 
   if (sd->runtime_flag & SR_TRANSPARENT) {

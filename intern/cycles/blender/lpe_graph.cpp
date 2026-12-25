@@ -163,7 +163,7 @@ class Compiler {
            value->expression.operation == LPEOperation::CONSTANT;
   }
 
-  Value invalid_shadow(const char *message, const bool scalar = false)
+  Value invalid_link(const char *message, const bool scalar = false)
   {
     if (graph.program->viewport) {
       graph.program->shadow_link_error = message;
@@ -174,9 +174,9 @@ class Compiler {
     return constant(make_float3(0.0f), scalar);
   }
 
-  int lower_invalid_shadow(const Value &value, const char *message)
+  int lower_invalid_link(const Value &value, const char *message)
   {
-    const Value fallback = invalid_shadow(message, value->mask != nullptr);
+    const Value fallback = invalid_link(message, value->mask != nullptr);
     if (!error.empty()) {
       return -1;
     }
@@ -262,7 +262,7 @@ class Compiler {
       /* Merge caster selections before evaluating their shared shadow ratio.
        * Adding already normalized shadow images would double-count overlap. */
       if (std::any_of(paths.begin(), paths.end(), [](const Value &part) { return part->path.empty(); })) {
-        return invalid_shadow("Merge shadow casters from the same lighting source and use one shared receiver");
+        return invalid_link("Merge shadow casters from the same lighting source and use one shared receiver");
       }
       const Socket *source = paths.front()->path.front();
       const Socket *receiver = STREQ(paths.front()->path.back()->identifier, "Shadow") ?
@@ -278,7 +278,7 @@ class Compiler {
               return is_geometry_selection(socket->owner_node()) &&
                      STREQ(socket->identifier, "Shadow");
             })) {
-          return invalid_shadow("Merge shadow casters from the same lighting source and use one shared receiver; "
+          return invalid_link("Merge shadow casters from the same lighting source and use one shared receiver; "
                                 "do not mix shadow factors with lighting or edited paths");
         }
         casters.insert(casters.end(), path.begin() + 1, path.begin() + end);
@@ -752,24 +752,27 @@ class Compiler {
       return -1;
     if (value->history)
       return lower(value->history, depth + 1);
+    /* Route-local errors only invalidate their own output in the viewport. Never
+     * downgrade failures from traversal, expansion, or other graph operations. */
+    const char *route_error = nullptr;
     const auto validate_route = [&](const std::vector<const Socket *> &full_path) {
       std::vector<const Socket *> path;
       bool has_segment = false;
       for (const Socket *socket : full_path) {
         if (lpe_is_path_segment(socket->owner_node())) {
           if (has_segment || path.empty() || value->mask) {
-            error = "Use a single Scattering to Camera filter after selecting a light path";
+            route_error = "Use a single Scattering to Camera filter after selecting a light path";
             return;
           }
           if (STREQ(path.back()->identifier, "Shadow")) {
-            error = "Scattering to Camera requires a radiance selection";
+            route_error = "Scattering to Camera requires a radiance selection";
             return;
           }
           has_segment = true;
         }
         if (!STREQ(socket->owner_node().idname, "LPENodeEvent")) {
           if (has_segment) {
-            error = "Connect Scattering to Camera after the last Object or Material selection";
+            route_error = "Connect Scattering to Camera after the last Object or Material selection";
             return;
           }
           path.push_back(socket);
@@ -778,12 +781,12 @@ class Compiler {
       int caster = -1, last_caster = -1;
       for (size_t i = 0; i < path.size(); ++i) {
         if (value->mask && STREQ(path[i]->identifier, "Caustics")) {
-          error = "Caustics is a lighting contribution, not a coverage Mask";
+          route_error = "Caustics is a lighting contribution, not a coverage Mask";
           return;
         }
         if (STREQ(path[i]->identifier, "Caustics") && is_geometry_selection(path[i]->owner_node())) {
           if (last_caster >= 0 && int(i) != last_caster + 1) {
-            error = "Connect consecutive Object or Material Caustics outputs before the receiving path";
+            route_error = "Connect consecutive Object or Material Caustics outputs before the receiving path";
             return;
           }
           if (caster < 0) {
@@ -796,7 +799,7 @@ class Compiler {
         if (!is_geometry_selection(path[caster]->owner_node()) || caster > 1 ||
             (caster == 1 && !lpe_is_light_source(path[0]->owner_node())))
         {
-          error = "Connect an optional lighting source before the Object or Material Caustics output";
+          route_error = "Connect an optional lighting source before the Object or Material Caustics output";
           return;
         }
         if (last_caster + 1 < int(path.size())) {
@@ -807,7 +810,7 @@ class Compiler {
                !STREQ(receiver.identifier, "Transmission") &&
                !STREQ(receiver.identifier, "Volume")))
           {
-            error = "Connect Caustics to an Object or Material surface/volume receiver, or directly to Output";
+            route_error = "Connect Caustics to an Object or Material surface/volume receiver, or directly to Output";
           }
         }
         return;
@@ -819,26 +822,26 @@ class Compiler {
             !(static_cast<const blender::NodeLPE *>(node.storage)->mode & 1))
           continue;
         if (value->mask) {
-          error = "Shadow Caustics Mask is not supported; select the caustic color contribution";
+          route_error = "Shadow Caustics Mask is not supported; select the caustic color contribution";
           return;
         }
         if (i + 1 != path.size() || (path.size() != 2 && path.size() != 3) ||
             !lpe_is_light_source(path.front()->owner_node()))
         {
-          error = "Shadow Caustics needs a lighting source -> optional caster -> receiver, without an expanded Repeat";
+          route_error = "Shadow Caustics needs a lighting source -> optional caster -> receiver, without an expanded Repeat";
           return;
         }
         if (!STREQ(path[i]->identifier, "Total Light") && !STREQ(path[i]->identifier, "Diffuse") &&
             !STREQ(path[i]->identifier, "Glossy") && !STREQ(path[i]->identifier, "Transmission"))
         {
-          error = "Shadow Caustics requires a surface receiver channel";
+          route_error = "Shadow Caustics requires a surface receiver channel";
           return;
         }
         if (path.size() == 3 && !STREQ(path[1]->identifier, "Transmission") &&
             !STREQ(path[1]->identifier, "Glossy") &&
             !STREQ(path[1]->identifier, "Total Light"))
         {
-          error = "Shadow Caustics requires Glossy, Transmission or Total Light on the caster";
+          route_error = "Shadow Caustics requires Glossy, Transmission or Total Light on the caster";
           return;
         }
       }
@@ -849,15 +852,17 @@ class Compiler {
     const auto validate_emission = [&](const std::vector<const Socket *> &path) {
       for (size_t i = 0; i < path.size(); i++) {
         if (STREQ(path[i]->identifier, "Photon") && (i != 0 || value->mask)) {
-          error = "Photon needs a lighting source and a color output";
+          route_error = "Photon needs a lighting source and a color output";
         }
         if (STREQ(path[i]->identifier, "Emission") && i != 0)
-          error = "Emission is a source endpoint; start the path with Emission";
+          route_error = "Emission is a source endpoint; start the path with Emission";
       }
     };
     validate_emission(value->path);
     for (const Value &part : value->alternatives) validate_emission(part->path);
-    if (!error.empty()) return 0;
+    if (route_error) {
+      return lower_invalid_link(value, route_error);
+    }
     LPEExpression expression = value->expression;
     const bool shadow = std::any_of(value->path.begin(), value->path.end(), [](const Socket *socket) {
       return STREQ(socket->identifier, "Shadow");
@@ -874,14 +879,14 @@ class Compiler {
           !is_geometry_selection(path.back()->owner_node()) ||
           (!STREQ(path.back()->identifier, "Total Light") && !STREQ(path.back()->identifier, "Mask")) ||
           value->manager_node || !value->operation_nodes.empty()) {
-        return lower_invalid_shadow(value,
+        return lower_invalid_link(value,
             "Shadow requires a Total Light source -> Object/Material Shadow caster(s) -> "
             "Object/Material Total Light (receiver), without edits or Repeat");
       }
       const bool material_casters = STREQ(path[1]->owner_node().idname, "LPENodeMaterial");
       for (size_t i = 1; i + 1 < path.size(); i++) {
         if (STREQ(path[i]->owner_node().idname, "LPENodeMaterial") != material_casters) {
-          return lower_invalid_shadow(value,
+          return lower_invalid_link(value,
               "One shadow caster union must use either Object selections or Material selections");
         }
       }

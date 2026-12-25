@@ -296,7 +296,13 @@ ccl_device
 
       /* Transmission component */
       const float transmission_weight = saturatef(stack_load(stack, data.transmission_weight));
-      if (transmission_weight > CLOSURE_WEIGHT_CUTOFF) {
+      /* Both photon emission and light tracing evaluate marked casters with a light path.
+       * Only transmitted events lose flux. Keep the original Fresnel sampling probabilities. */
+      const bool caustic_caster = (sd->object_flag & SD_OBJECT_CAUSTICS_CASTER) != 0;
+      const bool light_side = caustic_caster && sd->photon_path;
+      if (transmission_weight > (light_side ? 0.0f : CLOSURE_WEIGHT_CUTOFF)) {
+        const Spectrum glass_weight = light_side ? weight : transmission_weight * weight;
+        const float transmission_scale = light_side ? transmission_weight : 1.0f;
         const Spectrum transmission_tint = sqrt(clamped_base_color);
         const float dispersion_scale = saturatef(
             stack_load(stack, data.transmission_dispersion_scale));
@@ -315,17 +321,19 @@ ccl_device
                                   reflective_caustics,
                                   refractive_caustics,
                                   {specular_tint, clamped_base_color},
-                                  transmission_weight * weight,
+                                  glass_weight,
                                   valid_reflection_N,
                                   sqr(roughness),
                                   ior,
                                   thinfilm,
                                   ray_visibility,
-                                  path_flag);
+                                  path_flag,
+                                  transmission_scale);
           }
           else {
+            /* Allocate before attenuation so even a very faint caustic keeps its BSDF. */
             ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
-                sd, sizeof(MicrofacetBsdf), transmission_weight * weight);
+                sd, sizeof(MicrofacetBsdf), glass_weight);
             ccl_private FresnelGeneralizedSchlick *fresnel =
                 (bsdf != nullptr) ? (ccl_private FresnelGeneralizedSchlick *)closure_alloc_extra(
                                         sd, sizeof(FresnelGeneralizedSchlick)) :
@@ -367,9 +375,17 @@ ccl_device
               const bool is_multiggx = (distribution ==
                                         CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
               bsdf_microfacet_setup_fresnel_generalized_schlick(
-                  kg, bsdf, sd->wi, fresnel, is_multiggx);
+                  kg, bsdf, sd->wi, fresnel, is_multiggx, transmission_scale);
             }
           }
+        }
+        if (light_side) {
+          /* Residual opaque lobes would reject the entire photon caster or randomly
+           * terminate LT paths. Keep them for ordinary camera shading only. */
+          break;
+        }
+        if (caustic_caster && transmission_weight < 1.0f) {
+          sd->runtime_flag |= SR_CAUSTIC_PARTIAL_TRANSMISSION;
         }
         /* Attenuate other components */
         weight *= (1.0f - transmission_weight);

@@ -25323,8 +25323,8 @@ msgid "Specular reflection multiplier"
 msgstr "高光反射乘数"
 
 
-msgid "Light color temperature in Kelvin"
-msgstr "灯光的色温，单位为开尔文"
+msgid "QCycles: Light color temperature in Kelvin"
+msgstr "QCycles: 灯光的色温，单位为开尔文"
 
 
 msgid "Temperature Color"
@@ -167949,14 +167949,14 @@ msgstr "LPE 光路节点树"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Author light path selections and edits"
-msgstr "创建光路筛选与灯光编辑节点"
+msgid "QCycles: Author light path selections and edits"
+msgstr "QCycles: 创建光路筛选与灯光编辑节点"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Native light path selection and editing graph"
-msgstr "原生光路筛选与编辑节点图"
+msgid "QCycles: Native light path selection and editing graph"
+msgstr "QCycles: 原生光路筛选与编辑节点图"
 
 
 #. Native LPE interface.
@@ -168021,18 +168021,18 @@ msgstr "总光照"
 
 
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Select contributions from all lights, the world and emissive geometry"
-msgstr "选取全部灯光、世界环境和自发光几何体的光照贡献"
+msgid "QCycles: Select contributions from all lights, the world and emissive geometry"
+msgstr "QCycles: 选取全部灯光、世界环境和自发光几何体的光照贡献"
 
 
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Light emitted by geometry, including its indirect illumination"
-msgstr "几何体的自发光贡献，包含其间接照明"
+msgid "QCycles: Light emitted by geometry, including its indirect illumination"
+msgstr "QCycles: 几何体的自发光贡献，包含其间接照明"
 
 
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Caustic illumination from all sources"
-msgstr "来自所有发光源的焦散光照"
+msgid "QCycles: Caustic illumination from all sources"
+msgstr "QCycles: 来自所有发光源的焦散光照"
 
 
 #. Native LPE interface.
@@ -168067,8 +168067,8 @@ msgstr "亮度／对比度"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Select lighting contributions for LPE render outputs"
-msgstr "选择用于 LPE 渲染输出的照明贡献"
+msgid "QCycles: Select lighting contributions for LPE render outputs"
+msgstr "QCycles: 选择用于 LPE 渲染输出的照明贡献"
 
 
 #. Native LPE interface.
@@ -168079,8 +168079,8 @@ msgstr "需要 LPE 节点树"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Light path selection; evaluated by the LPE render backend"
-msgstr "光路选择，由 LPE 渲染后端求值"
+msgid "QCycles: Light path selection; evaluated by the LPE render backend"
+msgstr "QCycles: 光路选择，由 LPE 渲染后端求值"
 
 
 #. Native LPE interface.
@@ -168091,20 +168091,20 @@ msgstr "选取前接灯光经此物体投射到后接物体的阴影；后接物
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Optional preceding path selection for ordered filtering"
-msgstr "可选的前置光路选择，用于按顺序筛选"
+msgid "QCycles: Optional preceding path selection for ordered filtering"
+msgstr "QCycles: 可选的前置光路选择，用于按顺序筛选"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Path coverage of the selected objects or materials, including reflected and transmitted influence"
-msgstr "所选物体或材质的光路影响范围，包括反射与透射的影响"
+msgid "QCycles: Path coverage of the selected objects or materials, including reflected and transmitted influence"
+msgstr "QCycles: 所选物体或材质的光路影响范围，包括反射与透射的影响"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Pass through the corresponding input path selection"
-msgstr "传递对应输入的光路选择"
+msgid "QCycles: Pass through the corresponding input path selection"
+msgstr "QCycles: 传递对应输入的光路选择"
 
 
 #. Native LPE interface.
@@ -168115,20 +168115,20 @@ msgstr "将上游灯光操作计入综合通道；下游操作保留为各输出
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Select lights or objects recursively from a collection"
-msgstr "递归选择集合及其子集合中的灯光或物体"
+msgid "QCycles: Select lights or objects recursively from a collection"
+msgstr "QCycles: 递归选择集合及其子集合中的灯光或物体"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "All lights in this collection and its child collections"
-msgstr "此集合及其子集合中的全部灯光"
+msgid "QCycles: All lights in this collection and its child collections"
+msgstr "QCycles: 此集合及其子集合中的全部灯光"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Mesh, volume and instance objects in this collection and its child collections"
-msgstr "此集合及其子集合中的网格、体积和实例物体"
+msgid "QCycles: Mesh, volume and instance objects in this collection and its child collections"
+msgstr "QCycles: 此集合及其子集合中的网格、体积和实例物体"
 
 
 #. Native LPE interface.
@@ -168139,32 +168139,32 @@ msgstr "对光路取并集，避免重复累加重叠的照明贡献"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Preview light paths and expressions while sampling or paused"
-msgstr "在采样中或暂停时预览光路和表达式"
+msgid "QCycles: Preview light paths and expressions while sampling or paused"
+msgstr "QCycles: 在采样中或暂停时预览光路和表达式"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Select illumination and background from the rendered world, including the view layer override"
-msgstr "选择渲染所用世界环境的照明与背景，包括视图层覆写"
+msgid "QCycles: Select illumination and background from the rendered world, including the view layer override"
+msgstr "QCycles: 选择渲染所用世界环境的照明与背景，包括视图层覆写"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Native shadow catcher result for this view layer; mark receiver objects as Shadow Catcher"
-msgstr "此视图层的原生阴影捕捉结果；须将接收物体标记为阴影捕捉物体"
+msgid "QCycles: Native shadow catcher result for this view layer; mark receiver objects as Shadow Catcher"
+msgstr "QCycles: 此视图层的原生阴影捕捉结果；须将接收物体标记为阴影捕捉物体"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Native RGB shadow factor: multiply the background by this value; white is neutral"
-msgstr "原生 RGB 阴影乘法因子：背景乘以此值，白色表示无影响"
+msgid "QCycles: Native RGB shadow factor: multiply the background by this value; white is neutral"
+msgstr "QCycles: 原生 RGB 阴影乘法因子：背景乘以此值，白色表示无影响"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Approximate shadow strength, one minus clamped average RGB; excludes foreground matte alpha"
-msgstr "近似阴影强度，即一减去钳制后的 RGB 平均值；不含前景遮罩透明度"
+msgid "QCycles: Approximate shadow strength, one minus clamped average RGB; excludes foreground matte alpha"
+msgstr "QCycles: 近似阴影强度，即一减去钳制后的 RGB 平均值；不含前景遮罩透明度"
 
 
 #. Native LPE interface.
@@ -168175,8 +168175,8 @@ msgstr "使用视图层中的阴影捕捉物体"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Convert an object/material scattering path to scalar influence coverage"
-msgstr "将物体或材质的散射光路转换为浮点影响遮罩"
+msgid "QCycles: Convert an object/material scattering path to scalar influence coverage"
+msgstr "QCycles: 将物体或材质的散射光路转换为浮点影响遮罩"
 
 
 #. Native LPE interface.
@@ -168187,8 +168187,8 @@ msgstr "使用已采样的照明贡献覆写源灯光设置"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Offset emitted light color using sampled contributions"
-msgstr "使用已采样的照明贡献调整发射光的颜色"
+msgid "QCycles: Offset emitted light color using sampled contributions"
+msgstr "QCycles: 使用已采样的照明贡献调整发射光的颜色"
 
 
 #. Native LPE interface.
@@ -168361,44 +168361,44 @@ msgstr "关联灯光数据"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Create editable library overrides before applying these lights"
-msgstr "应用这些灯光前，请先创建可编辑的库覆写"
+msgid "QCycles: Create editable library overrides before applying these lights"
+msgstr "QCycles: 应用这些灯光前，请先创建可编辑的库覆写"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Dynamic selection or path slots"
-msgstr "动态选择或光路槽位"
+msgid "QCycles: Dynamic selection or path slots"
+msgstr "QCycles: 动态选择或光路槽位"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Stable socket identifier"
-msgstr "稳定的接口标识符"
+msgid "QCycles: Stable socket identifier"
+msgstr "QCycles: 稳定的接口标识符"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Add a named slot"
-msgstr "添加命名槽位"
+msgid "QCycles: Add a named slot"
+msgstr "QCycles: 添加命名槽位"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "New slot"
-msgstr "新槽位"
+msgid "QCycles: New slot"
+msgstr "QCycles: 新槽位"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Index of the active slot"
-msgstr "活动槽位的索引"
+msgid "QCycles: Index of the active slot"
+msgstr "QCycles: 活动槽位的索引"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Use this viewer for direct viewport paths and captured/final expression preview"
-msgstr "使用此预览器显示视口光路以及捕获结果或最终渲染的表达式"
+msgid "QCycles: Use this viewer for direct viewport paths and captured/final expression preview"
+msgstr "QCycles: 使用此预览器显示视口光路以及捕获结果或最终渲染的表达式"
 
 
 #. Native LPE interface.
@@ -168421,14 +168421,14 @@ msgstr "已渲染照明贡献的缓存状态"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Light edit parameter evaluated against the rendered source"
-msgstr "基于已渲染光源求值的灯光编辑参数"
+msgid "QCycles: Light edit parameter evaluated against the rendered source"
+msgstr "QCycles: 基于已渲染光源求值的灯光编辑参数"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Light color or temperature tint"
-msgstr "灯光颜色或色温染色"
+msgid "QCycles: Light color or temperature tint"
+msgstr "QCycles: 灯光颜色或色温染色"
 
 
 #. Native LPE interface.
@@ -168439,8 +168439,8 @@ msgstr "使用色温"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Multiply the color by the temperature color"
-msgstr "将颜色与色温对应的颜色相乘"
+msgid "QCycles: Multiply the color by the temperature color"
+msgstr "QCycles: 将颜色与色温对应的颜色相乘"
 
 
 #. Native LPE interface.
@@ -168487,8 +168487,8 @@ msgstr "状态上限"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Maximum matcher states per view layer"
-msgstr "每个视图层的最大匹配状态数"
+msgid "QCycles: Maximum matcher states per view layer"
+msgstr "QCycles: 每个视图层的最大匹配状态数"
 
 
 #. Native LPE interface.
@@ -168499,8 +168499,8 @@ msgstr "指定次数"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "No dynamic light-edit instance states remain to be counted"
-msgstr "没有尚待计数的动态灯光编辑实例状态"
+msgid "QCycles: No dynamic light-edit instance states remain to be counted"
+msgstr "QCycles: 没有尚待计数的动态灯光编辑实例状态"
 
 
 #. Native LPE interface.
@@ -168511,8 +168511,8 @@ msgstr "节点图错误"
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Error preventing the LPE graph from being compiled"
-msgstr "阻止 LPE 节点图编译的错误"
+msgid "QCycles: Error preventing the LPE graph from being compiled"
+msgstr "QCycles: 阻止 LPE 节点图编译的错误"
 
 
 #. Native LPE interface.
@@ -168771,32 +168771,32 @@ msgstr "输出次表面散射反照率，用于乘以次表面散射直接光与
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Show the SSS Direct render pass"
-msgstr "显示次表面散射直接光渲染通道"
+msgid "QCycles: Show the SSS Direct render pass"
+msgstr "QCycles: 显示次表面散射直接光渲染通道"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Show the SSS Indirect render pass"
-msgstr "显示次表面散射间接光渲染通道"
+msgid "QCycles: Show the SSS Indirect render pass"
+msgstr "QCycles: 显示次表面散射间接光渲染通道"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Show the SSS Color render pass"
-msgstr "显示次表面散射颜色渲染通道"
+msgid "QCycles: Show the SSS Color render pass"
+msgstr "QCycles: 显示次表面散射颜色渲染通道"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Light path outputs for this view layer"
-msgstr "此视图层的光路输出"
+msgid "QCycles: Light path outputs for this view layer"
+msgstr "QCycles: 此视图层的光路输出"
 
 
 #. Native LPE interface.
 #: source/blender/nodes/intern/node_lpe.cc
-msgid "Automatically composite after editing or rendering; disable to edit lighting before running the compositor"
-msgstr "编辑或渲染后自动执行合成；关闭后可先编辑灯光，再运行合成器"
+msgid "QCycles: Automatically composite after editing or rendering; disable to edit lighting before running the compositor"
+msgstr "QCycles: 编辑或渲染后自动执行合成；关闭后可先编辑灯光，再运行合成器"
 
 
 #. Native LPE interface.
@@ -168847,12 +168847,12 @@ msgid "IPR edits use clamped samples"
 msgstr "交互编辑使用钳制后的采样"
 
 
-msgid "Use upstream light operations for rendering and IPR; Apply writes source data"
-msgstr "上游灯光操作用于正式渲染与交互预览；应用时才写入源数据"
+msgid "QCycles: Use upstream light operations for rendering and IPR; Apply writes source data"
+msgstr "QCycles: 上游灯光操作用于正式渲染与交互预览；应用时才写入源数据"
 
 
-msgid "Override rendered light settings without changing the source data until Apply"
-msgstr "覆写渲染使用的灯光设置，点击应用前不修改源数据"
+msgid "QCycles: Override rendered light settings without changing the source data until Apply"
+msgstr "QCycles: 覆写渲染使用的灯光设置，点击应用前不修改源数据"
 
 
 msgid "Grade Combined, managed LPE paths and light groups"
@@ -168909,8 +168909,8 @@ msgstr "AOV 调色"
 msgid "Updating AOV Preview"
 msgstr "正在更新 AOV 预览"
 
-msgid "Denoise this light path after LPE evaluation"
-msgstr "在 LPE 求值后对此光路降噪"
+msgid "QCycles: Denoise this light path after LPE evaluation"
+msgstr "QCycles: 在 LPE 求值后对此光路降噪"
 
 msgid "LPE preview stopped; switched to Solid shading"
 msgstr "LPE 预览已停止，已切换为实体着色"
@@ -168918,14 +168918,14 @@ msgstr "LPE 预览已停止，已切换为实体着色"
 msgid "LPE Error"
 msgstr "LPE 错误"
 
-msgid "Select emitted surface light, including its reflected and transmitted contribution"
-msgstr "选择表面自发光，包括它经过反射和透射后的贡献"
+msgid "QCycles: Select emitted surface light, including its reflected and transmitted contribution"
+msgstr "QCycles: 选择表面自发光，包括它经过反射和透射后的贡献"
 
 msgid "Cast shadow from the preceding Light onto the following Object or Material receiver"
 msgstr "选择前方灯光在后方物体或材质接收面上产生的投射阴影"
 
-msgid "Cast shadow from the preceding Light or World onto the following Object or Material receiver"
-msgstr "选择前方灯光或世界环境在后方物体或材质接收面上产生的投射阴影"
+msgid "QCycles: Cast shadow from the preceding Light or World onto the following Object or Material receiver"
+msgstr "QCycles: 选择前方灯光或世界环境在后方物体或材质接收面上产生的投射阴影"
 
 msgid "LPE requires a light, geometry or instance object"
 msgstr "LPE 需要灯光、几何或实例物体"
@@ -168939,16 +168939,16 @@ msgid "Deep EXR (.exr)"
 msgstr "Deep EXR (.exr)"
 
 
-msgid "Output deep image with per-sample depth for compositing"
-msgstr "输出带有逐样本深度的 Deep 图像以用于合成"
+msgid "QCycles: Output deep image with per-sample depth for compositing"
+msgstr "QCycles: 输出带有逐样本深度的 Deep 图像以用于合成"
 
 
 msgid "Deep Tile Budget"
 msgstr "Deep 分块预算"
 
 
-msgid "Limit Deep EXR tile buffer memory per device in megabytes. Set to 0 to disable the limit."
-msgstr "限制每个设备的 Deep EXR 分块缓冲内存（MB）。设为 0 可禁用限制。"
+msgid "QCycles: Limit Deep EXR tile buffer memory per device in megabytes. Set to 0 to disable the limit."
+msgstr "QCycles: 限制每个设备的 Deep EXR 分块缓冲内存（MB）。设为 0 可禁用限制。"
 
 
 msgid "Deep Max Samples"
@@ -168959,8 +168959,8 @@ msgid "(Deprecated) Deep output is automatically enabled when needed"
 msgstr "（已弃用）Deep 输出会在需要时自动启用"
 
 
-msgid "(Deprecated) Maximum number of deep samples to store per pixel"
-msgstr "（已弃用）每像素可存储的最大 Deep 样本数"
+msgid "QCycles: (Deprecated) Maximum number of deep samples to store per pixel"
+msgstr "QCycles: （已弃用）每像素可存储的最大 Deep 样本数"
 
 
 msgid "Deep Merge Tolerance"
@@ -169071,12 +169071,12 @@ msgid "Alpha Merge Tolerance"
 msgstr "Alpha 合并容差"
 
 
-msgid "Merge similar samples within this depth distance. Smaller values keep more samples."
-msgstr "合并深度差在此距离内的相似样本。值越小，保留的样本越多。"
+msgid "QCycles: Merge similar samples within this depth distance. Smaller values keep more samples."
+msgstr "QCycles: 合并深度差在此距离内的相似样本。值越小，保留的样本越多。"
 
 
-msgid "Merge similar samples within this alpha difference. Smaller values keep more samples."
-msgstr "合并 Alpha 差在此范围内的相似样本。值越小，保留的样本越多。"
+msgid "QCycles: Merge similar samples within this alpha difference. Smaller values keep more samples."
+msgstr "QCycles: 合并 Alpha 差在此范围内的相似样本。值越小，保留的样本越多。"
 
 
 msgid "QCycles Production Guide"
@@ -169543,8 +169543,8 @@ msgid "In Render Properties > Motion Blur > Shutter Curve, shape the exposure ov
 msgstr "渲染属性 → 运动模糊 → 快门曲线，调整曝光权重。"
 
 
-msgid "Enable photon caustics or switch back to MNEE"
-msgstr "开启使用光子，关闭使用 MNEE"
+msgid "QCycles: Enable photon caustics or switch back to MNEE"
+msgstr "QCycles: 开启使用光子，关闭使用 MNEE"
 
 
 msgid "Sets the number of light paths attempted per emission round. Paths that miss a caster or receiver leave no photon record. Raise this when individual rounds leave gaps."
@@ -169702,11 +169702,11 @@ msgctxt "Operator"
 msgid "Switch to Cycles (GPU)"
 msgstr "切换到 Cycles（GPU）"
 
-msgid "Output this component for this light group"
-msgstr "为此灯光组输出该分量"
+msgid "QCycles: Output this component for this light group"
+msgstr "QCycles: 为此灯光组输出该分量"
 
-msgid "Use a small pretrained network to refine surface photon width from local coverage, ellipse shape and dispersion"
-msgstr "使用小型预训练网络，根据局部覆盖率、椭圆形状和色散细调表面光子的宽度。"
+msgid "QCycles: Use a small pretrained network to refine surface photon width from local coverage, ellipse shape and dispersion"
+msgstr "QCycles: 使用小型预训练网络，根据局部覆盖率、椭圆形状和色散细调表面光子的宽度。"
 
 msgid "With Differential Ellipse, spectral differentials follow how the landing point moves with wavelength. Enable this to reduce colored noise in a smooth glass spectrum."
 msgstr "使用微分椭圆时，光谱微分会追踪光子落点随波长的变化。启用后可减少平滑玻璃光谱中的彩色噪点。"
@@ -169718,74 +169718,74 @@ msgctxt "NodeTree"
 msgid "Event"
 msgstr "事件"
 
-msgid "Count events on the entire path or restrict every scattering step from the selection to the camera"
-msgstr "统计整条光路中的事件次数，或限定从选定位置到相机的每一次散射"
+msgid "QCycles: Count events on the selected path or restrict every scattering step from the selection to the camera"
+msgstr "QCycles: 统计选定光路中的事件次数，或限定从选定位置到相机的每一次散射"
 
 msgid "Path Event Count"
 msgstr "光路事件计数"
 
-msgid "Count the selected event anywhere between the light and camera, even when other events intervene"
-msgstr "统计灯光与相机之间的指定事件，允许中间夹有其他事件"
+msgid "QCycles: Count events from the light to the camera. For Photon, count up to and including the receiver"
+msgstr "QCycles: 统计从光源到相机的事件。光子插口只统计到光子记录点，包含接收点本身"
 
 msgid "At Least Once"
 msgstr "至少一次"
 
-msgid "Require the event at least once anywhere along the selected path, allowing other events"
-msgstr "整条光路中至少出现一次指定事件，允许夹杂其他事件"
+msgid "QCycles: Require the event at least once anywhere along the selected path, allowing other events"
+msgstr "QCycles: 选定光路中至少出现一次指定事件，允许夹杂其他事件"
 
 msgid "Scattering to Camera"
 msgstr "到相机的连续散射"
 
-msgid "After the last selected object or material, every remaining scattering step toward the camera must match"
-msgstr "在最后一个选定物体或材质之后，朝向相机的每一步散射都必须匹配"
+msgid "QCycles: After the last selected object or material, every remaining scattering step toward the camera must match"
+msgstr "QCycles: 在最后一个选定物体或材质之后，朝向相机的每一步散射都必须匹配"
 
 msgid "Any Scattering"
 msgstr "任意散射"
 
-msgid "Allow a mixture of scattering event types"
-msgstr "允许混合不同类型的散射事件"
+msgid "QCycles: Allow a mixture of scattering event types"
+msgstr "QCycles: 允许混合不同类型的散射事件"
 
 msgid "Allow Direct View"
 msgstr "允许直达相机"
 
-msgid "Include paths that reach the camera directly, as well as paths with matching extra scattering"
-msgstr "允许选定路径直接到达相机，也允许继续发生匹配的散射"
+msgid "QCycles: Include paths that reach the camera directly, as well as paths with matching extra scattering"
+msgstr "QCycles: 允许选定路径直接到达相机，也允许继续发生匹配的散射"
 
 msgid "Require Further Scattering"
 msgstr "必须继续散射"
 
-msgid "Exclude direct views. At least one scattering step must follow the selection and every step must match"
-msgstr "排除直达相机。选定路径之后必须至少再发生一次散射，并且每一步都要匹配"
+msgid "QCycles: Exclude direct views. At least one scattering step must follow the selection and every step must match"
+msgstr "QCycles: 排除直达相机。选定路径之后必须至少再发生一次散射，并且每一步都要匹配"
 
-msgid "Where to apply the event filter"
-msgstr "事件筛选的适用范围"
+msgid "QCycles: Where to apply the event filter"
+msgstr "QCycles: 事件筛选的适用范围"
 
-msgid "Scattering allowed at every step between the selection and the camera"
-msgstr "从选定路径到相机的每一步允许的散射类型"
+msgid "QCycles: Scattering allowed at every step between the selection and the camera"
+msgstr "QCycles: 从选定路径到相机的每一步允许的散射类型"
 
 msgid "Direct View"
 msgstr "直达相机"
 
-msgid "Whether the selection can reach the camera without further scattering"
-msgstr "选定路径能否不经额外散射直接到达相机"
+msgid "QCycles: Whether the selection can reach the camera without further scattering"
+msgstr "QCycles: 选定路径能否不经额外散射直接到达相机"
 
-msgid "Exact number of occurrences between the camera and emitter"
-msgstr "所选事件在相机与发光体之间出现的确切次数"
+msgid "QCycles: Exact number of occurrences on the selected path"
+msgstr "QCycles: 指定事件在选定光路中出现的确切次数"
 
-msgid "Event to count along the selected light path"
-msgstr "沿选定光路计数的事件"
+msgid "QCycles: Event to count along the selected light path"
+msgstr "QCycles: 沿选定光路计数的事件"
 
-msgid "Count all scattering events"
-msgstr "统计所有散射事件"
+msgid "QCycles: Count all scattering events"
+msgstr "QCycles: 统计所有散射事件"
 
 msgid "Select light paths with exactly the specified number of occurrences of an event"
 msgstr "选出指定事件恰好出现指定次数的光路"
 
-msgid "Count one when the light originates from an emissive material"
-msgstr "光源为自发光材质时计一次"
+msgid "QCycles: Count one when the light originates from an emissive material"
+msgstr "QCycles: 光源为自发光材质时计一次"
 
-msgid "Count a caustic light path once, including paths crossing multiple interfaces"
-msgstr "每条焦散光路计一次，穿过多个界面也只计一次"
+msgid "QCycles: Count a caustic light path once, including paths crossing multiple interfaces"
+msgstr "QCycles: 每条焦散光路计一次，穿过多个界面也只计一次"
 
 msgid "Path Union"
 msgstr "光路合并"
@@ -169793,14 +169793,14 @@ msgstr "光路合并"
 msgid "Add Contributions"
 msgstr "贡献累加"
 
-msgid "Count each matching contribution once across all input paths"
-msgstr "匹配多个输入光路的贡献只计算一次"
+msgid "QCycles: Count each matching contribution once across all input paths"
+msgstr "QCycles: 匹配多个输入光路的贡献只计算一次"
 
-msgid "Sum the inputs, counting overlapping contributions for each input"
-msgstr "将各输入相加，重叠贡献按每个输入分别计入"
+msgid "QCycles: Sum the inputs, counting overlapping contributions for each input"
+msgstr "QCycles: 将各输入相加，重叠贡献按每个输入分别计入"
 
-msgid "Combine light paths by union or add their contributions"
-msgstr "合并光路或累加各输入的贡献"
+msgid "QCycles: Combine light paths by union or add their contributions"
+msgstr "QCycles: 合并光路或累加各输入的贡献"
 
 msgid "Route Match"
 msgstr "光路匹配"
@@ -169808,17 +169808,17 @@ msgstr "光路匹配"
 msgid "Exact Caustic Caster"
 msgstr "精确焦散投射界面"
 
-msgid "Use the socket's normal path matching"
-msgstr "沿用该插口的光路匹配规则"
+msgid "QCycles: Use the socket's normal path matching"
+msgstr "QCycles: 沿用该插口的光路匹配规则"
 
-msgid "Match the sampled event at this position in the path"
-msgstr "匹配光路中此位置实际采到的事件"
+msgid "QCycles: Match the sampled event at this position in the path"
+msgstr "QCycles: 匹配光路中此位置实际采到的事件"
 
-msgid "Match one sampled light-side caustic interface"
-msgstr "匹配光源端采到的单个焦散投射界面"
+msgid "QCycles: Match one sampled light-side caustic interface"
+msgstr "QCycles: 匹配光源端采到的单个焦散投射界面"
 
-msgid "How to match this vertex of a contribution query"
-msgstr "指定贡献查询中该顶点的匹配方式"
+msgid "QCycles: How to match this vertex of a contribution query"
+msgstr "QCycles: 指定贡献查询中该顶点的匹配方式"
 
 msgid "Skipping Deep EXR '%s': saving an image cannot export Deep samples"
 msgstr "已跳过 Deep EXR “%s”。保存现有图像无法导出深度样本"
@@ -169848,8 +169848,8 @@ msgctxt "Operator"
 msgid "Select View Layer"
 msgstr "选择视图层"
 
-msgid "Choose the view layer to edit in the QCycles guide"
-msgstr "选择在 QCycles 制作指南中编辑的视图层"
+msgid "QCycles: Choose the view layer to edit in the QCycles guide"
+msgstr "QCycles: 选择在 QCycles 制作指南中编辑的视图层"
 
 msgid "Filter Events on a Light Path"
 msgstr "筛选光路事件"
@@ -169860,14 +169860,26 @@ msgstr "选择「光路事件计数」，再选「指定次数」或「至少一
 msgid "Scattering to Camera checks every step after the last selected object or material. Allow Direct View includes the original path. Require Further Scattering excludes it."
 msgstr "「到相机的连续散射」逐步检查最后选定的物体或材质之后的散射。「允许直达相机」包含原光路，「必须继续散射」排除原光路。"
 
-msgid "Match exactly this many occurrences on the entire path. Set zero to exclude the event"
-msgstr "整条光路中必须恰好出现指定次数。设为 0 表示排除该事件"
+msgid "QCycles: Match exactly this many occurrences on the selected path. Set zero to exclude the event"
+msgstr "QCycles: 选定光路中必须恰好出现指定次数。设为 0 表示排除该事件"
 
-msgid "How to test the number of events on the entire path"
-msgstr "如何检查整条光路中的事件次数"
+msgid "QCycles: How to test the number of events on the selected path"
+msgstr "QCycles: 如何检查选定光路中的事件次数"
 
 msgid "CUDA and OptiX trace batches and size the map from actual deposits. A full map is grown and retraced with the same seed. CPU still reserves per attempt. If few photons reach a receiver, check occlusion and emitter coverage before increasing the budget."
 msgstr "CUDA 和 OptiX 分批发射，按实际存入的光子数调整容量。容量不足时扩容，并用相同种子重算该轮。CPU 仍按发射数预留内存。若到达接收面的光子很少，建议先检查遮挡和灯光覆盖范围，再提高发射数。"
 
 msgid "Photon and Light Tracing caustics are computed once for the full frame, compressed, and reused by native tiles. DLSS disables tiling because it needs one full-frame history."
 msgstr "分块时，光子或灯光投影只计算一次全图焦散，压缩后供各分块复用。DLSS 需要整帧共用一份历史，因此会关闭分块。"
+
+msgid "After a focusing bounce, record the incident light on the first rough surface that can evaluate it. Turn this off to trace through rough glass. Ideal specular surfaces still pass the path on."
+msgstr "光子经过一次焦散反射或折射后，在首个能求值的粗糙面记录入射光通量。关闭后，光子会在粗糙玻璃上继续传播。理想镜面或折射面始终继续追踪。"
+
+msgid "For manual control, add Photon Capture / Transmission to the material with Add Shader. Capture Gain scales this hit. Transmission Gain controls the continuing photon. Use 1 for unchanged power, 0 to stop or -0.5 for 1.5 times the incoming power."
+msgstr "如需手动控制，用相加着色器把“光子捕获／透过”接入材质。捕获增益缩放当前位置的记录。透过增益控制后续光子，1 保持原能量，0 停止传播，-0.5 放大到入射能量的 1.5 倍。"
+
+msgid "QCycles: Photon illumination including reflected, transmitted and indirect views. Event counts stop at the photon receiver, including the receiver itself"
+msgstr "QCycles: 光子照明包含镜中、透过玻璃及间接看到的贡献。事件只统计到光子记录点，包含接收点本身"
+
+msgid "Photon counts events from the light through the receiver. Use Caustics to include later bounces toward the camera."
+msgstr "「光子」从光源计数到接收点，包含接收点。要把之后通往相机的反弹也算进去，请用总光照的「焦散」插口。"

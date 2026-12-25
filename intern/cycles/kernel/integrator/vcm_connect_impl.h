@@ -525,9 +525,19 @@ ccl_device bool point_record(Result &result,
   if (!is_zero(value)) {
     result.add(pixel, technique, rgb(color));
     result.add_source(pixel, source_light, rgb(color));
+#ifndef QCYCLES_VCM_GLASS
     if (primary) {
       result.add_primary(pixel, source_light == -1, rgb(color));
     }
+#else
+    /* Private diagnostic planes only. Leave Combined and the source routes untouched. */
+#  ifdef QCYCLES_VCM_MH
+    if (!result.mh_stats)
+#  endif
+    if (technique == VCM_CAMERA_SPLAT || technique == VCM_SURFACE_MERGE) {
+      result.add_primary(pixel, technique == VCM_SURFACE_MERGE, rgb(color));
+    }
+#endif
   }
   return true;
 }
@@ -575,14 +585,45 @@ ccl_device void connect_native_surface(KernelGlobals kg,
   const Camera eye = pinhole(kg, batch);
   uint rng = hash_uint3(batch.seed ^ 0x79dedea3u, batch.round, light.index);
   const float3 jitter = lcg_step_float3(&rng);
+#if defined(QCYCLES_VCM_TRIAL) || defined(QCYCLES_VCM_GLASS)
+#  ifdef QCYCLES_VCM_GLASS
+  /* Same 9216 strata as the point test, here using the production camera aspect. */
+  const bool stratified = cam.width == 128 && cam.height == 72;
+  const uint stratum = vcm_trial::pixel(batch, light.index);
+  const float sx = float(stratum % 128u), sy = float(stratum / 128u);
+#  else
+  const bool stratified = (vcm_trial::mode(kg) & 3) != 0;
+  const uint stratum = vcm_trial::pixel(batch, light.index);
+  const float sx = float(stratum % 96u), sy = float(stratum / 96u);
+#  endif
+  const float x = stratified ? fminf(sx + jitter.x, nextafterf(sx + 1.0f, sx)) :
+                               fminf(jitter.x * cam.width, nextafterf(float(cam.width), 0.0f));
+  const float y = stratified ? fminf(sy + jitter.y, nextafterf(sy + 1.0f, sy)) :
+                               fminf(jitter.y * cam.height, nextafterf(float(cam.height), 0.0f));
+#else
   const float x = fminf(jitter.x * cam.width, nextafterf(float(cam.width), 0.0f));
   const float y = fminf(jitter.y * cam.height, nextafterf(float(cam.height), 0.0f));
+#endif
   const size_t pixel = size_t(y) * size_t(cam.width) + size_t(x);
   const uint eye_group = hash_uint2(light.index, batch.round ^ batch.seed) % 8;
+#ifdef QC_VM_PROBE
+  /* One lane per pixel. Process-local mapped host buffer, never part of Film. */
+  float *side = reinterpret_cast<float *>(QC_VM_PROBE);
+  const int roi = stratified && batch.round < 128 ? int(side[pixel]) : -1;
+  float *records = roi >= 0 && roi < 375 ?
+                       side + 9216 + (roi * 128 + batch.round) * 832 : nullptr;
+  int item = 0;
+#endif
   const float wavelength = vcm_wavelength(batch, eye_group);
   path_state_init_integrator(kg, state, batch.round, rng, one_spectrum());
   INTEGRATOR_STATE_WRITE(state, path, render_pixel_index) = 0;
   bool spectral = false;
+#ifdef QCYCLES_VCM_MH
+  const int tag = (stratified && light.light == 0 && kernel_data.integrator.num_lights == 1) ?
+                      int(object_pass_id(kg, kernel_data_fetch(lights, 0).object_id)) : 0;
+  const bool mh = round && (tag == 1951 || tag == 1952);
+  result.mh_stats = tag == 1952;
+#endif
 
   /* Evaluate the receiver from the camera side for both strategies. The stored incident
    * flux is per geometric area, while the Cycles BSDF evaluation includes its cosine. */
@@ -646,8 +687,50 @@ ccl_device void connect_native_surface(KernelGlobals kg,
     }
   }
 
+#ifdef QCYCLES_VCM_MH
+  /* Private static, one spot, fixed IOR fixture. No mutations of the light grid. */
+  const size_t initial_pixel = pixel;
+  const uint initial_rng = rng;
+  Spectrum initial_value = zero_spectrum();
+  float h0 = 0;
+  bool large = false;
+  for (int iteration = 0; iteration < 2; ++iteration) {
+    const bool replay = iteration != 0;
+    Spectrum family = zero_spectrum();
+    size_t pixel = initial_pixel;
+    float2 raster_sample = make_float2(x, y);
+    if (replay) {
+      const uint key = hash_uint3(batch.seed ^ 0x3723a0c1u, batch.round, light.index);
+      large = (key & 3u) == 0;
+      float3 j = jitter;
+      if (large) {
+        uint u, retry = 0;
+        do {
+          u = hash_uint4(batch.seed ^ 0x6275d761u, batch.round, light.index, retry++);
+        } while (u < (0u - 9216u) % 9216u);
+        pixel = u % 9216u;
+        rng = hash_uint3(batch.seed ^ 0x57d449afu, batch.round, light.index);
+        j = lcg_step_float3(&rng);
+      }
+      else {
+        const uint d = (key >> 2) & 3u;
+        const uint px = (uint(pixel) % 128u + (d == 0 ? 1u : d == 1 ? 127u : 0u)) % 128u;
+        const uint py = (uint(pixel) / 128u + (d == 2 ? 1u : d == 3 ? 71u : 0u)) % 72u;
+        pixel = py * 128u + px;
+        rng = initial_rng;
+      }
+      const float px = float(pixel % 128), py = float(pixel / 128);
+      raster_sample = make_float2(fminf(px + j.x, nextafterf(px + 1.0f, px)),
+                                  fminf(py + j.y, nextafterf(py + 1.0f, py)));
+      path_state_init_integrator(kg, state, batch.round, rng, one_spectrum());
+      INTEGRATOR_STATE_WRITE(state, path, render_pixel_index) = 0;
+      spectral = false;
+    }
+#else
+  const float2 raster_sample = make_float2(x, y);
+#endif
   Ray ray = initial_ray(eye.time);
-  camera_sample_perspective(kg, make_float2(x, y), zero_float2(), &ray);
+  camera_sample_perspective(kg, raster_sample, zero_float2(), &ray);
   Spectrum beta = one_spectrum();
   bool has_continuous_event = false;
   bool last_singular = false;
@@ -656,6 +739,11 @@ ccl_device void connect_native_surface(KernelGlobals kg,
   for (uint depth = 0; depth <= batch.max_depth; ++depth) {
     Intersection hit = {};
     const bool found = scene_intersect(kg, &ray, path_state_ray_visibility(state), &hit);
+#ifdef QCYCLES_VCM_MH
+    if (replay && (!found || has_continuous_event)) {
+      break;
+    }
+#endif
     if (batch.native_bsdf && !(last_singular && has_continuous_event)) {
       Ray segment = ray;
       if (found) {
@@ -716,6 +804,10 @@ ccl_device void connect_native_surface(KernelGlobals kg,
     }
     spectral |= (sd.runtime_flag & SR_BSDF_HAS_DISPERSION) != 0;
     if (sd.runtime_flag & SR_BSDF_HAS_EVAL) {
+#ifdef QCYCLES_VCM_MH
+      const bool target = mh && depth > 0 && !has_continuous_event;
+      if (!replay)
+#endif
       if (light.light >= 0) {
         const KernelLight &lamp = kernel_data_fetch(lights, light.light);
         float distance;
@@ -765,26 +857,54 @@ ccl_device void connect_native_surface(KernelGlobals kg,
           }
         }
       }
+#ifdef QCYCLES_VCM_MH
+      if (!replay || target)
+#endif
       if (round) {
         Spectrum sum = zero_spectrum();
+#ifdef QC_VM_PROBE
+        float *q = records && depth < 12 ? records + 16 * depth : nullptr;
+        if (q) {
+          q[0] = 1;
+          q[10] = has_continuous_event;
+          q[11] = float(1.0 / round->eta);
+          q[12] = depth ? 1.0f : 0.5f;
+          q[13] = hit.object;
+        }
+#endif
         const bool ok = round->visit(
             sd.P,
             sd.Ng,
             [&](uint64_t id, const packed_float3 &flux) {
               const uint index = uint(id >> 32), ld = uint(id);
+#ifdef QC_VM_PROBE
+              if (q) q[3]++;
+#endif
               if (ld + depth + 1 > batch.max_depth) {
                 return true;
               }
               const VCMVertex &v = round->prefix(index)[ld];
+#ifdef QC_VM_PROBE
+              if (q) {
+                q[4]++;
+                if (v.object == hit.object) q[5]++;
+              }
+#endif
               if (v.object != hit.object || ::fabs(dot(sd.Ng, float3(v.normal))) < 0.5f) {
                 return true;
               }
               const bool light_spectral = (v.label & VCM_VERTEX_SPECTRAL) != 0;
+#ifdef QC_VM_PROBE
+              if (q) q[6]++;
+#endif
               const uint group = index % 8;
               if (spectral && light_spectral && group != eye_group) {
                 return true;
               }
               const float3 wi = v.incoming;
+#ifdef QC_VM_PROBE
+              if (q) q[7]++;
+#endif
               const float cos_in = fabsf(dot(sd.Ng, wi));
               if (cos_in > 0) {
                 const Spectrum term = rgb_to_spectrum(float3(flux)) * vcm_eval_direction(kg, state, sd, wi) *
@@ -793,7 +913,31 @@ ccl_device void connect_native_surface(KernelGlobals kg,
                                            spectral ? wavelength : vcm_wavelength(batch, group)) *
                        ((spectral && light_spectral ? 8.0f : 1.0f) / cos_in);
                 sum += term;
-                if (result.route_sources) {
+#ifdef QC_VM_PROBE
+                if (q) {
+                  q[8]++;
+                  const float3 raw = spectrum_to_rgb(beta * term);
+                  const float3 eye_beta = spectrum_to_rgb(beta);
+                  const float3 power = float3(flux);
+                  if (!is_zero(beta * term)) q[9]++;
+                  if (item < 40) {
+                    float *t = records + 192 + item * 16;
+                    t[0] = 1; t[1] = depth; t[2] = index; t[3] = ld;
+                    t[4] = cos_in; t[5] = dot(sd.Ng, float3(v.normal));
+                    t[6] = power.x; t[7] = power.y; t[8] = power.z;
+                    t[9] = eye_beta.x; t[10] = eye_beta.y; t[11] = eye_beta.z;
+                    t[12] = raw.x; t[13] = raw.y; t[14] = raw.z;
+                    t[15] = len(sd.P - float3(v.position));
+                  }
+                  else q[14]++;
+                  item++;
+                }
+#endif
+                if (result.route_sources
+#ifdef QCYCLES_VCM_MH
+                    && !target
+#endif
+                ) {
                   const int source_light = round->paths[index].light;
                   result.add_source(pixel, source_light, rgb(spectrum_to_rgb(
                       beta * term * float((depth ? 1.0 : 0.5) / round->eta))));
@@ -801,7 +945,20 @@ ccl_device void connect_native_surface(KernelGlobals kg,
               }
               return true;
             },
-            true);
+            true
+#ifdef QC_VM_PROBE
+            , q
+#endif
+            );
+#ifdef QC_VM_PROBE
+        if (q) q[15] = average(beta * sum * float((depth ? 1.0 : 0.5) / round->eta));
+#endif
+#ifdef QCYCLES_VCM_MH
+        if (ok && target) {
+          family += beta * sum * float(1.0 / round->eta);
+        }
+        else
+#endif
         if (!ok || !point_record(result,
                                  pixel,
                                  VCM_SURFACE_MERGE,
@@ -829,6 +986,37 @@ ccl_device void connect_native_surface(KernelGlobals kg,
     path_state_next(kg, state, label, sd.runtime_flag);
     INTEGRATOR_STATE_WRITE(state, path, throughput) = beta;
   }
+#ifdef QCYCLES_VCM_MH
+    if (!mh) {
+      break;
+    }
+    const float3 rgb_value = fabs(spectrum_to_rgb(family));
+    const float h = rgb_value.x + rgb_value.y + rgb_value.z;
+    if (!isfinite_safe(h) || spectral) {
+      result.set_failure("MH requires finite fixed-IOR paths");
+      return;
+    }
+    if (!replay) {
+      if (!(h > 0)) {
+        break;
+      }
+      initial_value = family;
+      h0 = h;
+      continue;
+    }
+    const float a = fminf(1.0f, h / h0);
+    if (tag == 1952) {
+      const VCMColor counts = {{1.0, double(a), double(h0)}};
+      result.add_primary(initial_pixel, large, counts);
+    }
+    if (!point_record(result, initial_pixel, VCM_SURFACE_MERGE,
+                      initial_value * (1.0f - 0.5f * a), light.light) ||
+        (h > 0 && !point_record(result, pixel, VCM_SURFACE_MERGE,
+                                family * (0.5f * fminf(1.0f, h0 / h)), light.light))) {
+      return;
+    }
+  }
+#endif
   result.set_failure(nullptr);
 }
 

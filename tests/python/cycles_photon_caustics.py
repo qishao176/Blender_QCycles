@@ -59,8 +59,9 @@ def material(name, shader_type, color, roughness=0.0):
     return mat
 
 
-def configure_scene(args):
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+def configure_scene(args, *, reset=True):
+    if reset:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.render.engine = 'CYCLES'
     scene.cycles.device = 'CPU' if args.device == 'CPU' else 'GPU'

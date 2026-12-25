@@ -20,6 +20,7 @@ parser.add_argument('--output-dir', type=Path, required=True)
 parser.add_argument('--photon-scene', action='store_true')
 parser.add_argument('--lt-scene', action='store_true')
 parser.add_argument('--photon-interval', type=int)
+parser.add_argument('--dlss', choices=('progressive', 'realtime'))
 parser.add_argument('--visibility', action='store_true')
 parser.add_argument('--viewport-lighting', choices=('SCENE', 'LIGHTS_OFF', 'STUDIO'), default='SCENE')
 args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
@@ -54,10 +55,18 @@ if args.lt_scene:
     assert scene.cycles.caustics_method == 'LIGHT_TRACING'
     scene.cycles.preview_samples = 4
     scene.cycles.light_tracing_preview_paths = 16384
-scene.cycles.use_preview_denoising = False
+scene.cycles.use_preview_denoising = bool(args.dlss)
+if args.dlss:
+    assert args.photon_scene
+    scene.render.preview_pixel_size = '2'
+    scene.cycles.preview_denoiser = 'DLSS'
+    scene.cycles.dlss_progressive = args.dlss == 'progressive'
+    scene.cycles.dlss_preview_density = 50
+    scene.cycles.preview_denoising_upscale_quality = 'QUALITY'
+    scene.cycles.dlss_reduce_navigation = False
 # The headless scheduler can render the remaining budget in a single batch.
 # Native convergence checks provide actual intermediate boundaries like an interactive display.
-scene.cycles.use_preview_adaptive_sampling = True
+scene.cycles.use_preview_adaptive_sampling = not args.dlss
 scene.cycles.preview_adaptive_min_samples = 16
 scene.cycles.preview_adaptive_threshold = .0001
 if not args.photon_scene:
@@ -269,11 +278,37 @@ def check_photon_ipr(owner, display, dims, deadline):
     engine.register_query_viewport(SimpleNamespace(session=owner), bpy.context)
     assert engine._query_viewports[key][0] == owner and lpe_query.detected_gpu_ipr(bpy.context) == 2, (
         engine._query_viewports[key], space.shading.type, scene.cycles.preview_pause, before)
+    if args.dlss:
+        # Match the real UI selection on the input raster. A query submitted
+        # on the displayed texture can otherwise retry forever during upscale.
+        ctx = bpy.context
+        output = dims
+        dims = lpe_query.viewport_resolution(ctx, region)
+        assert _cycles.query_gpu_input_size(owner) == dims
+        assert all(a < b for a, b in zip(dims, output)), (dims, output)
+        props = lpe_query.settings(ctx)
+        props.samples, props.limit, props.visibility = 4, 10, 'VIEWPORT'
+        lpe_query._runtime.rect = ((.47, .46), (.54, .53))
+        props.device = 'CPU'
+        cpu = lpe_query.build_request(ctx, view, region)
+        assert cpu['frame_size'] == output
+        props.device = 'GPU'
+        gpu = lpe_query.build_request(ctx, view, region)
+        assert gpu['frame_size'] == dims and lpe_query.compatible_viewport(ctx, gpu) == owner
+        report['dlss'] = dict(mode=args.dlss, input=dims, output=output,
+                              cpu_selection=cpu['rect'], gpu_selection=gpu['rect'])
+        w, h = dims
     found = False
     for fx, fy in ((.5,.5), (.58,.43), (.65,.35), (.4,.4), (.47,.25), (.52,.60), (.75,.3)):
         job = dict(rect=(int(w*fx)-4, int(h*fy)-4, 8, 8), frame_size=dims,
                    scene=scene.name, layer=bpy.context.view_layer.name, samples=4, limit=10,
                    device='GPU', view={}, photon_interval=scene.cycles.photon_caustics_update_interval)
+        if args.dlss:
+            x, y, dx, dy = job['rect']
+            lpe_query._runtime.rect = ((x / w, y / h), ((x + dx) / w, (y + dy) / h))
+            ui_job = lpe_query.build_request(bpy.context, view, region)
+            assert ui_job['rect'] == job['rect'] and ui_job['frame_size'] == dims, ui_job
+            job = ui_job
         rt = lpe_query.Query()
         rt.launch(bpy.context, job)
         assert rt.gpu and rt.backend == 'GPU' and rt.process is None
@@ -387,7 +422,7 @@ class QueryIPR(bpy.types.RenderEngine):
             follow = None
             received_at = None
             first_sample = None
-            dims = (region.width // 4, region.height // 4)
+            dims = lpe_query.viewport_resolution(bpy.context, region, gpu=False)
             last_log = time.monotonic()
             while True:
                 state = _cycles.viewport_debug_state(owner)
@@ -427,7 +462,11 @@ class QueryIPR(bpy.types.RenderEngine):
                     if time.monotonic() - last_log >= 30:
                         print('Viewport progress', state['sample'], state['progress'], shown['texture_size'], flush=True)
                         last_log = time.monotonic()
-                    if state['progress'] == 1 and shown['texture_size'] == dims:
+                    # A coarse viewport stage can report 100% while the final
+                    # resolution has published just its first sample. Measure
+                    # allocation deltas only after the requested samples finish.
+                    if (state['progress'] == 1 and state['sample'] >= scene.cycles.preview_samples and
+                            shown['texture_size'] == dims):
                         with bpy.context.temp_override(window=bpy.context.window, area=view, region=region):
                             check_photon_ipr(owner, display, dims, deadline)
                         return
@@ -535,6 +574,7 @@ class QueryIPR(bpy.types.RenderEngine):
             if runner:
                 runner.close()
             engine._query_viewports.pop(key, None)
+            engine._query_input_sizes.pop(key[2], None)
             lpe_query._runtime.target = None
             if owner:
                 _cycles.free(owner)

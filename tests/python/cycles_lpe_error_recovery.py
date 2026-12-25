@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blender Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Keep a real rendered viewport alive across invalid shadow links and materials."""
+"""Keep a real rendered viewport alive across invalid LPE links and materials."""
 import argparse
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import traceback
 import bpy
 import numpy as np
 import OpenImageIO as oiio
+from cycles import engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cycles_lpe_passes import item_input
@@ -39,7 +40,8 @@ caster = tree.nodes.new('LPENodeObject')
 item_input(caster).default_value = bpy.data.objects['Cube']
 viewer = tree.nodes.new('LPENodeViewer')
 tree.links.new(source.outputs[0], caster.inputs['Light Path'])
-tree.links.new(source.outputs[0], viewer.inputs[0])
+# Start with a broken graph, before any valid Film buffers exist.
+tree.links.new(caster.outputs['Emission'], viewer.inputs[0])
 view = next(area for area in bpy.context.screen.areas if area.type == 'VIEW_3D')
 other = next(area for area in bpy.context.screen.areas if area.type == 'PROPERTIES')
 other.type = 'NODE_EDITOR'
@@ -51,6 +53,8 @@ space.overlay.show_cursor = space.overlay.show_outline_selected = space.overlay.
 space.show_gizmo = False
 scene.view_settings.view_transform = 'Standard'
 region = next(r for r in view.regions if r.type == 'WINDOW')
+viewport_key = bpy.context.window.as_pointer(), view.as_pointer(), region.as_pointer()
+owners = set()
 ground_mesh = bpy.data.meshes.new('Shadow receiver')
 ground_mesh.from_pydata([(-8,-8,-1.1), (8,-8,-1.1), (8,8,-1.1), (-8,8,-1.1)], [], [(0,1,2,3)])
 ground = bpy.data.objects.new('Receiver', ground_mesh)
@@ -69,10 +73,12 @@ def recording_popup(self, draw, **kwargs):
 
 
 bpy.types.WindowManager.popup_menu = recording_popup
-stage = 0
+stage = -1
 
 
 def check_pixels(name, black):
+    owners.add(engine._query_viewports[viewport_key][0])
+    assert len(owners) == 1, (name, owners)
     path = args.output / (name + '.png')
     bpy.ops.screen.screenshot(filepath=str(path))
     image = oiio.ImageInput.open(str(path))
@@ -83,7 +89,7 @@ def check_pixels(name, black):
         value = float(np.quantile(center, .95))
     finally:
         image.close()
-    print(name, 'p95', value, flush=True)
+    print(name, 'p95', value, 'owner', next(iter(owners)), flush=True)
     assert (value < .015 if black else value > .06), (name, value)
 
 
@@ -91,7 +97,12 @@ def tick():
     global stage
     try:
         assert space.shading.type == 'RENDERED' and not popups, (stage, popups)
-        if stage == 0:
+        if stage == -1:
+            assert 'Emission is a source' in tree.state_error, tree.state_error
+            check_pixels('invalid_first_emission', True)
+            tree.links.new(source.outputs[0], viewer.inputs[0])
+        elif stage == 0:
+            assert tree.state_error == '', tree.state_error
             check_pixels('valid_light', False)
             tree.links.new(caster.outputs['Shadow'], viewer.inputs[0])
             assert 'Shadow requires' in tree.state_error
@@ -122,7 +133,49 @@ def tick():
             tree.links.new(source.outputs[0], viewer.inputs[0])
         elif stage == 6:
             check_pixels('unselected_render_only', False)
-            print('PASS: black shadow preview, same-session recovery, paused edits and Render Only isolation', flush=True)
+            tree.nodes.remove(next(n for n in tree.nodes if n.bl_idname == 'LPENodeOutput'))
+            space.region_3d.pause_render = True
+            tree.links.new(caster.outputs['Emission'], viewer.inputs[0])
+            assert 'Emission is a source' in tree.state_error, tree.state_error
+        elif stage == 7:
+            assert space.region_3d.pause_render
+            check_pixels('paused_invalid_emission', True)
+            tree.links.new(source.outputs[0], viewer.inputs[0])
+        elif stage == 8:
+            assert space.region_3d.pause_render
+            check_pixels('paused_repaired_emission', False)
+            space.region_3d.pause_render = False
+            output = tree.nodes.new('LPENodeOutput')
+            output.output_mode = 'ALWAYS'
+            output.path_items.new('InvalidEmission')
+            tree.links.new(caster.outputs['Emission'], item_input(output))
+        elif stage == 9:
+            # A bad resident output cannot replace a different, valid Viewer.
+            check_pixels('invalid_resident_valid_viewer', False)
+            with bpy.context.temp_override(area=view, region=region):
+                space.shading.cycles.lpe_overlay = 'LPE_InvalidEmission'
+        elif stage == 10:
+            check_pixels('selected_invalid_emission', True)
+            with bpy.context.temp_override(area=view, region=region):
+                space.shading.cycles.lpe_overlay = 'LPE Viewer'
+        elif stage == 11:
+            check_pixels('valid_viewer_restored', False)
+            tree.nodes.remove(next(n for n in tree.nodes if n.bl_idname == 'LPENodeOutput'))
+            # Unmanaged light edits reject the entire compiled graph.
+            edit = tree.nodes.new('LPENodeLightOverride')
+            tree.links.new(source.outputs[0], edit.inputs[0])
+            tree.links.new(edit.outputs[0], viewer.inputs[0])
+            assert 'Light Edit chain' in tree.state_error, tree.state_error
+        elif stage == 12:
+            check_pixels('invalid_graph', True)
+            tree.links.remove(viewer.inputs[0].links[0])
+        elif stage == 13:
+            assert tree.state_error == '', tree.state_error
+            check_pixels('empty_viewer_restores_native', False)
+            tree.links.new(source.outputs[0], viewer.inputs[0])
+        elif stage == 14:
+            check_pixels('repaired_graph', False)
+            print('PASS: IPR LPE shadow/emission, paused edits, named pass isolation and recovery', flush=True)
             bpy.types.WindowManager.popup_menu = popup_menu
             bpy.ops.wm.quit_blender()
             return None

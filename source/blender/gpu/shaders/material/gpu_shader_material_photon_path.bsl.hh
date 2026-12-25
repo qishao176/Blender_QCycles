@@ -5,6 +5,17 @@
 
 #include "gpu_shader_material_interface.bsl.hh"
 
+/* The control is additive and carries no ordinary surface closure. */
+[[node]]
+void node_photon_capture(float capture_gain,
+                         float transmission_gain,
+                         bool refract_photons,
+                         float refraction_boost,
+                         Closure &result)
+{
+  result = CLOSURE_DEFAULT;
+}
+
 [[node]]
 void node_photon_path(const ShadingData &sd,
                       float &is_photon_ray,

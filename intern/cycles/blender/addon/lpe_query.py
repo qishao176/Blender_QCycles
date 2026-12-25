@@ -784,7 +784,14 @@ def settings(context):
     return context.window_manager.cycles_contribution_query
 
 
-def viewport_resolution(context, region):
+def viewport_resolution(context, region, *, gpu=True):
+    # The selection stays normalized. Convert it once to the camera grid of
+    # the resident GPU, before quantizing its bounds and tiling the request.
+    if gpu:
+        from .engine import _query_input_sizes
+        raster = _query_input_sizes.get(region.as_pointer())
+        if raster:
+            return raster
     size = context.scene.render.preview_pixel_size
     if size == 'AUTO':
         divisor = 2 if context.preferences.system.pixel_size > 1.5 else 1
@@ -867,7 +874,7 @@ def build_request(context, area, region):
                 y1, y2 = (by + y1 * (ey - by)) / height, (by + y2 * (ey - by)) / height
     else:
         rv = context.region_data or space.region_3d
-        width, height = viewport_resolution(context, region)
+        width, height = viewport_resolution(context, region, gpu=job['device'] == 'GPU')
         matrix = rv.window_matrix
         aspect = region.height / region.width
         persp = rv.is_perspective
@@ -959,7 +966,8 @@ def tick():
                             if code or not rt.meta.get('done'):
                                 lines = (Path(rt.folder.name) / 'worker.log').read_text(
                                     encoding='utf8', errors='replace').splitlines()
-                                rt.message = next((line for line in reversed(lines) if 'Error:' in line),
+                                rt.message = next((line for line in reversed(lines) if 'Error:' in line and
+                                                   'Error: script failed, file:' not in line),
                                                   'GPU query did not complete' if job.get('lt_backend') else
                                                   'CPU query did not complete')
                             redraw()
@@ -980,23 +988,43 @@ class CYCLES_PG_contribution_query(PropertyGroup):
     def set_visibility(self, value):
         self['visibility'] = value
 
-    visibility: EnumProperty(name='Query Visibility', items=(
-        ('VIEWPORT', 'Viewport', 'Use viewport object and collection visibility, including local view',
-         'RESTRICT_VIEW_OFF', 0),
-        ('RENDER', 'Render', 'Use final render object and collection visibility', 'RESTRICT_RENDER_OFF', 1)),
+    visibility: EnumProperty(
+        name='Query Visibility',
+        description="QCycles: Choose which object visibility settings to use for the query",
+        items=(
+            ('VIEWPORT', 'Viewport', 'QCycles: Use viewport object and collection visibility, including local view',
+             'RESTRICT_VIEW_OFF', 0),
+            ('RENDER', 'Render', 'QCycles: Use final render object and collection visibility',
+             'RESTRICT_RENDER_OFF', 1)),
         get=get_visibility, set=set_visibility)
-    device: EnumProperty(name='Query Device', items=(('CPU', 'CPU', ''), ('GPU', 'GPU', 'Use a compatible NVIDIA viewport, otherwise use CPU')), default='CPU')
-    samples: IntProperty(name='Query Samples', min=1, soft_max=4096, default=256)
-    limit: IntProperty(name='Sampling Results', min=1, max=10, default=6)
-    mode: EnumProperty(name='Query Mode', items=(
-        ('EVENTS', 'Detailed Paths', 'Rank each scattering event sequence separately'),
-        ('TOTAL', 'Total Light', 'Group all events on the same ordered object and material route')),
+    device: EnumProperty(
+        name='Query Device',
+        description="QCycles: Choose the device for the contribution query",
+        items=(('CPU', 'CPU', 'QCycles: Run the query in a separate CPU worker'),
+               ('GPU', 'GPU', 'QCycles: Use a compatible NVIDIA viewport, otherwise use CPU')),
+        default='CPU')
+    samples: IntProperty(
+        name='Query Samples', min=1, soft_max=4096, default=256,
+        description="QCycles: Number of samples per pixel in the query region")
+    limit: IntProperty(
+        name='Sampling Results', min=1, max=10, default=6,
+        description="QCycles: Maximum number of paths to show")
+    mode: EnumProperty(
+        name='Query Mode',
+        description="QCycles: Rank individual paths or group them by route",
+        items=(('EVENTS', 'Detailed Paths', 'QCycles: Rank each scattering event sequence separately'),
+               ('TOTAL', 'Total Light', 'QCycles: Group all events on the same ordered object and material route')),
         default='EVENTS')
-    detail: EnumProperty(name='Event Detail', items=(('SHORT', 'Compact', ''), ('FULL', 'Detailed', '')),
-                         default='SHORT')
+    detail: EnumProperty(
+        name='Event Detail',
+        description="QCycles: Choose how much path detail to show",
+        items=(('SHORT', 'Compact', 'QCycles: Show abbreviated events'),
+               ('FULL', 'Detailed', 'QCycles: Show all event details')),
+        default='SHORT')
 
 
 class CYCLES_OT_query_select_window(Operator):
+    bl_description = "QCycles: Drag to select pixels for a contribution query"
     bl_idname = 'cycles.query_select_window'
     bl_label = 'Select Contribution Query Region'
     bl_options = {'INTERNAL'}
@@ -1056,6 +1084,7 @@ class CYCLES_OT_query_select_window(Operator):
 
 
 class CYCLES_OT_query_region(Operator):
+    bl_description = "QCycles: Select the contribution query area"
     bl_idname = 'cycles.query_region'
     bl_label = 'Sampling Region'
 
@@ -1084,6 +1113,7 @@ class CYCLES_OT_query_region(Operator):
 
 
 class CYCLES_OT_query_play(Operator):
+    bl_description = "QCycles: Start or pause sampling in the selected area"
     bl_idname = 'cycles.query_play'
     bl_label = 'Start Contribution Query'
 
@@ -1115,6 +1145,7 @@ class CYCLES_OT_query_play(Operator):
 
 
 class CYCLES_OT_query_clear(Operator):
+    bl_description = "QCycles: Clear the selected area and query results"
     bl_idname = 'cycles.query_clear'
     bl_label = 'Clear Region'
 
@@ -1250,6 +1281,7 @@ def write_route(layer, row, material, source_ids=None):
 
 
 class CYCLES_OT_query_add(Operator):
+    bl_description = "QCycles: Add the selected contribution to the LPE node tree"
     bl_idname = 'cycles.query_add'
     bl_label = 'Add Light Path'
     bl_options = {'UNDO'}

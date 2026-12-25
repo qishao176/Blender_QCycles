@@ -42,10 +42,11 @@ c.photon_caustics_separate_sampling = True
 c.photon_caustics_sampling_budget = 'INDEPENDENT'
 c.dlss_denoise_passes = os.getenv('TEST_DLSS_PASSES') == '1'
 mode = 'passes' if c.dlss_denoise_passes else 'raw'
-c.samples = c.photon_caustics_samples = 2
+c.dlss_animation_first_samples = c.samples = c.photon_caustics_samples = 2
 r.resolution_x = r.resolution_y = 160
 assert bpy.ops.render.render() == {'FINISHED'}
 r.resolution_x = r.resolution_y = side
+c.dlss_animation_first_samples = samples
 c.samples, c.photon_caustics_samples = samples, 3
 for seed in map(int, seeds):
     c.seed = seed

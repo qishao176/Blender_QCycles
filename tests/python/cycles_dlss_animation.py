@@ -27,7 +27,6 @@ for dev in prefs.devices:
 assert sum(d.use for d in prefs.devices) == 1
 s = bpy.context.scene
 r, c = s.render, s.cycles
-assert not c.dlss_animation
 assert (c.dlss_animation_first_samples, c.dlss_animation_next_samples) == (64, 8)
 cam = s.camera
 glass = s.objects['Glass']
@@ -64,7 +63,6 @@ c.use_animated_seed = False
 c.use_denoising = True
 c.denoiser = 'DLSS'
 c.dlss_render_density = 50
-c.dlss_animation = True
 r.filepath = str(out / 'frame_')
 counts = [64 if i in (1, 7) else 8 for i in range(1, 10)]
 if case == 'fresh':
@@ -79,21 +77,22 @@ elif case == 'history':
                                 copy=True, relative_remap=False)
     r.filepath = str(out / 'frame_')
 elif case in {'reset', 'full', 'ref'}:
-    c.dlss_animation = False
     c.use_animated_seed = True
     r.use_persistent_data = True
     if case == 'reset':
         for frame, budget in enumerate(counts, start=1):
-            c.samples = budget
-            c.keyframe_insert('samples', frame=frame)
+            c.dlss_animation_first_samples = budget
+            c.keyframe_insert('dlss_animation_first_samples', frame=frame)
     elif case == 'ref':
         c.samples, c.use_denoising, c.seed = 512, False, 211
         r.resolution_x = r.resolution_y = 1024
         counts = [512] * 9
     else:
         counts = [64] * 9
-elif case in {'smoke', 'gap', 'still', 'tile', 'restart', 'light', 'joint', 'shutter'}:
+elif case in {'smoke', 'gap', 'still', 'tile', 'restart', 'light', 'joint', 'shutter', 'timed'}:
     c.samples = 5
+    bpy.context.view_layer.samples = 3
+    c.use_adaptive_sampling = True
     c.dlss_animation_first_samples = 4
     c.dlss_animation_next_samples = 2
     r.resolution_x = r.resolution_y = 192
@@ -104,16 +103,19 @@ elif case in {'smoke', 'gap', 'still', 'tile', 'restart', 'light', 'joint', 'shu
         s.frame_step, counts = 2, [4, 4]
         s.frame_start, s.frame_end = 2, 4
     elif case == 'still':
-        counts = [5]
+        counts = [4]
     elif case == 'tile':
         c.use_auto_tile, c.tile_size = True, 96
         s.frame_end, counts = 6, [4, 2]
+    elif case == 'timed':
+        c.time_limit = 60
     elif case == 'shutter':
         r.use_motion_blur = True
-        s.frame_end, counts = 6, [5, 5]
+        c.dlss_denoise_passes = True
+        s.frame_end, counts = 6, [4, 2]
     elif case == 'restart':
         r.use_persistent_data = True
-        s.frame_end, counts = 5, [4, 4, 5]
+        s.frame_end, counts = 5, [4, 4, 4]
     elif case == 'light':
         c.use_auto_tile, c.tile_size = True, 96
         c.photon_cache_order = 'AFTER'
@@ -165,6 +167,12 @@ def animation():
 start = time.perf_counter()
 if case == 'still':
     still()
+elif case in {'reset', 'full'}:
+    # Independent renders deliberately get no previous-frame history.
+    for frame in range(s.frame_start, s.frame_end + 1):
+        s.frame_set(frame)
+        r.filepath = str(out / f'frame_{frame:04}.exr')
+        assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
 else:
     animation()
     if case == 'restart':

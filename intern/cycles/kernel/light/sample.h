@@ -461,7 +461,7 @@ ccl_device_forceinline void light_sample_update(KernelGlobals kg,
     spot_light_mnee_sample_update(kg, klight, ls, P, N, path_flag);
   }
   else if (ls->type == LIGHT_AREA) {
-    area_light_mnee_sample_update(klight, ls, P);
+    area_light_mnee_sample_update(kg, klight, ls, P);
   }
   else {
     /* Keep previous values. */

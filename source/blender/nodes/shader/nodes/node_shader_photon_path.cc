@@ -8,25 +8,43 @@ namespace nodes::node_shader_photon_path_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_output<decl::Float>("Is Photon Ray"_ustr);
-  b.add_output<decl::Float>("Is Singular Ray"_ustr);
-  b.add_output<decl::Float>("Photon Ray Length"_ustr);
-  b.add_output<decl::Float>("Photon Depth"_ustr);
-  b.add_output<decl::Float>("Diffuse Length"_ustr);
-  b.add_output<decl::Float>("Diffuse Depth"_ustr);
-  b.add_output<decl::Float>("Glossy Length"_ustr);
-  b.add_output<decl::Float>("Glossy Depth"_ustr);
-  b.add_output<decl::Float>("Reflection Length"_ustr);
-  b.add_output<decl::Float>("Reflection Depth"_ustr);
-  b.add_output<decl::Float>("Transmission Length"_ustr);
-  b.add_output<decl::Float>("Transmission Depth"_ustr);
-  b.add_output<decl::Float>("Volume Length"_ustr);
-  b.add_output<decl::Float>("Volume Depth"_ustr);
-  b.add_output<decl::Float>("Volume Layers"_ustr);
-  b.add_output<decl::Float>("Portal Depth"_ustr);
-  b.add_output<decl::Float>("Is Camera Ray"_ustr);
+  b.add_output<decl::Float>("Is Photon Ray"_ustr)
+      .description("QCycles: True during light-side photon tracing");
+  b.add_output<decl::Float>("Is Singular Ray"_ustr)
+      .description("QCycles: True after a perfect reflection or refraction");
+  b.add_output<decl::Float>("Photon Ray Length"_ustr)
+      .description("QCycles: Total photon travel distance, excluding portal jumps");
+  b.add_output<decl::Float>("Photon Depth"_ustr)
+      .description("QCycles: Number of completed scattering events, excluding portals");
+  b.add_output<decl::Float>("Diffuse Length"_ustr)
+      .description("QCycles: Distance traveled after diffuse reflections");
+  b.add_output<decl::Float>("Diffuse Depth"_ustr)
+      .description("QCycles: Number of diffuse reflections");
+  b.add_output<decl::Float>("Glossy Length"_ustr)
+      .description("QCycles: Distance traveled after glossy or mirror reflections");
+  b.add_output<decl::Float>("Glossy Depth"_ustr)
+      .description("QCycles: Number of glossy or mirror reflections");
+  b.add_output<decl::Float>("Reflection Length"_ustr)
+      .description("QCycles: Distance traveled after all types of reflection");
+  b.add_output<decl::Float>("Reflection Depth"_ustr)
+      .description("QCycles: Number of reflections of any type");
+  b.add_output<decl::Float>("Transmission Length"_ustr)
+      .description("QCycles: Distance traveled after refractions");
+  b.add_output<decl::Float>("Transmission Depth"_ustr)
+      .description("QCycles: Number of completed refractions");
+  b.add_output<decl::Float>("Volume Length"_ustr)
+      .description("QCycles: Distance inside participating media, counting overlaps once");
+  b.add_output<decl::Float>("Volume Depth"_ustr)
+      .description("QCycles: Number of volume scattering events");
+  b.add_output<decl::Float>("Volume Layers"_ustr)
+      .description("QCycles: Number of entries into media, including emission inside a medium");
+  b.add_output<decl::Float>("Portal Depth"_ustr)
+      .description("QCycles: Number of completed ray portal crossings");
+  b.add_output<decl::Float>("Is Camera Ray"_ustr)
+      .description("QCycles: True on a camera ray, independent of photon visibility");
   b.add_output<decl::Float>("Is Photon Receiver Evaluation"_ustr)
-      .description("True while evaluating the material response used to collect surface photons");
+      .description("QCycles: True while evaluating a custom receiver response for Photon Capture / "
+                   "Transmission. Connecting this output alone does not record photons");
 }
 
 static int node_gpu(
@@ -51,7 +69,7 @@ void register_node_type_sh_photon_path()
   sh_node_type_base(&ntype, "ShaderNodePhotonPath"_ustr);
   ntype.ui_name = "Photon Path";
   ntype.ui_description =
-      "Read light-side photon path information, surface receiver evaluation, and camera-ray classification";
+      "QCycles: Read light-side photon path information, surface receiver evaluation, and camera-ray classification";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = file_ns::node_declare;
   ntype.gpu_fn = file_ns::node_gpu;

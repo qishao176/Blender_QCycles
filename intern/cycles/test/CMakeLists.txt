@@ -27,11 +27,23 @@ cycles_external_libraries_append(LIB)
 include_directories(${INC})
 
 set(SRC
+  deep_physical_test.cpp
   integrator_adaptive_sampling_test.cpp
   integrator_render_scheduler_test.cpp
   integrator_tile_test.cpp
   kernel_camera_projection_test.cpp
+  kernel_gaussian_surface_test.cpp
+  kernel_photon_differential_test.cpp
+  kernel_photon_noise_test.cpp
+  kernel_photon_gather_test.cpp
+  kernel_photon_gaussian_test.cpp
+  kernel_photon_area_test.cpp
+  kernel_photon_reconstruction_test.cpp
+  kernel_photon_neighbors_test.cpp
   render_graph_finalize_test.cpp
+  scene_lightgroup_pass_test.cpp
+  scene_shadow_color_test.cpp
+  session_deep_camera_sample_set_test.cpp
   util_aligned_malloc_test.cpp
   util_boundbox_test.cpp
   util_cache_limiter_test.cpp

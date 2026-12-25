@@ -103,6 +103,8 @@ class PathTraceWorkCPU : public PathTraceWork {
    * threads. This allows dynamic updates to image_info when textures are loaded on demand. */
   vector<ThreadKernelGlobalsCPU> *kernel_thread_globals_ = nullptr;
 
+  vector<KernelGaussianSurface> gaussian_surface_;
+  vector<KernelGaussianSurface> gaussian_detector_;
   vector<KernelPhotonCaustic> photon_caustics_;
   vector<uint> photon_caustics_hash_;
   vector<KernelPhotonCaustic> photon_detector_photons_;

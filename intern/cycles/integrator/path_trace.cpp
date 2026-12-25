@@ -7,6 +7,7 @@
 #include "util/lpe_query.h"
 #include "device/photon.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include "device/device.h"
 
 #include "integrator/pass_accessor.h"
+#include "integrator/pass_accessor_cpu.h"
 #include "integrator/denoiser_dlss.h"
 #include "integrator/path_trace_display.h"
 #include "integrator/path_trace_tile.h"
@@ -192,7 +194,34 @@ void PathTrace::alloc_work_memory()
 {
   for (auto &path_trace_work : path_trace_works_) {
     path_trace_work->alloc_work_memory();
+    if (path_trace_work->photon_memory_blocked) {
+      block_photon_preview();
+      return;
+    }
   }
+}
+
+bool PathTrace::has_blocked_photon_work() const
+{
+  return !render_scheduler_.is_background() &&
+         std::any_of(path_trace_works_.begin(), path_trace_works_.end(),
+                     [](const auto &work) { return work->photon_memory_blocked; });
+}
+
+void PathTrace::block_photon_preview()
+{
+  /* The failed batch has no image. Never publish a partial replica reduction,
+   * a queued denoise, or probe results from the previous map. */
+  DCHECK(!render_scheduler_.is_background());
+  lpe_denoise_pending_ = false;
+  completed_buffer_samples_ = 0;
+  lpe_batch_preview_.reset();
+  {
+    const thread_scoped_lock lock(photon_probe_mutex_);
+    published_photon_probe_ = {};
+  }
+  zero_display();
+  photon_memory_blocked_ = true;
 }
 
 bool PathTrace::ready_to_reset()
@@ -212,7 +241,7 @@ bool PathTrace::ready_to_reset()
    * Consider reset happening after redraw "slow" enough to not clog anything. This is a bit
    * arbitrary, but seems to work very well with viewport navigation in Blender. */
 
-  if (did_draw_after_reset_) {
+  if (photon_memory_blocked() || did_draw_after_reset_) {
     return true;
   }
 
@@ -225,9 +254,11 @@ void PathTrace::reset(const BufferParams &full_params,
 {
   if (reset_rendering && !render_scheduler_.is_background()) {
     const thread_scoped_lock lock(photon_probe_mutex_);
+    photon_memory_blocked_ = false;
     published_photon_probe_ = {};
     for (auto &work : path_trace_works_) {
       work->photon_probe = {};
+      work->photon_memory_blocked = false;
     }
   }
   if (big_tile_params_.modified(big_tile_params)) {
@@ -450,6 +481,11 @@ void PathTrace::render_pipeline(RenderWork render_work)
     }
     else {
       trace_with_lpe_preview(render_work);
+    }
+    if (has_blocked_photon_work()) {
+      /* The LPE worker has joined. It is now safe to drop its display snapshot. */
+      block_photon_preview();
+      return;
     }
     if (device_scene_->light_tracing_paths && render_work.path_trace.num_samples &&
         (is_cancel_requested() || device_->have_error() ||
@@ -878,6 +914,9 @@ void PathTrace::path_trace(RenderWork &render_work)
         PathTraceWork::RenderStatistics chunk_statistics;
         path_trace_work->render_estimator_samples(
             chunk_statistics, sample, chunk_samples, render_work.path_trace.sample_offset);
+        if (path_trace_work->photon_memory_blocked) {
+          return;
+        }
         occupancy_sum += chunk_statistics.occupancy * chunk_samples;
         rendered_samples += chunk_samples;
       }
@@ -931,6 +970,9 @@ void PathTrace::path_trace(RenderWork &render_work)
   }
   else {
     parallel_for(0, num_works, trace_work);
+  }
+  if (has_blocked_photon_work()) {
+    return;
   }
   if (photon_replicas_ && !is_cancel_requested() && !device_->have_error()) {
     photon_reduce_work_->init_execution();
@@ -1031,6 +1073,10 @@ bool PathTrace::begin_dlss_animation_frame(const int frame, const string &key)
   }
   animation_.reuse = animation_.complete && animation_.frame + 1 == frame &&
                      animation_.key == key && animation_.denoiser != nullptr;
+  if (!animation_.reuse) {
+    animation_.joint = {};
+    animation_.guides.free_memory();
+  }
   animation_.complete = false;
   animation_.frame = frame;
   animation_.key = key;
@@ -1151,9 +1197,24 @@ void PathTrace::cryptomatte_postprocess(const RenderWork &render_work)
   });
 }
 
+/* A light group can itself be a Combined pass. Material colors and AO share
+ * history and spatial weights, but never receive a radiance residual. */
+static bool dlss_material_pass(const PassType type)
+{
+  return type == PASS_DIFFUSE_COLOR || type == PASS_GLOSSY_COLOR ||
+         type == PASS_TRANSMISSION_COLOR || type == PASS_SUBSURFACE_COLOR || type == PASS_AO ||
+         type == PASS_SHADOW_CATCHER || type == PASS_VOLUME_MAJORANT;
+}
+
+static bool dlss_joint_pass(const PassType type, const bool lightgroup)
+{
+  return lightgroup || (type > PASS_COMBINED && type < PASS_CATEGORY_LIGHT_END) ||
+         dlss_material_pass(type);
+}
+
 /* All additive partitions receive the same temporal coefficients. This preserves
  * overlapping LPE identities without assigning a lamp to an unrelated residual.
- * Noisy Image, counts, material colors and Deep bypass this host-side history. */
+ * Noisy Image, counts, masks and Deep bypass this host-side history. */
 bool PathTrace::update_joint_history(const BufferParams &p, const float *src,
                                      const int samples, const int2 size)
 {
@@ -1162,7 +1223,38 @@ bool PathTrace::update_joint_history(const BufferParams &p, const float *src,
   auto &joint = joint_frame_;
   const int channels = int(joint.offsets.size()) * 3;
   const int combined = p.get_pass_offset(PASS_COMBINED);
-  if (combined < 0 || !channels || t.output.size() != size_t(size.x) * size.y) {
+  const int catcher = p.get_pass_offset(PASS_SHADOW_CATCHER);
+  const int majorant = p.get_pass_offset(PASS_VOLUME_MAJORANT);
+  const int depth = p.get_pass_offset(PASS_DENOISING_DEPTH);
+  const int normal = p.get_pass_offset(PASS_DENOISING_NORMAL);
+  const int motion = p.get_pass_offset(PASS_DENOISING_BACKWARD_MOTION);
+  const bool animation = !animation_.key.empty() && tile_manager_.get_num_tiles() == 1;
+  const size_t pixels = size_t(p.width) * p.height;
+  if (combined < 0 || !channels || t.output.size() != size_t(size.x) * size.y ||
+      (animation && (depth < 0 || normal < 0 || motion < 0)))
+  {
+    return false;
+  }
+
+  /* Keep a single previous camera observation per pixel. Channel names and slots
+   * must still match, even when the number of enabled passes is unchanged. */
+  const bool first = t.calls == 1;
+  const bool reproject = first && animation && animation_.reuse &&
+                         animation_.passes == p.passes && animation_.guides.size() == pixels &&
+                         animation_.joint.offsets == joint.offsets &&
+                         animation_.joint.pixels.size() == pixels * channels &&
+                         !std::getenv("CYCLES_DLSS_TEST_HISTORY_RESET");
+  const bool save = animation && completed_buffer_samples_ == render_scheduler_.get_num_samples();
+  vector<float4> next_guides;
+  if (save) {
+    next_guides.resize(pixels);
+  }
+  if (first) {
+    t.weights.assign(pixels, 0.0f);
+    t.previous_passes.assign(pixels * channels, 0.0f);
+  }
+  const int step = samples - t.joint_samples;
+  if (step <= 0) {
     return false;
   }
   parallel_for(p.window_y, p.window_y + p.window_height, [&](int y) {
@@ -1172,71 +1264,94 @@ bool PathTrace::update_joint_history(const BufferParams &p, const float *src,
       const size_t i = size_t(y) * p.width + x;
       const float *film = src + i * p.pass_stride;
       const float4 target = t.output[size_t(ry) * size.x + rx];
-      const float3 rgb = make_float3(film[combined], film[combined + 1], film[combined + 2]) /
-                         samples;
       const float3 filtered = make_float3(target.x, target.y, target.z);
-      /* Favor later, better resolved estimates. Bound the effect of disagreement
-       * with RR so a sparse bright sample can never be completely discarded. */
-      const float confidence = (len(rgb) + len(filtered) + 1.0e-6f);
-      const float weight = float(samples) * samples /
-                           (1.0f + len(rgb - filtered) / confidence);
-      t.weights[i] += weight;
-      const float gain = weight / t.weights[i];
       float *dst = joint.pixels.data() +
                    (size_t(p.full_y + y) * p.full_width + p.full_x + x) * channels;
+
+      if (save || reproject) {
+        const float3 n = safe_normalize(
+            make_float3(film[normal], film[normal + 1], film[normal + 2]));
+        const float z = film[depth] / samples;
+        if (save) {
+          next_guides[i] = make_float4(n.x, n.y, n.z, z);
+        }
+        if (reproject) {
+          const float px = x + film[motion] / samples;
+          const float py = y + film[motion + 1] / samples;
+          const float pz = z + film[motion + 2] / samples;
+          if (px >= 0 && px <= p.width - 1 && py >= 0 && py <= p.height - 1) {
+            /* Reject disocclusions before interpolation. Use the same taps for
+             * every signed component, including overlapping LPE selections. */
+            for (int yy = int(py); yy <= min(int(py) + 1, p.height - 1); ++yy) {
+              for (int xx = int(px); xx <= min(int(px) + 1, p.width - 1); ++xx) {
+                const size_t j = size_t(yy) * p.width + xx;
+                const float4 g = animation_.guides[j];
+                const float3 pn = make_float3(g.x, g.y, g.z);
+                if (fabsf(g.w - pz) > 0.02f * max(fabsf(pz), 1.0e-4f) ||
+                    len_squared(n - pn) > 0.2f)
+                {
+                  continue;
+                }
+                const float *old = animation_.joint.pixels.data() + j * channels;
+                const float3 prev = make_float3(old[0], old[1], old[2]);
+                const float error = len(prev - filtered) / (len(prev) + len(filtered) + 1.0e-6f);
+                const float w = (1.0f - fabsf(px - xx)) * (1.0f - fabsf(py - yy)) *
+                                min(8, animation_.joint_samples) * sqr(1.0f - error);
+                t.weights[i] += w;
+                for (int c = 0; c < channels; ++c) {
+                  dst[c] += old[c] * w;
+                }
+              }
+            }
+            if (t.weights[i] > 0.0f) {
+              for (int c = 0; c < channels; ++c) {
+                dst[c] /= t.weights[i];
+              }
+            }
+          }
+        }
+      }
+      /* Difference the untouched Film sums exactly once. Common confidence from
+       * RR keeps a single bright path from being discarded in just one pass. */
+      const float3 rgb = make_float3(film[combined], film[combined + 1], film[combined + 2]) /
+                         samples;
+      const float confidence = len(rgb) + len(filtered) + 1.0e-6f;
+      const float weight = step / (1.0f + len(rgb - filtered) / confidence);
+      t.weights[i] += weight;
+      const float gain = weight / t.weights[i];
+      float *previous = t.previous_passes.data() + i * channels;
       for (const auto &[offset, slot] : joint.offsets) {
         for (int c = 0; c < 3; ++c) {
           float &v = dst[slot + c];
-          v += gain * (film[offset + c] / samples - v);
+          float &sum = previous[slot + c];
+          /* Track resolved ratios and transmittance directly. Differencing
+           * cumulative divisions would bias subsequent samples. */
+          if (offset == majorant) {
+            v += gain * (t.majorant[i] - v);
+          }
+          else if (offset == catcher && !t.catcher.empty()) {
+            v += gain * (t.catcher[3 * i + c] - v);
+          }
+          else {
+            v += gain * ((film[offset + c] - sum) / step - v);
+            sum = film[offset + c];
+          }
         }
       }
     }
   });
-  LOG_DEBUG << "DLSS joint sample " << t.calls << " planes " << channels / 3;
-  /* Diagnostic only. Test whether independent NGX histories still form an
-   * additive partition. Never publish these independent images as joint AOVs. */
-  if (std::getenv("CYCLES_DLSS_GROUP_RR_TEST")) {
-    const double begin = time_dt();
-    vector<float4> sum(t.output.size(), zero_float4()), values;
-    for (const auto &pass : p.passes) {
-      if (pass.type != PASS_COMBINED || pass.lightgroup.empty() || pass.offset < 0 ||
-          pass.mode != PassMode::NOISY || pass.get_info().num_components != 3)
-      {
-        continue;
-      }
-      auto &instance = t.group_tests[pass.offset];
-      if (!instance) {
-        instance = make_unique<DLSSDenoiser>(denoiser_->get_denoiser_device(), denoiser_->get_params());
-      }
-      auto &input = *t.input;
-      for (size_t i = 0; i < size_t(p.width) * p.height; ++i) {
-        float *q = input.buffer.data() + i * input.params.pass_stride;
-        for (int c = 0; c < 3; ++c) {
-          q[c] = src[i * p.pass_stride + pass.offset + c];
-        }
-        q[3] = 0.0f;
-      }
-      if (!static_cast<DLSSDenoiser *>(instance.get())->reconstruct_tile(
-              input, size, values, false, true))
-      {
-        return false;
-      }
-      for (size_t i = 0; i < sum.size(); ++i) {
-        sum[i] += values[i];
-      }
-    }
-    if (!t.group_tests.empty()) {
-      double error = 0.0, energy = 0.0;
-      for (size_t i = 0; i < sum.size(); ++i) {
-        const float4 d = sum[i] - t.output[i], v = t.output[i];
-        error += fabsf(d.x) + fabsf(d.y) + fabsf(d.z);
-        energy += fabsf(v.x) + fabsf(v.y) + fabsf(v.z);
-      }
-      LOG_INFO << "DLSS independent groups " << t.group_tests.size() << " sample " << t.calls
-               << " rel_L1 " << error / std::max(energy, 1e-12)
-               << " ms " << (time_dt() - begin) * 1000;
-    }
+  t.joint_samples = samples;
+  if (first && animation) {
+    animation_.joint = {};
+    animation_.guides.free_memory();
   }
+  if (save) {
+    animation_.passes = p.passes;
+    animation_.guides.swap(next_guides);
+    animation_.joint_samples = samples;
+  }
+  LOG_DEBUG << "DLSS joint sample " << t.calls << " planes " << channels / 3
+            << " reproject " << reproject;
   return true;
 #else
   return false;
@@ -1342,13 +1457,14 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
                                              !photon_final_phase_));
   if (!dlss_output_size_.x || !render_scheduler_.is_background() ||
       !denoiser_ || denoiser_->get_params().type != DENOISER_DLSS ||
-      !denoiser_->get_params().dlss_progressive || render_scheduler_.get_time_limit() ||
-      render_scheduler_.is_adaptive_sampling_used() || render_scheduler_.get_sample_offset() ||
+      !denoiser_->get_params().dlss_progressive || render_scheduler_.is_adaptive_sampling_used() ||
       get_deep_output_driver() || lpe_query_active() || waiting_for_light)
   {
     return false;
   }
   const BufferParams &p = render_state_.effective_big_tile_params;
+  /* Both counts are relative to the requested subset. The absolute offset is
+   * used only when tracing. Keep the latest observation for early timeouts. */
   const int total = render_scheduler_.get_num_samples();
   const int spp = completed_buffer_samples_;
   const int samples = get_num_samples_in_buffer();
@@ -1370,10 +1486,6 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
   if (!work.path_trace.num_samples) {
     return temporal_probe_ != nullptr;
   }
-  /* Joint pass weights still need each observation even without a display. */
-  if (animation && !last && !joint && !display_) {
-    return true;
-  }
   SampleHistory *history = temporal_probe_ ? temporal_probe_->history.get() : nullptr;
   if (p.width != p.stride || p.full_x < 0 || p.full_y < 0 || p.full_x + p.width > p.full_width ||
       p.full_y + p.height > p.full_height || (!history && work.path_trace.num_samples != 1) ||
@@ -1392,6 +1504,9 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
   }
   const int2 raster = make_int2(p.full_width, p.full_height);
   const bool disjoint = history && !history->cumulative_control;
+  /* Film is kept intact for unfiltered passes. An observation contains only
+   * the new radiance, with the centered, progressive camera guides. */
+  const bool incremental = !history && (total > 1 || animation);
   const int2 output = dlss_output_size_;
   const int2 start = make_int2(dlss_boundary(p.full_x, raster.x, output.x),
                                dlss_boundary(p.full_y, raster.y, output.y));
@@ -1401,7 +1516,9 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
   const double begin = time_dt();
   RenderBuffers gathered(cpu_device_.get());
   RenderBuffers *resident = nullptr;
-  if (!disjoint && !joint && !photon_replicas_ && path_trace_works_.size() == 1 &&
+  const bool matte = p.get_pass_offset(PASS_SHADOW_CATCHER_MATTE) != PASS_UNUSED;
+  if (!matte && !incremental && !disjoint && !joint && !photon_replicas_ &&
+      path_trace_works_.size() == 1 &&
       path_trace_works_.front()->get_device() == denoiser_->get_denoiser_device())
   {
     auto *buffer = path_trace_works_.front()->get_render_buffers();
@@ -1411,7 +1528,7 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
       resident = buffer;
     }
   }
-  const float *src = nullptr;
+  const RenderBuffers *host = nullptr;
   if (!resident && (photon_replicas_ || path_trace_works_.size() == 1)) {
     PathTraceWork *source = photon_replicas_ ? photon_reduce_work_.get() :
                                                path_trace_works_[0].get();
@@ -1420,34 +1537,31 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
     {
       return disable();
     }
-    src = source->get_render_buffers()->buffer.data();
+    host = source->get_render_buffers();
   }
   else if (!resident) {
     gathered.reset(p);
     copy_to_render_buffers(&gathered);
-    src = gathered.buffer.data();
+    host = &gathered;
   }
+  const float *src = host ? host->buffer.data() : nullptr;
   if (!temporal_probe_) {
     temporal_probe_ = make_unique<TemporalProbe>();
-    auto &t = *temporal_probe_;
-    if (spp != 1 && !animation) {
+    if (spp != 1) {
       return disable();
     }
     if (joint) {
-      t.weights.assign(pixels, 0.0f);
       if (joint_frame_.offsets.empty()) {
         auto &offsets = joint_frame_.offsets;
         offsets.emplace(p.get_pass_offset(PASS_COMBINED), 0);
         for (const auto &pass : p.passes) {
+          const int channels = pass.type == PASS_VOLUME_MAJORANT ? 1 : 3;
           if (pass.mode != PassMode::NOISY || pass.offset < 0 ||
-              pass.get_info().num_components != 3 || pass.offset > p.pass_stride - 3)
+              pass.get_info().num_components != channels || pass.offset > p.pass_stride - channels)
           {
             continue;
           }
-          if (!pass.lightgroup.empty() || pass.type == PASS_LPE || pass.type == PASS_CAUSTICS ||
-              pass.type == PASS_EMISSION || pass.type == PASS_BACKGROUND ||
-              (pass.type >= PASS_DIFFUSE_DIRECT && pass.type <= PASS_VOLUME_INDIRECT))
-          {
+          if (dlss_joint_pass(pass.type, !pass.lightgroup.empty())) {
             offsets.emplace(pass.offset, int(offsets.size() * 3));
           }
         }
@@ -1456,6 +1570,30 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
     }
   }
   auto &t = *temporal_probe_;
+  const bool majorant = joint && p.get_pass_offset(PASS_VOLUME_MAJORANT) != PASS_UNUSED;
+  if (majorant || (matte && (joint || p.use_approximate_shadow_catcher))) {
+    /* Use the same alpha and ratio conventions as the Film accessor. Leave
+     * both Noisy Image and Noisy Shadow Catcher untouched for compositing. */
+    const auto resolve = [&](const PassType type, const int channels, vector<float> &out) {
+      const auto *pass = p.find_pass(type, PassMode::NOISY);
+      if (!pass) {
+        return false;
+      }
+      PassAccessor::PassAccessInfo info(*pass);
+      info.use_approximate_shadow_catcher = p.use_approximate_shadow_catcher;
+      info.use_approximate_shadow_catcher_background = !p.use_transparent_background;
+      const PassAccessorCPU accessor(info, 1.0f, samples);
+      out.resize(pixels * channels);
+      return accessor.get_render_tile_pixels(host, p, {out.data(), channels});
+    };
+    if ((majorant && !resolve(PASS_VOLUME_MAJORANT, 1, t.majorant)) ||
+        (matte && joint && !resolve(PASS_SHADOW_CATCHER, 3, t.catcher)) ||
+        (matte && p.use_approximate_shadow_catcher &&
+         !resolve(PASS_SHADOW_CATCHER_MATTE, 4, t.matte)))
+    {
+      return disable();
+    }
+  }
   if (!resident && !t.input) {
     BufferParams packed;
     if (!DLSSDenoiser::pack_layout(p, packed, t.offsets)) {
@@ -1467,6 +1605,9 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
     packed.update_offset_stride();
     t.input = make_unique<RenderBuffers>(denoiser_->get_denoiser_device());
     t.input->reset(packed);
+    if (incremental) {
+      t.previous.assign(pixels, zero_float4());
+    }
     if (disjoint) {
       history->previous.assign(pixels * t.offsets.size(), 0.0f);
     }
@@ -1492,9 +1633,28 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
         for (int k = 0; k < int(t.offsets.size()); ++k) {
           q[k] = pixel[t.offsets[k]];
         }
+        if (!t.matte.empty()) {
+          const float *rgba = t.matte.data() + 4 * i;
+          for (int c = 0; c < 3; ++c) {
+            q[c] = rgba[c] * samples;
+          }
+          q[3] = (1.0f - rgba[3]) * samples;
+        }
         if (count != PASS_UNUSED && pass_float_as_uint(q[count]) != uint(samples)) {
           valid.store(false, std::memory_order_relaxed);
           return;
+        }
+        if (incremental) {
+          float4 &prior = t.previous[i];
+          const float4 sum = make_float4(q[0], q[1], q[2], q[3]);
+          /* Keep the same normalization as the guides and the sample-count
+           * pass. One round may include multiple photon replicas. */
+          const float4 obs = (sum - prior) * float(spp);
+          prior = sum;
+          q[0] = obs.x;
+          q[1] = obs.y;
+          q[2] = obs.z;
+          q[3] = obs.w;
         }
         if (disjoint) {
           /* The two motion passes refer to animation frames. For repeated
@@ -1517,10 +1677,9 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
     });
   }
   auto *rr = static_cast<DLSSDenoiser *>(denoiser_.get());
-  /* Advance animation time exactly once. Motion is backward in input pixels,
-   * and the frame mean already integrates the centered pixel filter. */
-  const bool publish_animation = animation && last && !animation_.complete;
-  if (publish_animation) {
+  /* One history per shot. Only its first observation in each following frame
+   * looks back through the scene motion vectors. */
+  if (animation) {
     if (!animation_.denoiser) {
       animation_.denoiser = make_unique<DLSSDenoiser>(denoiser_->get_denoiser_device(),
                                                       denoiser_->get_params());
@@ -1528,13 +1687,42 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
     animation_.denoiser->set_params(denoiser_->get_params());
     rr = static_cast<DLSSDenoiser *>(animation_.denoiser.get());
   }
-  const bool reuse = publish_animation ?
-                         animation_.reuse && !std::getenv("CYCLES_DLSS_TEST_HISTORY_RESET") :
-                         disjoint && history->consumed && !history->reset_each;
+  using History = DLSSDenoiser::History;
+  History mode = History::RESET;
+  const bool force_reset = std::getenv("CYCLES_DLSS_TEST_HISTORY_RESET") != nullptr;
+  if (!force_reset) {
+    if (t.calls) {
+      mode = History::SAME_FRAME;
+    }
+    else if (animation && animation_.reuse) {
+      mode = History::PREVIOUS_FRAME;
+    }
+  }
+  const bool reuse = mode != History::RESET;
   const float2 jitter = disjoint ? history->jitter : make_float2(0.0f);
-  t.preview = display_ && (last || spp == 1 || (work.display.update && begin - t.last_preview >= 0.1));
-  const bool readback = last || joint || t.preview;
-  if (!valid.load() || !rr->reconstruct_tile(input, size, t.output, reuse, readback,
+  t.preview = display_ && (last || spp == 1 || film_->display_pass_name_changed() ||
+                           (work.display.update && begin - t.last_preview >= 0.1));
+  const bool readback = incremental || last || joint || t.preview || render_scheduler_.get_time_limit();
+  if (photon && incremental && !matte && std::getenv("CYCLES_DLSS_TEST_PHOTON_INPUT")) {
+    /* Inspect the actual RR upload, before the integrated pass reuses its storage.
+     * Summing these normalized observations must reproduce the raw Combined film. */
+    const int caustics = p.get_pass_offset(PASS_CAUSTICS);
+    double observation = 0.0, film_sum = 0.0, photon_sum = 0.0;
+    for (size_t i = 0; i < pixels; ++i) {
+      const float *q = input.buffer.data() + i * input.params.pass_stride;
+      const float *pixel = src + i * p.pass_stride;
+      for (int c = 0; c < 3; ++c) {
+        observation += double(q[c]) / samples;
+        film_sum += pixel[t.offsets[c]];
+        if (caustics != PASS_UNUSED) {
+          photon_sum += pixel[caustics + c];
+        }
+      }
+    }
+    LOG_INFO << "DLSS joint photon input spp " << spp << " observation " << observation
+             << " film " << film_sum << " caustics " << photon_sum;
+  }
+  if (!valid.load() || !rr->reconstruct_tile(input, size, t.output, mode, readback,
                                              resident ? samples : 0, jitter)) {
     return disable();
   }
@@ -1548,16 +1736,86 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
     }
   }
   ++t.calls;
+  if (incremental) {
+    /* RR's finite memory is useful for new detail, but a long render should
+     * also benefit from the full integration time. Track the per-round result
+     * throughout the exposure, with a linear ramp to discount the warm-up. */
+    if (t.calls == 1) {
+      t.mean = t.output;
+    }
+    else {
+      const float gain = 2.0f / (t.calls + 1);
+      parallel_for(0, size.y, [&](int y) {
+        for (int x = 0; x < size.x; ++x) {
+          const size_t i = size_t(y) * size.x + x;
+          t.mean[i] += gain * (t.output[i] - t.mean[i]);
+        }
+      });
+    }
+
+    /* A slower history constrains the radiance drift of the one-sample signal.
+     * Seed it late in a new shot, then advance it at frame rate.
+     * Repeatedly feeding overlapping Film sums biases RR toward early samples.
+     * Only this second history runs at reduced cadence. */
+    const bool continuing = animation && animation_.reuse && animation_.stable_ready;
+    const int seed_sample = total - max(1, total / 4);
+    if ((total > 1 && !continuing && spp == seed_sample) || (last && (total > 1 || continuing))) {
+      auto &stable = animation ? animation_.stable : t.stable;
+      if (!stable) {
+        stable = make_unique<DLSSDenoiser>(denoiser_->get_denoiser_device(),
+                                          denoiser_->get_params());
+      }
+      stable->set_params(denoiser_->get_params());
+      const History integrated = force_reset ? History::RESET :
+                                 !t.integrated.empty() ? History::SAME_FRAME :
+                                 continuing ? History::PREVIOUS_FRAME : History::RESET;
+      parallel_for(0, p.height, [&](int y) {
+        for (int x = 0; x < p.width; ++x) {
+          const size_t i = size_t(y) * p.width + x;
+          float *q = input.buffer.data() + i * input.params.pass_stride;
+          memcpy(q, &t.previous[i], sizeof(float4));
+        }
+      });
+      LOG_DEBUG << "DLSS integrated spp " << spp << "/" << total << " history "
+                << (integrated == History::PREVIOUS_FRAME ? "frame" :
+                    integrated == History::SAME_FRAME ? "sample" : "reset");
+      if (!static_cast<DLSSDenoiser *>(stable.get())->reconstruct_tile(
+              input, size, t.integrated, integrated))
+      {
+        return disable();
+      }
+    }
+    if (t.integrated.empty()) {
+      t.output = t.mean;
+    }
+    else {
+      /* Preserve short-term detail in both the preview and the saved image.
+       * Give the noisier short exposure more weight as the other ages. */
+      constexpr float detail_weight = 0.125f;
+      const float weight = last ? detail_weight :
+                                  1.0f - (1.0f - detail_weight) * seed_sample / spp;
+      parallel_for(0, size.y, [&](int y) {
+        for (int x = 0; x < size.x; ++x) {
+          const size_t i = size_t(y) * size.x + x;
+          t.output[i] = mix(t.integrated[i], t.mean[i], weight);
+        }
+      });
+    }
+  }
   if (joint && !update_joint_history(p, src, samples, size)) {
     return disable();
   }
-  if (publish_animation) {
+  if (animation && last) {
     animation_.complete = true;
-    LOG_INFO << "DLSS animation observation frame " << animation_.frame << " reuse " << reuse
-             << " camera samples " << samples << " input " << raster << " output " << size;
+    animation_.stable_ready = !t.integrated.empty();
+    LOG_INFO << "DLSS animation observation frame " << animation_.frame << " reuse "
+             << animation_.reuse << " camera samples " << samples << " input " << raster
+             << " output " << size;
   }
   LOG_INFO << "DLSS temporal spp " << spp << "/" << total << " calls " << t.calls
            << " joint " << joint << " resident " << bool(resident) << " readback " << readback
+           << " history " << (mode == History::PREVIOUS_FRAME ? "frame" :
+                              mode == History::SAME_FRAME ? "sample" : "reset")
            << " elapsed_ms " << (time_dt() - begin) * 1000;
   if (last) {
     if (tile_manager_.get_num_tiles() == 1) {
@@ -1575,7 +1833,14 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
       t.output.free_memory();
     }
     t.weights.free_memory();
-    t.group_tests.clear();
+    t.previous_passes.free_memory();
+    t.majorant.free_memory();
+    t.catcher.free_memory();
+    t.matte.free_memory();
+    t.previous.free_memory();
+    t.mean.free_memory();
+    t.integrated.free_memory();
+    t.stable.reset();
   }
   return true;
 #else
@@ -1586,6 +1851,15 @@ bool PathTrace::denoise_temporal(const RenderWork &work)
 
 void PathTrace::denoise(const RenderWork &render_work)
 {
+#ifdef WITH_DLSS
+  /* The LPE display can reconstruct its own edited color later in update_display(). */
+  if (!render_scheduler_.is_background() && denoiser_ &&
+      denoiser_->get_params().type == DENOISER_DLSS)
+  {
+    static_cast<DLSSDenoiser *>(denoiser_.get())
+        ->set_preview_path_settings(device_scene_->data.integrator);
+  }
+#endif
   const auto preview = film_->get_lpe_preview();
   if (display_ && !(render_scheduler_.is_background() && denoiser_ &&
                     denoiser_->get_params().type == DENOISER_DLSS) &&
@@ -1720,22 +1994,38 @@ void PathTrace::flush_display()
   display_->flush();
 }
 
-/* Display only the output core. Overscan remains available to the final stitcher.
- * A non-Combined pass always takes the normal Film/LPE display path. */
+/* F12 and the final writer use the same joint estimates. Only the selected
+ * output is evaluated here, before taking the graphics context lock. */
 bool PathTrace::display_temporal(const RenderWork &work)
 {
   if (!display_ || !temporal_probe_ || !render_scheduler_.is_background() ||
-      device_->have_error() || film_->display_pass_name_changed() ||
-      film_->get_display_pass() != PASS_COMBINED || getenv("CYCLES_PHOTON_TEST_PREVIEW_FILE"))
+      device_->have_error() || getenv("CYCLES_PHOTON_TEST_PREVIEW_FILE"))
   {
     return false;
   }
   const auto name = film_->get_display_pass_name();
   const auto plan = film_->get_lpe_preview();
-  if ((!name.empty() && name != ustring("Combined")) || plan->combined || plan->evaluate ||
-      !plan->terms.empty() || !plan->pass.empty())
-  {
-    return false;
+  const bool combined = name.empty() ? film_->get_display_pass() == PASS_COMBINED :
+                                       name == ustring("Combined");
+  const auto program = film_->get_lpe_program();
+  const auto *expression = !combined && program ? program->find_display_output(name.string()) :
+                                                 nullptr;
+  if (combined) {
+    if (plan->combined || plan->evaluate || !plan->terms.empty() || !plan->pass.empty()) {
+      return false;
+    }
+  }
+  else {
+    if (joint_frame_.pixels.empty() || tile_manager_.get_num_tiles() != 1 || name.empty() ||
+        name == ustring("Noisy Shadow Catcher")) {
+      return false;
+    }
+    const auto *pass = big_tile_params_.get_actual_display_pass(name.string(), PassMode::NOISY);
+    if (!expression && (!pass || !dlss_joint_pass(pass->type, !pass->lightgroup.empty()) ||
+                        !joint_frame_.offsets.count(pass->offset)))
+    {
+      return false;
+    }
   }
   auto &t = *temporal_probe_;
   if (!t.preview) {
@@ -1757,6 +2047,46 @@ bool PathTrace::display_temporal(const RenderWork &work)
     return false;
   }
   const double now = time_dt();
+  std::vector<float> rgb;
+  if (!combined) {
+    /* The single-device Film is already on the host for update_joint_history.
+     * Use a gathered copy for a split render. Masks inside LPE expressions can
+     * then read their original, unfiltered Film values at the same resolution. */
+    RenderBuffers gathered(cpu_device_.get());
+    RenderBuffers *source;
+    if (photon_replicas_ || path_trace_works_.size() == 1) {
+      source = (photon_replicas_ ? photon_reduce_work_.get() : path_trace_works_[0].get())
+                   ->get_render_buffers();
+    }
+    else {
+      gathered.reset(p);
+      copy_to_render_buffers(&gathered);
+      source = &gathered;
+    }
+    if (source->params.width != p.width || source->params.height != p.height ||
+        source->params.stride != p.width || source->params.pass_stride != p.pass_stride ||
+        !source->buffer.data())
+    {
+      return false;
+    }
+    full_frame_state_ = {source, size, image.data(), true, &joint_frame_};
+    SCOPED_DEFER(full_frame_state_ = {});
+    const PathTraceTile tile(*this);
+    if (expression) {
+      if (!program->display_evaluate ||
+          !program->display_evaluate(*program, expression->expression, tile, rgb) ||
+          rgb.size() != image.size() * 3)
+      {
+        return false;
+      }
+    }
+    else {
+      rgb.resize(image.size() * 3);
+      if (!tile.get_pass_pixels(name.string(), 3, rgb.data())) {
+        return false;
+      }
+    }
+  }
   const auto convert = [&](const float4 v) {
     return half4{float_to_half_display(v.x * p.exposure),
                  float_to_half_display(v.y * p.exposure),
@@ -1775,20 +2105,35 @@ bool PathTrace::display_temporal(const RenderWork &work)
     const size_t src = size_t(y + a.y - start.y) * size.x + a.x - start.x;
     half4 *dst = mapped + size_t(y) * core.x;
     for (int x = 0; x < core.x; ++x) {
-      dst[x] = convert(image[src + x]);
+      if (combined) {
+        dst[x] = convert(image[src + x]);
+      }
+      else {
+        const float *v = rgb.data() + 3 * (src + x);
+        dst[x] = {float_to_half_display(v[0]),
+                  float_to_half_display(v[1]),
+                  float_to_half_display(v[2]),
+                  float_to_half(1.0f)};
+      }
     }
   });
   display_->unmap_texture_buffer();
   t.preview = false;
   t.last_preview = now;
   LOG_DEBUG << "DLSS F12 preview sample " << completed_buffer_samples_ << " core " << core
-            << " offset " << a;
+            << " offset " << a << " pass " << (combined ? "Combined" : name.c_str());
   render_scheduler_.report_display_update_time(work, time_dt() - now);
   return true;
 }
 
 void PathTrace::update_display(const RenderWork &render_work)
 {
+  /* The render window can select Combined between scene sync and the first
+   * sample. Resolve that choice before routing this update to RR or raw Film. */
+  const ustring previous_display_name = film_->get_display_pass_name();
+  if (display_ && temporal_probe_) {
+    film_->update_display_pass_name();
+  }
   if (display_temporal(render_work)) {
     return;
   }
@@ -1800,7 +2145,8 @@ void PathTrace::update_display(const RenderWork &render_work)
   /* A user pass change should be shown after this completed batch, even when
    * the normal progressive display cadence would skip the update. */
   const uint64_t lpe_display_revision = lpe_display_revision_.load(std::memory_order_acquire);
-  if (!render_work.display.update && !film_->display_pass_name_changed() &&
+  if (!render_work.display.update && previous_display_name == film_->get_display_pass_name() &&
+      !film_->display_pass_name_changed() &&
       lpe_display_revision == lpe_displayed_revision_)
   {
     return;
@@ -1834,8 +2180,9 @@ void PathTrace::update_display(const RenderWork &render_work)
   if (display_) {
     LOG_DEBUG << "Perform copy to GPUDisplay work.";
 
-    const ustring previous_display_name = film_->get_display_pass_name();
-    film_->update_display_pass_name();
+    if (!temporal_probe_) {
+      film_->update_display_pass_name();
+    }
     const bool lpe_denoised = update_lpe_denoised_preview(render_work);
     const ustring display_name = film_->get_display_pass_name();
     const auto program = film_->get_lpe_program();
@@ -2464,6 +2811,13 @@ void PathTrace::capture_full_buffer_context(const string_view filename)
 {
   /* Scene film state is replaced by the next layer before deferred file replay. */
   full_buffer_state_->lpe_programs[string(filename)] = film_->get_lpe_program();
+  if (temporal_tiles_ == 0 && tile_manager_.get_num_tiles() == 1 &&
+      render_scheduler_.get_time_limit() && temporal_probe_ && temporal_probe_->calls &&
+      !temporal_probe_->output.empty())
+  {
+    temporal_frame_.swap(temporal_probe_->output);
+    ++temporal_tiles_;
+  }
   const bool temporal = temporal_tiles_ == tile_manager_.get_num_tiles() && !temporal_frame_.empty();
   /* The photon cache already forces disk replay. At native resolution reuse
    * the compact RR path too, avoiding a second GPU copy of all three segments. */
@@ -2518,7 +2872,16 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
     full_buffer_state_->lpe_programs.erase(string(filename));
   }());
 
-  apply_photon_cache(filename, full_frame_buffers);
+  const auto photons = full_buffer_state_->photons.find(string(filename));
+  const bool separate_photons = photons != full_buffer_state_->photons.end() &&
+                                !photons->second.photon_gain.empty();
+  const bool merge_raw_photons = photons != full_buffer_state_->photons.end() && !separate_photons;
+  if (merge_raw_photons) {
+    apply_photon_cache(filename, full_frame_buffers);
+    if (progress_->get_error()) {
+      return;
+    }
+  }
   auto &projections = full_buffer_state_->projections;
   const auto projection = projections.find(string(filename));
   if (projection != projections.end()) {
@@ -2549,8 +2912,12 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
     output_size = target->second.size;
     output_tile = target->second.tile_size;
     denoise_passes = target->second.denoise_passes;
-    reconstructed.swap(target->second.temporal);
-    joint = std::move(target->second.joint);
+    /* A late raw cache merge changes Combined and all additive partitions.
+     * Only reuse history that already saw the photons during tracing. */
+    if (!merge_raw_photons) {
+      reconstructed.swap(target->second.temporal);
+      joint = std::move(target->second.joint);
+    }
     outputs.erase(target);
   }
 
@@ -2618,6 +2985,14 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
         full_frame_buffers.params, full_frame_buffers.params, &full_frame_buffers, samples, false);
   }
 
+  vector<packed_float3> photon_overlay;
+  if (separate_photons) {
+    /* A reconstructed camera is stored outside Film. Keep the photon term separate
+     * until output, so neither the reconstruction nor its pass weights see it. */
+    apply_photon_cache(
+        filename, full_frame_buffers, reconstructed.empty() ? nullptr : &photon_overlay);
+  }
+
   /* Full-buffer replay writes the whole loaded physical buffer back to Blender as one tile.
    * Normalize the replay window to the loaded buffer extent so pass accessors do not apply the
    * display-window offset a second time. */
@@ -2626,6 +3001,8 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
   full_frame_buffers.params.window_width = full_frame_buffers.params.width;
   full_frame_buffers.params.window_height = full_frame_buffers.params.height;
 
+  full_frame_state_.filtered_photons = separate_photons;
+  full_frame_state_.photon_overlay = photon_overlay.empty() ? nullptr : photon_overlay.data();
   full_frame_state_.render_buffers = &full_frame_buffers;
   full_frame_state_.output_size = output_size;
   full_frame_state_.reconstruction = reconstructed.empty() ? nullptr : reconstructed.data();
@@ -2639,6 +3016,9 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
   tile_buffer_write();
 
   full_frame_state_ = {};
+  if (animation_.complete && !joint.pixels.empty()) {
+    animation_.joint = std::move(joint);
+  }
 }
 
 int PathTrace::get_num_render_tile_samples() const
@@ -2661,9 +3041,17 @@ bool PathTrace::get_render_tile_pixels(const PassAccessor &pass_accessor,
     return pass_accessor.get_render_tile_pixels(full, destination);
   }
   const float4 *reconstruction = full ? full_frame_state_.reconstruction : nullptr;
+  const packed_float3 *overlay = full_frame_state_.photon_overlay;
+  /* Match the pixel centers used by the unfiltered Film passes below. */
+  const auto input_pixel = [&](const int x, const int y) {
+    const size_t sy = (2 * size_t(y) + 1) * full->params.height / (2 * output.y);
+    const size_t sx = (2 * size_t(x) + 1) * full->params.width / (2 * output.x);
+    return sy * full->params.width + sx;
+  };
   if (reconstruction &&
       pass_accessor.get_pass_access_info().mode == PassMode::DENOISED &&
-      pass_accessor.get_pass_access_info().type == PASS_COMBINED)
+      (pass_accessor.get_pass_access_info().type == PASS_COMBINED ||
+       pass_accessor.get_pass_access_info().type == PASS_SHADOW_CATCHER_MATTE))
   {
     const int channels = destination.num_components;
     if (!destination.pixels || (channels != 3 && channels != 4)) {
@@ -2678,6 +3066,12 @@ bool PathTrace::get_render_tile_pixels(const PassAccessor &pass_accessor,
         pixel[0] = v.x * exposure;
         pixel[1] = v.y * exposure;
         pixel[2] = v.z * exposure;
+        if (overlay && pass_accessor.get_pass_access_info().type == PASS_COMBINED) {
+          const float3 photon = float3(overlay[input_pixel(x, y)]) * exposure;
+          pixel[0] += photon.x;
+          pixel[1] += photon.y;
+          pixel[2] += photon.z;
+        }
         if (channels == 4) {
           pixel[3] = clamp(v.w, 0.0f, 1.0f);
         }
@@ -2689,28 +3083,56 @@ bool PathTrace::get_render_tile_pixels(const PassAccessor &pass_accessor,
   /* A shared linear split of DLSS radiance preserves additive partitions. Filter
    * numerator and material color with identical taps before dividing out color.
    * Raw data, masks, Noisy Image and Deep never enter this path. */
-  const auto &a = pass_accessor.get_pass_access_info();
-  const bool color = a.type == PASS_DIFFUSE_COLOR || a.type == PASS_GLOSSY_COLOR ||
-                     a.type == PASS_TRANSMISSION_COLOR || a.type == PASS_SUBSURFACE_COLOR;
-  const bool radiance = a.is_lightgroup || a.type == PASS_LPE || a.type == PASS_CAUSTICS ||
-                        a.type == PASS_EMISSION || a.type == PASS_BACKGROUND ||
-                        (a.type >= PASS_DIFFUSE_DIRECT && a.type <= PASS_VOLUME_INDIRECT);
+  auto a = pass_accessor.get_pass_access_info();
+  /* The public volume guiding outputs use a packed one-float display buffer.
+   * Their linear, three-component sources are the ones tracked by the history. */
+  if (full && reconstruction && a.type == PASS_SHADOW_CATCHER) {
+    if (full->params.get_pass_offset(PASS_SHADOW_CATCHER_MATTE) == PASS_UNUSED) {
+      if (!destination.pixels || destination.num_components != 3) {
+        return false;
+      }
+      std::fill_n(destination.pixels, size_t(output.x) * output.y * 3, 1.0f);
+      return true;
+    }
+    if (a.mode == PassMode::NOISY || !full_frame_state_.joint) {
+      /* Shadow catchers always render at native resolution. */
+      a.mode = PassMode::NOISY;
+      a.offset = full->params.get_pass_offset(a.type);
+      return PassAccessorCPU(a, full->params.exposure, full->params.samples)
+          .get_render_tile_pixels(full, destination);
+    }
+    a.offset = full->params.get_pass_offset(a.type);
+    a.mode = PassMode::NOISY;
+  }
+  if (full && full_frame_state_.joint && is_volume_guiding_pass(a.type)) {
+    a.offset = full->params.get_pass_offset(a.type, PassMode::NOISY);
+    a.mode = PassMode::NOISY;
+  }
+  const bool color = dlss_material_pass(a.type);
+  const bool scalar = a.type == PASS_VOLUME_MAJORANT;
+  const int channels = destination.num_components;
   if (full && full_frame_state_.denoise_passes && reconstruction && !effective &&
-      a.mode == PassMode::NOISY && destination.num_components == 3 && destination.pixels &&
-      a.offset >= 0 && (radiance || color))
+      a.mode == PassMode::NOISY && (channels == 3 || (scalar && channels == 1)) &&
+      destination.pixels && a.offset >= 0 && dlss_joint_pass(a.type, a.is_lightgroup) &&
+      (!scalar || (full_frame_state_.joint && full_frame_state_.joint->offsets.count(a.offset))))
   {
     const BufferParams &p = full->params;
     const int combined = p.get_pass_offset(PASS_COMBINED);
     const int count = p.get_pass_offset(PASS_SAMPLE_COUNT);
     const auto meta = Pass::get_info(a.type, a.mode, a.include_albedo, a.is_lightgroup);
-    const int div = meta.divide_type == PASS_NONE ? PASS_UNUSED : p.get_pass_offset(meta.divide_type);
-    if (combined != PASS_UNUSED && meta.num_components == 3 && a.offset + 3 <= p.pass_stride &&
-        (meta.divide_type == PASS_NONE || div != PASS_UNUSED)) {
+    const int div = scalar || meta.divide_type == PASS_NONE ? PASS_UNUSED :
+                                                              p.get_pass_offset(meta.divide_type);
+    if (combined != PASS_UNUSED && meta.num_components == (scalar ? 1 : 3) &&
+        a.offset + meta.num_components <= p.pass_stride &&
+        (scalar || meta.divide_type == PASS_NONE || div != PASS_UNUSED)) {
       const double start = time_dt();
-      const float *buffer = full->buffer.data();
+      /* Independent replay retains [merged, camera, photon] segments. Compute
+       * the DLSS partition using only the unmerged camera segment. */
+      const int camera_offset = overlay ? p.pass_stride / 3 : 0;
+      const float *buffer = full->buffer.data() + camera_offset;
       const auto *joint = full_frame_state_.joint;
-      const int slot = joint && !color && joint->offsets.count(a.offset) ?
-                           joint->offsets.at(a.offset) : -1;
+      const int slot = joint && joint->offsets.count(a.offset) ? joint->offsets.at(a.offset) : -1;
+      const int div_slot = joint && joint->offsets.count(div) ? joint->offsets.at(div) : -1;
       const int stride = joint ? int(joint->offsets.size()) * 3 : 0;
       parallel_for(0, output.y, [&](int y) {
         const float fy = (float(y) + 0.5f) * p.height / output.y - 0.5f;
@@ -2730,12 +3152,22 @@ bool PathTrace::get_render_tile_pixels(const PassAccessor &pass_accessor,
                 continue;
               }
               const float dx = fx - xx, dy = fy - yy;
-              const float distance = 1.0f + 4.0f * (dx * dx + dy * dy);
+              /* Smooth the lighting split where RR sees a continuous surface.
+               * Every partition uses the same guidance, including albedo. */
+              const int u = int((2 * int64_t(xx) + 1) * output.x / (2 * p.width));
+              const int vout = int((2 * int64_t(yy) + 1) * output.y / (2 * p.height));
+              const float4 guide = reconstruction[size_t(vout) * output.x + u];
+              const float edge = sqr(guide.x - target.x) + sqr(guide.y - target.y) +
+                                 sqr(guide.z - target.z);
+              const float energy = sqr(guide.x) + sqr(guide.y) + sqr(guide.z) +
+                                   sqr(target.x) + sqr(target.y) + sqr(target.z);
+              const float distance = 1.0f + 0.5f * (dx * dx + dy * dy) +
+                                     8.0f * edge / (energy + 1.0e-6f);
               const float w = 1.0f / (distance * distance);
               mass += w;
+              const float *history = slot >= 0 ?
+                  joint->pixels.data() + (size_t(yy) * p.width + xx) * stride : nullptr;
               for (int c = 0; c < 3; ++c) {
-                const float *history = slot >= 0 ?
-                    joint->pixels.data() + (size_t(yy) * p.width + xx) * stride : nullptr;
                 const float component = history ? history[slot + c] : v[a.offset + c] / n;
                 const float beauty = history ? history[c] : v[combined + c] / n;
                 sum[c] += component * w;
@@ -2743,13 +3175,39 @@ bool PathTrace::get_render_tile_pixels(const PassAccessor &pass_accessor,
                 magnitude[c] += fabsf(beauty) * w;
                 aligned[c] += component * (beauty < 0.0f ? -w : w);
                 if (div != PASS_UNUSED) {
-                  albedo[c] += v[div + c] * (w / n);
+                  albedo[c] += (history && div_slot >= 0 ? history[div_slot + c] :
+                                                          v[div + c] / n) * w;
                 }
               }
             }
           }
           const float rgb[3] = {target.x, target.y, target.z};
-          for (int c = 0; c < 3; ++c) {
+          /* At 1 spp RR can recover light even if every ray in this footprint
+           * missed it. Use the nearest supported ring for the signed split.
+           * Only the proportions expand, never the image or material filter. */
+          if (!color && slot >= 0) {
+            const auto missing = [&](int c) {
+              return magnitude[c] <= 1.0e-8f * mass && fabsf(rgb[c]) > 1.0e-8f;
+            };
+            for (int r = 2; r <= 8 && (missing(0) || missing(1) || missing(2)); ++r) {
+              const bool fill[3] = {missing(0), missing(1), missing(2)};
+              for (int yy = max(0, cy - r); yy <= min(p.height - 1, cy + r); ++yy) {
+                for (int xx = max(0, cx - r); xx <= min(p.width - 1, cx + r); ++xx) {
+                  if (abs(xx - cx) != r && abs(yy - cy) != r) {
+                    continue;
+                  }
+                  const float *v = joint->pixels.data() + (size_t(yy) * p.width + xx) * stride;
+                  for (int c = 0; c < 3; ++c) {
+                    if (fill[c]) {
+                      magnitude[c] += fabsf(v[c]);
+                      aligned[c] += v[c] < 0.0f ? -v[slot + c] : v[slot + c];
+                    }
+                  }
+                }
+              }
+            }
+          }
+          for (int c = 0; c < channels; ++c) {
             float value = 0.0f;
             if (mass > 0.0f) {
               /* Spectral RGB can change sign even within one pixel footprint.
@@ -2766,12 +3224,22 @@ bool PathTrace::get_render_tile_pixels(const PassAccessor &pass_accessor,
                 value = fabsf(albedo[c]) > 1e-8f * mass ? value * mass / albedo[c] : 0.0f;
               }
             }
-            destination.pixels[3 * i + c] = value;
+            if (overlay && !color && div == PASS_UNUSED) {
+              /* LPE, light groups and Caustics use the same photon gains as
+               * ordinary replay, or the raw contribution when disabled. */
+              const float *merged = full->buffer.data() + input_pixel(x, y) * p.pass_stride;
+              const int n = count == PASS_UNUSED ? p.samples : int(pass_float_as_uint(merged[count]));
+              if (n > 0) {
+                value += (merged[a.offset + c] - merged[camera_offset + a.offset + c]) *
+                         (p.exposure / float(n));
+              }
+            }
+            destination.pixels[channels * i + c] = value;
           }
         }
       });
       LOG_DEBUG << "DLSS joint pass " << a.offset << " type " << int(a.type)
-                << " ms " << (time_dt() - start) * 1000;
+                << " history " << (slot >= 0) << " ms " << (time_dt() - start) * 1000;
       return true;
     }
   }
@@ -2918,7 +3386,7 @@ const BufferParams &PathTrace::get_render_tile_params() const
 
 bool PathTrace::has_denoised_result() const
 {
-  return render_state_.has_denoised_result;
+  return render_state_.has_denoised_result || full_frame_state_.reconstruction != nullptr;
 }
 
 void PathTrace::destroy_gpu_resources()

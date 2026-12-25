@@ -52,7 +52,7 @@ if os.environ.get('TEST_DLSS_MATCH_QUALITY') == '1':
 print('QUALITY', c.denoising_quality, c.preview_denoising_quality, 'guiding', c.use_photon_guiding,
       'cache', c.use_photon_cache, flush=True)
 c.dlss_preview_density = c.dlss_render_density = float(density)
-c.samples = c.preview_samples = int(samples)
+c.dlss_animation_first_samples = c.samples = c.preview_samples = int(samples)
 c.seed = int(os.environ.get('TEST_DLSS_SEED', 41))
 c.caustics_reflective = c.caustics_refractive = True
 c.light_tracing_reflections = True

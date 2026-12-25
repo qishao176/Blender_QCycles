@@ -548,8 +548,7 @@ static void update_volume_usage(DeviceScene *dscene, Scene *scene)
   }
 }
 
-/* Group proxies and dead branches have been removed by ShaderGraph::finalize.
- * Only the receiver output feeding Surface needs a second surface evaluation.
+/* Only explicit capture controls feeding Surface enable photon crossings.
  * A connection to a shader AOV, displacement or volume alone is insufficient. */
 static bool feeds_surface(const ShaderOutput *output,
                           const ShaderInput *surface,
@@ -634,6 +633,7 @@ void ShaderManager::device_update_pre(Device * /*device*/,
 
       /* Determine both properties. */
       shader->has_light_path_node = false;
+      shader->has_surface_photon_capture = false;
       shader->has_surface_photon_receiver_eval = false;
       shader->has_aov_output_node = false;
       shader->has_time_dependency = false;
@@ -648,6 +648,13 @@ void ShaderManager::device_update_pre(Device * /*device*/,
             shader->has_surface_photon_receiver_eval = feeds_surface(
                 node->output("Is Photon Receiver Evaluation"), output->input("Surface"), visited);
           }
+        }
+        else if (!shader->has_surface_photon_capture &&
+                 node->type == PhotonCaptureNode::get_node_type())
+        {
+          ShaderNodeSet visited;
+          shader->has_surface_photon_capture = feeds_surface(
+              node->output("Shader"), output->input("Surface"), visited);
         }
         else if (node->special_type == SHADER_SPECIAL_TYPE_OUTPUT_AOV) {
           shader->has_aov_output_node = true;
@@ -817,8 +824,13 @@ void ShaderManager::device_update_common(Device * /*device*/,
     if (shader->has_surface_raytrace) {
       flag |= SD_HAS_RAYTRACE;
     }
-    if (shader->has_surface_photon_receiver_eval) {
-      flag |= SD_HAS_PHOTON_RECEIVER_EVAL;
+    if (shader->has_surface_photon_capture) {
+      flag |= SD_HAS_PHOTON_CAPTURE;
+      /* A path socket can select a custom measurement response on an explicit
+       * control surface, but cannot enable a recording by itself. */
+      if (shader->has_surface_photon_receiver_eval) {
+        flag |= SD_HAS_PHOTON_RECEIVER_EVAL;
+      }
     }
     if (shader->has_volume) {
       flag |= SD_HAS_VOLUME;

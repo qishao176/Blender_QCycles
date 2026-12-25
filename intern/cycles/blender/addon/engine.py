@@ -79,6 +79,7 @@ def create(engine, data, region=None, v3d=None, rv3d=None, preview_osl=False):
 
 
 _query_viewports = {}
+_query_input_sizes = {}
 # The isolated CPU query can render the native viewport dependency graph through the
 # regular offline engine, retaining viewport geometry, particles and collection instances.
 _query_view_layer = None
@@ -100,8 +101,13 @@ def register_query_viewport(engine, context):
                 if region.type == 'UI':
                     region.tag_redraw()
         entry = engine.session, context.scene.session_uid, context.view_layer.name, _cycles.query_gpu_ready(engine.session)
-        if _query_viewports.get(key) != entry:
+        size = _cycles.query_gpu_input_size(engine.session) if entry[3] else None
+        if _query_viewports.get(key) != entry or _query_input_sizes.get(key[2]) != size:
             _query_viewports[key] = entry
+            if size:
+                _query_input_sizes[key[2]] = size
+            else:
+                _query_input_sizes.pop(key[2], None)
             from . import lpe_query
             lpe_query.redraw()
 
@@ -113,6 +119,7 @@ def free(engine):
             for key, entry in tuple(_query_viewports.items()):
                 if entry[0] == engine.session:
                     del _query_viewports[key]
+                    _query_input_sizes.pop(key[2], None)
                     if _photon_probes.pop(key, None):
                         import bpy
                         wm = bpy.context.window_manager
@@ -209,68 +216,6 @@ def view_draw(engine, depsgraph, region, v3d, rv3d):
 
     # draw render image
     return _cycles.view_draw(engine.session, depsgraph, v3d, rv3d)
-
-
-# Leave render-engine callbacks before changing shading: the RNA setter can
-# free the current render engine, including its Cycles session and GPU context.
-_lpe_viewport_fallbacks = set()
-
-
-def _viewport_scope(context):
-    return (context.window.as_pointer(), context.area.as_pointer(),
-            context.space_data.as_pointer())
-
-
-def lpe_viewport_error_pending(context):
-    return _viewport_scope(context) in _lpe_viewport_fallbacks
-
-
-def handle_lpe_viewport_error(engine, context, error):
-    if not isinstance(error, str) or not error.startswith('LPE:'):
-        return
-    import bpy
-    from bpy.app.translations import pgettext_iface as iface_
-
-    scope = _viewport_scope(context)
-    if scope in _lpe_viewport_fallbacks:
-        return
-    _lpe_viewport_fallbacks.add(scope)
-    engine.report({'ERROR'}, error)
-    scene_uid = context.scene.session_uid
-    layer_name = context.view_layer.name
-
-    def fallback():
-        try:
-            # Resolve live UI data again: the user may have closed the area,
-            # changed scenes/workspaces, or left rendered mode in the meantime.
-            # Do not retain the RenderEngine or dereference old RNA pointers.
-            for window in bpy.context.window_manager.windows:
-                if (window.as_pointer() != scope[0] or window.scene.session_uid != scene_uid or
-                        window.view_layer.name != layer_name):
-                    continue
-                for area in window.screen.areas:
-                    if area.as_pointer() != scope[1] or area.type != 'VIEW_3D':
-                        continue
-                    space = area.spaces.active
-                    if space.as_pointer() != scope[2] or space.shading.type != 'RENDERED':
-                        continue
-                    space.shading.type = 'SOLID'
-                    area.tag_redraw()
-
-                    def draw_error(self, _context):
-                        import textwrap
-                        self.layout.label(text=iface_("LPE preview stopped; switched to Solid shading"), icon='ERROR')
-                        for line in textwrap.wrap(error, width=100):
-                            self.layout.label(text=line, translate=False)
-
-                    with bpy.context.temp_override(window=window, area=area):
-                        bpy.context.window_manager.popup_menu(draw_error, title=iface_("LPE Error"), icon='ERROR')
-                    return None
-        finally:
-            _lpe_viewport_fallbacks.discard(scope)
-        return None
-
-    bpy.app.timers.register(fallback, first_interval=0.0)
 
 
 def view_pause(engine, pause):
@@ -440,6 +385,28 @@ def list_render_passes(scene, srl):
     if srl.use_pass_object_index:          yield (n_("Object Index"),    "X",    'VALUE')
     if srl.use_pass_material_index:        yield (n_("Material Index"),  "X",    'VALUE')
 
+    # Independent of material AOVs and of the optional Caustics pass.
+    if (crl.use_pass_gaussian_surface and scene.cycles.caustics_method == 'PHOTON' and
+            scene.cycles.photon_caustics_footprint == 'GAUSSIAN_SURFACE_DENSITY'):
+        for name in ("Gaussian Flux", "Gaussian Surface Density", "Gaussian Radiance"):
+            yield (name, "RGB", 'COLOR')
+        for name in (
+                "Gaussian Confidence",
+                "Gaussian Support Count",
+                "Gaussian Nearest Distance",
+                "Gaussian Condition",
+                "Gaussian Anisotropy",
+                "Gaussian Rejected Count",
+                "Gaussian Roughness",
+                "Gaussian Query",
+                "Gaussian Low Confidence",
+                "Gaussian No Support",
+                "Gaussian Geometry Rejected",
+                "Gaussian Invalid Cache",
+                "Gaussian Incompatible",
+        ):
+            yield (name, "X", 'VALUE')
+
     # Light passes.
     if crl.use_pass_caustics:              yield (n_("Caustics"),              "RGB",  'COLOR')
     if srl.use_pass_diffuse_direct:        yield (n_("Diffuse Direct"),        "RGB",  'COLOR')
@@ -488,10 +455,15 @@ def list_render_passes(scene, srl):
         for i in range(0, crypto_depth):
             yield ("CryptoAsset" + '{:02d}'.format(i), "rgba", 'COLOR')
 
-    # Denoising passes.
-    if scene.cycles.use_denoising and crl.use_denoising:
+    # Keep a raw image even when only the photon estimator is filtered.
+    from .ui import photon_caustics_uses_deep_output
+    native_denoise = scene.cycles.use_denoising and crl.use_denoising
+    if native_denoise or (scene.cycles.use_photon_denoising and
+                          scene.cycles.caustics_method == 'PHOTON' and
+                          (scene.cycles.caustics_reflective or scene.cycles.caustics_refractive) and
+                          not photon_caustics_uses_deep_output(scene)):
         yield (n_("Noisy Image"), "RGBA", 'COLOR')
-        if crl.use_pass_shadow_catcher:
+        if native_denoise and crl.use_pass_shadow_catcher:
             yield (n_("Noisy Shadow Catcher"), "RGB", 'COLOR')
     if crl.denoising_store_passes:
         yield (n_("Denoising Albedo"), "RGB", 'COLOR')

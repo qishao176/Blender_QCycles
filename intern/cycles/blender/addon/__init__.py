@@ -92,8 +92,6 @@ class CyclesRender(bpy.types.RenderEngine):
 
     # viewport render
     def view_update(self, context, depsgraph):
-        if engine.lpe_viewport_error_pending(context):
-            return
         if not self.session:
             engine.create(self, context.blend_data,
                           context.region, context.space_data, context.region_data)
@@ -102,17 +100,15 @@ class CyclesRender(bpy.types.RenderEngine):
         from . import viewport
         viewport.sync_viewer(context)
         engine.reset(self, context.blend_data, depsgraph)
-        error = engine.sync(self, depsgraph, context.blend_data)
-        engine.handle_lpe_viewport_error(self, context, error)
+        engine.sync(self, depsgraph, context.blend_data)
 
     def view_draw(self, context, depsgraph):
-        if engine.lpe_viewport_error_pending(context) or not self.session:
+        if not self.session:
             return
         from . import viewport
         viewport.sync_viewer(context)
         engine.register_query_viewport(self, context)
-        error = engine.view_draw(self, depsgraph, context.region, context.space_data, context.region_data)
-        engine.handle_lpe_viewport_error(self, context, error)
+        engine.view_draw(self, depsgraph, context.region, context.space_data, context.region_data)
         from . import world_photon_overlay
         world_photon_overlay.update(self, context)
 

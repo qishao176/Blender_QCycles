@@ -26,25 +26,6 @@
 
 CCL_NAMESPACE_BEGIN
 
-bool PathTraceWork::photon_receiver_pass_requested() const
-{
-  const KernelFilm &film = device_scene_->data.film;
-  if (film.pass_caustics != PASS_UNUSED) {
-    return true;
-  }
-  /* The compact estimator remaps output offsets and selects its own matcher
-   * range. Only a terminal writable in the current film can consume crossings. */
-  for (int i = 0; i < film.lpe_state_count; ++i) {
-    const KernelLPEState &state = device_scene_->lpe_states[film.lpe_state_offset + i];
-    if ((state.flags & LPE_INCLUDE_RECEIVER_EVALUATION) && !(state.flags & LPE_MASK_TARGET) &&
-        state.pass_offset != PASS_UNUSED && state.light_count != 0)
-    {
-      return true;
-    }
-  }
-  return false;
-}
-
 bool PathTraceWork::begin_photon_probe(const uint round, const bool restart)
 {
   if (!viewport_photon_probe) {
@@ -207,6 +188,9 @@ void PathTraceWork::render_estimator_samples(RenderStatistics &statistics,
     }
     RenderStatistics current;
     render_samples(current, start_sample, count, sample_offset);
+    if (photon_memory_blocked) {
+      break;
+    }
     estimator_end_sample_[estimator] = start_sample + count;
     estimator_done_[estimator] = estimator_end_sample_[estimator] >= maximum;
     occupancy += current.occupancy * count;

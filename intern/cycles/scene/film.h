@@ -146,6 +146,9 @@ class Film : public Node {
   vector<LPESelection> lpe_selections;
   /* Host-only selections requiring unambiguous volume-event provenance. */
   vector<LPESelection> lpe_volume_selections;
+  /* Updated after instance bounds are known. Keep this independent of the
+   * display-only program, which can be replaced while rendering. */
+  std::shared_ptr<const string> lpe_volume_preview_error;
   vector<ustring> lpe_pass_names;
   struct LPEPreview {
     struct Term { ustring pass; float3 weight; };

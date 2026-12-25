@@ -44,7 +44,7 @@ def display_items(self, context):
     names = [name for name, resident in outputs.items() if not resident]
     if names:
         result.append(('', "LPE Channels — Uncached", ''))
-        description = "Render this Render Only output on demand; switching to it restarts sampling"
+        description = "QCycles: Render this Render Only output on demand; switching to it restarts sampling"
         for name in names:
             result.append(_items.setdefault((name, False), (
                 name, name, description, 0, _id(name))))

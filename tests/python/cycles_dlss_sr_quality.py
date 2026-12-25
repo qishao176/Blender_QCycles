@@ -53,7 +53,7 @@ def render():
     c.device = 'GPU'
     c.caustics_reflective = c.caustics_refractive = c.light_tracing_reflections = True
     c.use_auto_tile = c.use_adaptive_sampling = c.use_animated_seed = False
-    c.samples = c.photon_caustics_samples = 1024 if ref else 128
+    c.dlss_animation_first_samples = c.samples = c.photon_caustics_samples = 1024 if ref else 128
     c.use_photon_guiding = True
     c.photon_caustics_separate_sampling = True
     c.photon_caustics_sampling_budget = 'INDEPENDENT'
@@ -97,7 +97,7 @@ def render():
                 c.caustics_method = method
                 c.seed = seed
                 for budget in budgets:
-                    c.samples = c.photon_caustics_samples = budget
+                    c.dlss_animation_first_samples = c.samples = c.photon_caustics_samples = budget
                     tag = f'{method}_{seed}_{budget}_dlss'
                     target = folder / (tag + '.exr')
                     if target.exists() and (folder / (tag + '.json')).exists():

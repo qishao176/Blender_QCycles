@@ -31,7 +31,7 @@ s.render.image_settings.file_format = 'OPEN_EXR_MULTILAYER'
 s.render.image_settings.color_depth = '32'
 c = s.cycles
 c.device = 'GPU'
-c.samples = 32
+c.dlss_animation_first_samples = c.samples = 32
 c.seed = 41
 c.use_adaptive_sampling = c.use_auto_tile = False
 c.denoiser = 'DLSS'
@@ -121,7 +121,7 @@ for mode in ('off', 'joint', 'native'):
 c.tile_size = 16
 c.use_auto_tile = True
 s.render.resolution_x, s.render.resolution_y = 96, 64
-c.samples = 2
+c.dlss_animation_first_samples = c.samples = 2
 c.dlss_render_density = 65
 s.render.filepath = str(out / 'tiny.exr')
 assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
@@ -133,7 +133,7 @@ c.use_auto_tile = False
 # Deep capture uses the original samples even when DLSS is selected in the UI.
 import OpenImageIO as oiio
 s.render.resolution_x, s.render.resolution_y = 160, 90
-c.samples = 8
+c.dlss_animation_first_samples = c.samples = 8
 s.render.image_settings.media_type = 'DEEP_EXR'
 s.render.image_settings.file_format = 'DEEP_EXR'
 c.deep_simple_mode = True

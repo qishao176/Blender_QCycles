@@ -1447,13 +1447,87 @@ if(WITH_CYCLES)
         -- --compositor-device GPU
       )
     endif()
-  foreach(_test IN ITEMS cycles_photon_receiver cycles_photon_receiver_crossings cycles_photon_receiver_prisms cycles_photon_receiver_query)
+  foreach(_test IN ITEMS
+    cycles_gaussian_surface_density
+    cycles_gaussian_surface_query
+    cycles_photon_capture
+    cycles_photon_transmission
+    cycles_photon_receiver
+    cycles_photon_receiver_crossings
+    cycles_photon_receiver_prisms
+    cycles_photon_receiver_query
+  )
     add_blender_test(
       ${_test}
       --python ${CMAKE_CURRENT_LIST_DIR}/${_test}.py
       -- --device CPU --output-dir "${TEST_OUT_DIR}/${_test}"
     )
   endforeach()
+  add_blender_test(
+    cycles_photon_glass_refraction
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_photon_receiver_prisms.py
+    -- --device CPU --refraction --footprint GAUSSIAN_SURFACE_DENSITY
+    --output-dir "${TEST_OUT_DIR}/cycles_photon_glass_refraction"
+  )
+  if(WITH_OPENIMAGEDENOISE)
+    add_blender_test(
+      cycles_photon_independent_denoisers
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_dispersion_photon_reconstruction.py
+      -- --device CPU --suite denoisers --samples 6 --resolution 64
+      --output-dir "${TEST_OUT_DIR}/cycles_photon_independent_denoisers"
+    )
+  endif()
+  foreach(_case IN ITEMS photon_path lpe_total_lighting)
+    add_blender_test(
+      cycles_gaussian_surface_${_case}
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_${_case}.py
+      -- --device CPU --footprint GAUSSIAN_SURFACE_DENSITY
+      --output-dir "${TEST_OUT_DIR}/cycles_gaussian_surface_${_case}"
+    )
+  endforeach()
+  foreach(_suite IN ITEMS capture deep layers temporal)
+    add_blender_test(
+      cycles_gaussian_surface_${_suite}
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_gaussian_surface_density.py
+      -- --device CPU --suite ${_suite}
+      --output-dir "${TEST_OUT_DIR}/cycles_gaussian_surface_${_suite}"
+    )
+  endforeach()
+  add_blender_test(
+    cycles_far_origin_precision
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_far_origin_precision.py
+    -- --device CPU --samples 8 --photons 32768 --resolution 64
+    --output-dir "${TEST_OUT_DIR}/cycles_far_origin_precision"
+  )
+  add_blender_test(
+    cycles_far_origin_precision_nodes
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_far_origin_precision.py
+    -- --device CPU --cases nodes --samples 8 --photons 8192 --threads 6
+    --output-dir "${TEST_OUT_DIR}/cycles_far_origin_precision_nodes"
+  )
+  add_blender_test(
+    cycles_far_origin_precision_parallel
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_far_origin_precision.py
+    -- --device CPU --cases parallel --samples 8 --photons 32768 --resolution 64
+    --output-dir "${TEST_OUT_DIR}/cycles_far_origin_precision_parallel"
+  )
+  add_blender_test(
+    cycles_gaussian_surface_threshold
+    --python ${CMAKE_CURRENT_LIST_DIR}/cycles_gaussian_surface_density.py
+    -- --device CPU --suite threshold --samples 16 --photons 32768 --resolution 64
+    --output-dir "${TEST_OUT_DIR}/cycles_gaussian_surface_threshold"
+  )
+  foreach(_suite IN ITEMS wavelength fallback shutter)
+    add_blender_test(
+      cycles_gaussian_surface_${_suite}
+      --python ${CMAKE_CURRENT_LIST_DIR}/cycles_gaussian_surface_density.py
+      -- --device CPU --suite ${_suite} --samples 64 --photons 16384 --resolution 64
+      --output-dir "${TEST_OUT_DIR}/cycles_gaussian_surface_${_suite}"
+    )
+  endforeach()
+  set_property(TEST cycles_gaussian_surface_wavelength APPEND PROPERTY
+    ENVIRONMENT "CYCLES_PHOTON_WAVELENGTH_LEGACY=1"
+  )
 endif()
 
 # ------------------------------------------------------------------------------

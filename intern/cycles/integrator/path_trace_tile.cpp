@@ -46,6 +46,20 @@ bool PathTraceTile::get_pass_pixels(const string_view pass_name,
     return false;
   }
 
+  /* With photon-only filtering, Film has two named NOISY slots until host
+   * composition. The kernel writes the last one. If emission was skipped
+   * (e.g. no eligible light), both public images must show the camera result. */
+  if (!path_trace_.has_filtered_photons() && pass->type == PASS_COMBINED &&
+      pass->mode == PassMode::NOISY && pass->lightgroup.empty() &&
+      (pass_name == "Combined" || pass_name == "Noisy Image"))
+  {
+    const BufferPass *alternate = buffer_params.find_pass(
+        pass_name == "Combined" ? "Noisy Image" : "Combined");
+    if (alternate && alternate->mode == PassMode::NOISY && alternate->offset > pass->offset) {
+      pass = alternate;
+    }
+  }
+
   const bool has_denoised_result = path_trace_.has_denoised_result() ||
                                    is_volume_guiding_pass(pass->type);
   if (pass->mode == PassMode::DENOISED && (!has_denoised_result || display_)) {

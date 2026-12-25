@@ -216,6 +216,8 @@ KERNEL_STRUCT_MEMBER(film, float, deep_photon_z_max)
 KERNEL_STRUCT_MEMBER(film, int, photon_segment_stride)
 KERNEL_STRUCT_MEMBER(film, int, pass_photon_sample_count)
 KERNEL_STRUCT_MEMBER(film, int, pass_caustics)
+#define GAUSSIAN_SURFACE_PASS(member, label, type) KERNEL_STRUCT_MEMBER(film, int, member)
+#include "kernel/film/gaussian_surface_passes_template.h"
 /* Full-frame photon estimator uses one compact raw film, without native/output segments. */
 KERNEL_STRUCT_MEMBER(film, int, photon_compact)
 KERNEL_STRUCT_END(KernelFilm)
@@ -269,6 +271,10 @@ KERNEL_STRUCT_MEMBER(integrator, float, sample_clamp_indirect)
 KERNEL_STRUCT_MEMBER(integrator, int, use_caustics)
 /* Optional world-space photon estimate for marked shadow caustics. */
 KERNEL_STRUCT_MEMBER(integrator, int, use_photon_caustics)
+KERNEL_STRUCT_MEMBER(integrator, int, use_gaussian_surface_density)
+KERNEL_STRUCT_MEMBER(integrator, float, gaussian_surface_support)
+KERNEL_STRUCT_MEMBER(integrator, int, gaussian_surface_neighbors)
+KERNEL_STRUCT_MEMBER(integrator, float, gaussian_surface_frame)
 KERNEL_STRUCT_MEMBER(integrator, int, photon_caustics_count)
 KERNEL_STRUCT_MEMBER(integrator, int, photon_caustics_gather_max)
 KERNEL_STRUCT_MEMBER(integrator, float, photon_caustics_radius)
@@ -351,6 +357,8 @@ KERNEL_STRUCT_MEMBER(integrator, float, photon_caustics_noise_strength)
 KERNEL_STRUCT_MEMBER(integrator, float, photon_caustics_ellipse_noise_strength)
 KERNEL_STRUCT_MEMBER(integrator, float, photon_caustics_roughness_spread)
 KERNEL_STRUCT_MEMBER(integrator, int, photon_caustics_has_rough)
+/* Optional precision policy shared by camera and finite-source paths. */
+KERNEL_STRUCT_MEMBER(integrator, int, use_far_origin_precision)
 KERNEL_STRUCT_END(KernelIntegrator)
 
 /* Image. */

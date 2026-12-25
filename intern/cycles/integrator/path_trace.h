@@ -81,6 +81,11 @@ class PathTrace {
    * it may request more space to be freed on the GPU. */
   void alloc_work_memory();
 
+  bool photon_memory_blocked() const
+  {
+    return photon_memory_blocked_.load();
+  }
+
   /* Check whether now it is a good time to reset rendering.
    * Used to avoid very often resets in the viewport, giving it a chance to draw intermediate
    * render result. */
@@ -107,11 +112,16 @@ class PathTrace {
    * rendered (or until rendering is requested to be canceled). */
   void render(const RenderWork &render_work);
 
-  void set_photon_cache_native(bool enabled);
+  void set_photon_cache_native(bool enabled, bool defer_map = false);
   void set_photon_estimator(int estimator, bool final_phase);
   void select_photon_lpe_program(bool photon);
   void set_photon_cache_context(const string &filename, const BufferParams &params);
-  void render_photon_cache(const BufferParams &params, const string &native_filename);
+  void render_photon_cache(const BufferParams &params,
+                           const string &native_filename,
+                           bool denoise,
+                           DenoiserType photon_denoiser,
+                           int strength,
+                           bool denoise_passes);
 
   /* Future guiding proposals are frozen for this absolute sample range on every
    * replica. Completion is published only after all devices have reached its end.
@@ -225,6 +235,7 @@ class PathTrace {
 
   /* Check whether denoiser was run and denoised passes are available. */
   bool has_denoised_result() const;
+  bool has_filtered_photons() const { return full_frame_state_.filtered_photons; }
 
   /* Get size and offset (relative to the buffer's full x/y) of the currently rendering tile.
    * In the case of tiled rendering this will return full-frame after all tiles has been rendered.
@@ -298,7 +309,9 @@ class PathTrace {
   void configure_photon_replicas();
   void merge_photon_replica(PathTraceWork &work, int replica);
   void broadcast_photon_convergence();
-  void apply_photon_cache(string_view filename, RenderBuffers &native);
+  void apply_photon_cache(string_view filename,
+                          RenderBuffers &native,
+                          vector<packed_float3> *reconstruction_overlay = nullptr);
   void adaptive_sample(RenderWork &render_work);
   void denoise(const RenderWork &render_work);
   void denoise_volume_guiding_buffers(const RenderWork &render_work, const bool has_volume);
@@ -376,6 +389,9 @@ class PathTrace {
    * device. */
   vector<unique_ptr<PathTraceWork>> path_trace_works_;
   mutable thread_mutex photon_probe_mutex_;
+  std::atomic<bool> photon_memory_blocked_{false};
+  bool has_blocked_photon_work() const;
+  void block_photon_preview();
   PhotonViewportProbe published_photon_probe_;
 
   /* Full-tile replica films are read back once per scheduler batch. This work owns
@@ -387,7 +403,9 @@ class PathTrace {
   bool photon_cache_native_ = false;
   int photon_estimator_ = -1;
   bool photon_final_phase_ = true;
-  void update_photon_cache_display(const RenderWork &work, bool force = false);
+  void update_photon_cache_display(const RenderWork &work,
+                                   bool force = false,
+                                   bool filtered_frame = false);
   bool get_photon_preview_pixels(const RenderBuffers *current,
                                  const BufferParams &region,
                                  bool photon_phase,
@@ -424,9 +442,15 @@ class PathTrace {
   int2 dlss_output_size_ = make_int2(0, 0);
   int dlss_tile_size_ = 0;
   /* Survives a Film reset. Only a complete full-frame camera observation can seed
-   * the next frame. Previews use a different NGX handle. */
+   * the next frame. The preview and final output share this history. */
   struct AnimationHistory {
     unique_ptr<Denoiser> denoiser;
+    unique_ptr<Denoiser> stable;
+    bool stable_ready = false;
+    FullBufferState::JointHistory joint;
+    vector<float4> guides;
+    vector<BufferPass> passes;
+    int joint_samples = 0;
     string key;
     int frame = 0;
     bool reuse = false;
@@ -440,7 +464,15 @@ class PathTrace {
     vector<int> offsets;
     vector<float> weights;
     vector<float4> output;
-    map<int, unique_ptr<Denoiser>> group_tests;
+    vector<float4> previous;
+    vector<float4> mean;
+    vector<float4> integrated;
+    unique_ptr<Denoiser> stable;
+    vector<float> previous_passes;
+    vector<float> majorant;
+    vector<float> catcher;
+    vector<float> matte;
+    int joint_samples = 0;
     int calls = 0;
     double last_preview = 0;
     bool preview = false;
@@ -561,6 +593,9 @@ class PathTrace {
     const float4 *reconstruction = nullptr;
     bool denoise_passes = false;
     const FullBufferState::JointHistory *joint = nullptr;
+    bool filtered_photons = false;
+    /* Input-resolution photon radiance, never part of the reconstructed camera image. */
+    const packed_float3 *photon_overlay = nullptr;
   } full_frame_state_;
 };
 

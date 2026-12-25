@@ -48,6 +48,7 @@ bool device_kernel_has_gpu_function(DeviceKernel kernel)
   return !(kernel == DEVICE_KERNEL_LIGHT_TRACING_EMIT || kernel == DEVICE_KERNEL_INTEGRATOR_MEGAKERNEL ||
            kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT ||
            kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_RECONSTRUCT ||
+           kernel == DEVICE_KERNEL_INTEGRATOR_GAUSSIAN_SURFACE_BUILD ||
            kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_CELLS ||
            kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_AREA_GUIDE_COMMIT ||
            kernel == DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING);
@@ -73,6 +74,8 @@ const char *device_kernel_as_string(DeviceKernel kernel)
       return "integrator_intersect_dedicated_light";
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE:
       return "integrator_intersect_mnee";
+    case DEVICE_KERNEL_INTEGRATOR_GAUSSIAN_SURFACE_BUILD:
+      return "integrator_gaussian_surface_build";
     case DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_RECONSTRUCT:
       return "integrator_photon_caustics_reconstruct";
     case DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_CELLS:
