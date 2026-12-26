@@ -8,6 +8,8 @@ Light Path Expressions isolate lighting contributions as render passes. In QCycl
 
 To change brightness and color as the viewport renders, go to [Real-time light editing](#real-time-light-editing). If all you know is which part of the frame needs attention, use [Contribution Query](contribution-query.md) to generate a path.
 
+[Standard and Exact on the Object node](#standard-and-exact-on-the-object-node) · [Transparent probe exercise](#try-it-with-a-transparent-probe)
+
 ## Isolate photons from one light
 
 Open [03a-glass.blend](../examples/03a-glass.blend) to inspect the finished nodes, or start with the [glass sphere on a floor](caustics.md#glass-sphere-on-a-floor) in **Photon** mode. The point light in this example is called `Key`.
@@ -64,7 +66,40 @@ Multiple items on one selection node list alternatives. To require a path to go 
 - **Total Light** keeps all lighting that meets the upstream conditions. **Diffuse**, **SSS**, **Glossy**, **Transmission**, **Transparent** and **Volume** select diffuse, subsurface, glossy, refracted, straight-through transparent and volume events. Component sockets on a source select interactions on the light side. Use **Event** to test the entire path.
 - **Caustics** on Object or Material selects a casting interface. Output it directly for all receivers, or continue to a receiver. Use a detailed contribution query to match the entrance and exit interfaces of glass separately.
 - **Shadow** requires a preceding light or world and a following receiver. **Mask** and **Path Mask** output floating-point coverage, including influence seen in a mirror or through glass. A darker material need not have lower coverage. Keep a separate ID pass if you need object IDs.
-- **Route Match** defaults to **Standard**. **Exact** matches the event sampled at this position. **Exact Caustic Caster** matches one light-side caustic interface. A mirror in front of the camera still uses an ordinary event. Detailed queries can generate several nodes for one pane of glass. Removing one changes the match.
+
+### Standard and Exact on the Object node
+
+**Location** · LPE Node Editor → Object node → Route Match. The Material node has the same options.
+
+Imagine looking at a floor through a clear sheet. **Use Standard to collect the light on the floor. Use Exact to separate a direct view from a view through the sheet.** To keep the view through the sheet with Exact, include the sheet in the path. Route Match changes which contributions enter the pass. Scene lighting, sample count and rendering precision stay the same.
+
+| Route Match | How the Object node matches this step | When to use it |
+| --- | --- | --- |
+| Standard (default) | Checks the object and the selected output socket. Sockets such as `Total Light` and `Diffuse` allow an extra straight-through `Transparent` event to be skipped. | Collect floor lighting through a transparent probe or build a general selection by hand. |
+| Exact | The selected object must occur at this position and the event must match the socket. An extra transparent hit here needs its own node. | Separate direct views from views through the sheet or reproduce a detailed [Contribution Query](contribution-query.md#work-with-a-generated-path) result. |
+| Exact Caustic Caster | Matches one light-side interaction that casts a caustic. | Distinguish entry, internal reflection and exit in order. One piece of glass can require several nodes. Use ordinary Exact for the receiver and a camera-side mirror. |
+
+**How does the socket affect the match?** The socket selects the event type. Route Match controls how this node matches its step. Other nodes keep their own settings. With Exact, `Total Light` still accepts several event types. Use `Diffuse` for diffuse scattering alone or `Transparent` to require a straight-through hit.
+
+**Why do the results look the same?** Both modes can match a direct view of the floor. If the camera sees the floor in a mirror, both modes need the mirror reflection in the path. Standard can skip a straight-through transparent hit. It cannot freely skip reflection or refraction.
+
+#### Try it with a transparent probe
+
+Open a fresh copy of [03b-photon-probe.blend](../examples/03b-photon-probe.blend). Switch to **Light Paths** and press `Home` over the LPE Node Editor. Edit only the branch feeding the `Floor` input on Output. Leave the Light node on Standard and keep the existing `Probe` branch.
+
+1. **Change only Route Match.** Press `F12` and select `LPE_Floor` in the Render Result pass menu. Find the bright spot. Press `Esc` and change Route Match on the `Floor` Object node from Standard to Exact. Render again and check the same pass. The spot disappears.
+2. **Add the missing sheet.** Press `Esc` to return. In the LPE Node Editor, press `Shift A` and choose **Input → Object**. Place the new node in empty space, pick `Probe` and set Route Match to Exact. Drag from **Total Light** on `Floor` to **Light Path** on the new node.
+3. **Reconnect the floor pass.** Drag **Transparent** on the new node to the `Floor` input on Output, replacing the previous link. Press `F12`. The spot returns in `LPE_Floor`. The ray goes straight through the sheet, so the **Transmission** socket would miss it.
+
+![Arrows point to Route Match on Floor and the new Probe node, then to the Transparent socket feeding the Floor output.](../figures/route-match-en.png)
+
+*The finished floor branch. Follow the light from the floor through the probe to the camera. The separate `LPE_Probe` branch is omitted here for clarity. You can leave it connected.*
+
+| Standard · Floor only | Exact · Floor only | Exact · Floor → Probe via Transparent |
+| --- | --- | --- |
+| ![The bright spot is visible on the floor.](../figures/route-standard.png) | ![The spot disappears when the transparent event is missing.](../figures/route-exact.png) | ![The spot returns when the path includes the transparent event.](../figures/route-transparent.png) |
+
+*Three paths from one CPU render with 32 samples and denoising off. The middle pass still contains faint light from parts of the floor seen directly around the sheet. The first and last passes show the same bright spot but select different sets of paths.*
 
 ### Event
 

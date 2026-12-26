@@ -255,7 +255,7 @@ Place a thin plane between the sphere and floor. The camera should see through i
 
 1. Add **Transparent BSDF**, **Diffuse BSDF** and **Mix Shader**. Connect Transparent to the first shader input and Diffuse to the second. Connect **Photon Path → Is Photon Receiver Evaluation** to the mix factor.
 2. Connect the mix result and **Photon Capture / Transmission** to Add Shader, then Material Output. Leave refraction off and set both capture gain and transmittance to `1`.
-3. Isolate the plane with `Light(Key).Photon → Object(Probe).Total Light → Output`. Build the same path for the floor. Check that both layers are visible.
+3. Isolate the plane with `Light(Key).Photon → Object(Probe).Total Light → Output`. Build the same path for the floor. Check that both layers are visible. See [Standard and Exact](lpe.md#standard-and-exact-on-the-object-node) to isolate the floor seen through the probe.
 4. Set Capture Gain to `0`. The probe contribution should disappear while the floor stays lit. Restore capture to `1`, set transmittance to `0` and check where the beam is cut off behind the probe.
 
 > [!WARNING]

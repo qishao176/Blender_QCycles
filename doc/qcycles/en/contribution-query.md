@@ -69,7 +69,8 @@ Each row gives the path’s linear luminance in the box divided by **the sum of 
 
 - **Object Path** targets specific objects. Choose it to isolate one lampshade when several share the same glass material.
 - **Material Path** selects materials along the route. A pass can include other objects outside the selection that share the material. The box discovers a path and the expression evaluates across the full image.
-- **Detailed Paths** preserves each scattering event. Light-side casting interfaces use Exact Caustic Caster. Receivers and camera-side mirrors use ordinary events. Photon contributions can start at `Photon`. LT uses `Total Light`. Total Light mode starts at the total socket, or `Emission` for an emitting surface.
+- **Detailed Paths** sets ordinary events to Exact and light-side caustic interfaces to Exact Caustic Caster. Keep a separate node for each hit on the same object. Photon contributions can start at `Photon`. LT uses `Total Light`.
+- **Total Light** mode keeps the default Standard match and uses the `Total Light` socket, or `Emission` for an emitting surface. See [Standard and Exact on the Object node](lpe.md#standard-and-exact-on-the-object-node) for an example with a transparent sheet.
 - Adding a route creates a tree if needed and a separate output item. Rename the item and use `Ctrl Shift Left Click` to preview it. Set the output to **Always** for a resident viewport pass. Resolve warnings about read-only trees, missing sources or state budget limits before trying again.
 
 **If the result differs from the image**, check the layer, frame and viewport studio lighting. Look for post-processing that created the highlight. For compositor glare, select the emitter or reflection that produced it.
