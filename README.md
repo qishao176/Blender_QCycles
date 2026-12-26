@@ -1,10 +1,10 @@
 # Blender QCycles
 
-[English](#english) · [简体中文](#简体中文)
+[English](#english) · [简体中文](#简体中文) · [QCycles 用户手册（简体中文）](doc/qcycles/README.md)
 
 ## English
 
-QCycles is a custom build of **Blender 5.3.0** for artists who need to render caustics, identify which light path produced a highlight, and deliver those contributions to compositing. It adds a photon caustics estimator, a Light Path Expressions (LPE) node editor, lightweight GPU surface path guiding, and depth-aware lighting passes to Cycles. The default integrator is Cycles Path Tracing.
+QCycles is a custom build of **Blender 5.3.1** for artists who need to render caustics, identify which light path produced a highlight, and deliver those contributions to compositing. It adds photon and light tracing caustics, a Light Path Expressions (LPE) node editor, DLSS rendering, lightweight GPU surface path guiding, and depth-aware lighting passes to Cycles. The default integrator is Cycles Path Tracing.
 
 **Device support.** This branch supports **NVIDIA GPUs only** for GPU rendering. Use **OptiX** on an RTX card, or **CUDA** where appropriate. CPU rendering remains available, including photon caustics, CPU contribution queries, and Cycles’ OpenPGL guiding in builds that include it. The lightweight GPU surface guide runs on OptiX and CUDA. AMD, Intel and Apple GPU backends are outside this release’s support scope.
 
@@ -51,7 +51,9 @@ We also thank Jiawei Huang, Hajime Tanaka, Taku Komura and Yoshifumi Kitamura. T
 
 ## 简体中文
 
-QCycles 是基于 **Blender 5.3.0** 的定制构建，面向需要渲染焦散、定位高光来自哪条光路，并将光照分层交给合成的制作人员。它为 Cycles 增加了光子焦散估计、光路表达式（LPE）节点编辑器、轻量 GPU 表面路径引导，以及带深度的光照通道。默认积分器为 Cycles 路径追踪。
+**[阅读 QCycles 用户手册](doc/qcycles/README.md)** · [运动与远坐标修复](doc/qcycles/cycles-fixes.md) · [LPE](doc/qcycles/lpe.md) · [光子与 LT 焦散](doc/qcycles/caustics.md) · [Deep EXR](doc/qcycles/deep-exr.md) · [贡献分析](doc/qcycles/contribution-query.md) · [DLSS](doc/qcycles/dlss.md) · [GPU 路径引导](doc/qcycles/gpu-guiding.md)
+
+QCycles 是基于 **Blender 5.3.1** 的定制构建，面向需要渲染焦散、定位高光来自哪条光路，并将光照分层交给合成的制作人员。它为 Cycles 增加了光子与纯灯端投影（LT）焦散、光路表达式（LPE）节点编辑器、DLSS 渲染、轻量 GPU 表面路径引导，以及带深度的光照通道。默认积分器为 Cycles 路径追踪。
 
 **设备支持。** 此分支的 GPU 渲染**仅支持 NVIDIA 显卡**。RTX 显卡可选 **OptiX**，需要时可用 **CUDA**。CPU 渲染仍然可用，包括光子焦散、CPU 贡献查询，以及在编入 OpenPGL 时使用 Cycles 的 CPU 路径引导。轻量 GPU 表面引导支持 OptiX 和 CUDA。AMD、Intel 和 Apple 的 GPU 后端不在本版支持范围内。
 

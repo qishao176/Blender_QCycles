@@ -1,0 +1,2 @@
+# Keep these small manual illustrations available in GitHub and offline clones.
+*.png -filter -diff -merge -text
