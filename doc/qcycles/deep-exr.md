@@ -1,6 +1,6 @@
 # 04　Deep EXR
 
-[用户手册](README.md) / Deep EXR
+[用户手册](README.md) / Deep EXR　|　**简体中文** · [English](en/deep-exr.md)
 
 **场景输出**　输出属性 → 输出 → 媒体类型 → Deep EXR
 
@@ -17,6 +17,8 @@
 - **需要运动矢量、法线或 Cryptomatte**　另接多层 EXR 文件输出，用它保存平面数据通道。
 
 ### 分别交付遮挡和一束光
+
+**示例**　将 [04-deep-exr.blend](examples/04-deep-exr.blend) 存到可写目录。在「合成」工作区按 `Home` 查看接线。第 1 帧按 `F12` 会写入 `//deep/occlusion_0001.exr` 和 `//deep/contribution_0001.exr`，重复渲染会覆盖同名文件。`//` 表示当前工程所在目录。
 
 准备一个带雾的场景，在当前视图层开启所需通道。也可以直接沿用 [玻璃球示例](caustics.md#玻璃球与地面) 和 [KeyPhoton 光路](lpe.md#输出一盏灯的光子贡献)，先核对地面的焦散。
 

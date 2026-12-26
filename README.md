@@ -1,8 +1,12 @@
 # Blender QCycles
 
-[English](#english) · [简体中文](#简体中文) · [QCycles 用户手册（简体中文）](doc/qcycles/README.md)
+[English](#english) · [简体中文](#简体中文) · [QCycles User Manual (English)](doc/qcycles/en/README.md) · [QCycles 用户手册（简体中文）](doc/qcycles/README.md)
 
 ## English
+
+[Download the example scenes](doc/qcycles/en/README.md#example-files) · [Try real-time light editing](doc/qcycles/en/lpe.md#real-time-light-editing)
+
+**[Read the QCycles User Manual](doc/qcycles/en/README.md)** · [Motion blur and precision](doc/qcycles/en/cycles-fixes.md) · [LPE](doc/qcycles/en/lpe.md) · [Photon and LT caustics](doc/qcycles/en/caustics.md) · [Deep EXR](doc/qcycles/en/deep-exr.md) · [Contribution analysis](doc/qcycles/en/contribution-query.md) · [DLSS](doc/qcycles/en/dlss.md) · [GPU path guiding](doc/qcycles/en/gpu-guiding.md)
 
 QCycles is a custom build of **Blender 5.3.1** for artists who need to render caustics, identify which light path produced a highlight, and deliver those contributions to compositing. It adds photon and light tracing caustics, a Light Path Expressions (LPE) node editor, DLSS rendering, lightweight GPU surface path guiding, and depth-aware lighting passes to Cycles. The default integrator is Cycles Path Tracing.
 
@@ -50,6 +54,8 @@ We thank [RolandVyens](https://github.com/RolandVyens) for helping us build Deep
 We also thank Jiawei Huang, Hajime Tanaka, Taku Komura and Yoshifumi Kitamura. Their work on learning where to aim photons inspired QCycles’ caustic emission guide. Their paper also discusses 4D guiding of emission position and direction on area lights. [Online Photon Guiding with 3D Gaussians for Caustics Rendering](https://arxiv.org/html/2403.03641v2)
 
 ## 简体中文
+
+[下载示例文件](doc/qcycles/README.md#示例文件) · [试用实时灯光编辑](doc/qcycles/lpe.md#实时灯光编辑)
 
 **[阅读 QCycles 用户手册](doc/qcycles/README.md)** · [运动与远坐标修复](doc/qcycles/cycles-fixes.md) · [LPE](doc/qcycles/lpe.md) · [光子与 LT 焦散](doc/qcycles/caustics.md) · [Deep EXR](doc/qcycles/deep-exr.md) · [贡献分析](doc/qcycles/contribution-query.md) · [DLSS](doc/qcycles/dlss.md) · [GPU 路径引导](doc/qcycles/gpu-guiding.md)
 

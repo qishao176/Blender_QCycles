@@ -1,8 +1,10 @@
 # QCycles 用户手册
 
-**简体中文 · Blender 5.3.1 · Cycles 路径追踪**　[返回项目首页](../../README.md)
+**简体中文** · [English](en/README.md)　|　Blender 5.3.1 · Cycles 路径追踪　|　[返回项目首页](../../README.md)
 
 这本手册介绍 QCycles 新增的渲染功能和可选修正。每页从界面位置和操作步骤开始，随后列出参数、相互影响和排错方法。括号内的英文可用于核对界面。默认值指新场景中的属性初值，旧文件、启动文件和预设可能保留其他值。
+
+[下载示例文件](#示例文件) · [实时灯光编辑](lpe.md#实时灯光编辑)
 
 ## 目录
 
@@ -15,6 +17,24 @@
 | 05　[贡献分析](contribution-query.md) | 从画面中的高光反查光源和散射路径，把选中的路径写回 LPE。 |
 | 06　[DLSS 预览与渲染](dlss.md) | 在移动视角时降低负载，设置静帧、动画和照明通道的重建方式。 |
 | 07　[轻量 GPU 表面路径引导](gpu-guiding.md) | 让间接光更容易采到有效方向，比较同一镜头的噪声和耗时。 |
+
+## 示例文件
+
+在 GitHub 打开下表中的文件，选择 **Download raw file**，用 QCycles 5.3.1 打开下载的 `.blend`。每个文件都可以单独使用，无需外部素材、插件或脚本。进入 **Scripting（脚本）** 工作区，在文本编辑器中选择 `START HERE` 阅读英文练习。若打开文件时关闭了 **加载用户界面**，可自行将一个区域切换为文本编辑器或 LPE 节点编辑器。
+
+| 文件 | 练习 | 设备 |
+| --- | --- | --- |
+| [01a-motion.blend](examples/01a-motion.blend) | 在第 2 帧切换光子运动修正，比较阴影中亮斑的宽度。 | CPU |
+| [01b-far-origin.blend](examples/01b-far-origin.blend) | 切换远坐标精度修复，检查圆盘光斑。 | CPU |
+| [02-live-lighting.blend](examples/02-live-lighting.blend) | 在 [实时灯光编辑](lpe.md#实时灯光编辑) 中单独调暗暖色主光，检查三个 LPE 通道。 | CPU |
+| [03a-glass.blend](examples/03a-glass.blend) | 对比光子和 LT，查看 `Caustics` 与 `LPE_KeyPhoton`。 | 默认 CPU，LT 需 CUDA 或 OptiX |
+| [03b-photon-probe.blend](examples/03b-photon-probe.blend) | 调节透明测量片的捕获和透过量，比较测量片与地面的光照。 | CPU |
+| [04-deep-exr.blend](examples/04-deep-exr.blend) | 从同一个渲染层输出遮挡与贡献两份 Deep EXR。 | 单设备 CPU |
+| [05-query.blend](examples/05-query.blend) | 在镜中分别框选暖色和冷色亮斑，找出各自的灯光。 | CPU |
+| [06-dlss.blend](examples/06-dlss.blend) | 比较导航和静止预览，检查通道并渲染三帧动画。 | 支持 DLSS 的 NVIDIA 显卡 |
+| [07-guiding.blend](examples/07-guiding.blend) | 在挡板遮挡的房间中对照引导开关、采样数和耗时。 | CUDA 或 OptiX |
+
+**保存位置**　建议把示例下载到可写目录，另存副本后练习。Deep 示例按 `F12` 会向文件旁的 `deep` 文件夹写入两份 EXR。渲染动画会写入 `renders` 文件夹。再次渲染同一帧会覆盖同名输出。部分示例降低了分辨率或采样数，便于快速试调，画面颗粒可能与图例不同。
 
 ## 开始使用
 

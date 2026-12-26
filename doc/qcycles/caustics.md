@@ -1,6 +1,6 @@
 # 03　焦散与材质节点
 
-[用户手册](README.md) / 焦散与材质节点
+[用户手册](README.md) / 焦散与材质节点　|　**简体中文** · [English](en/caustics.md)
 
 **参考位置**　渲染属性 → 光程（Light Paths）→ 焦散（Caustics）→ 阴影焦散方法（Shadow Caustics Method）
 
@@ -15,6 +15,8 @@
 | 纯灯端投影（Light Tracing / LT） | 相机直接看到的细线和锐边，想保留几何形成的细节 | CUDA 或 OptiX，透视相机，合格表面自动接收。镜中与体积投影可能更稀疏。 |
 
 ## 玻璃球与地面
+
+**示例**　[03a-glass.blend](examples/03a-glass.blend) 使用 CPU 和光子，已连接 `LPE_KeyPhoton` 和 `LPE_KeyAll`。切换 LT 前先启用 NVIDIA 显卡并选择 GPU 计算。
 
 下面的示例可从空场景开始。尺寸按默认场景单位给出，位置是世界坐标。若有现成场景，可以从第 2 步开始。
 
@@ -238,6 +240,8 @@ LT 从灯光发射路径，并将合格的贡献投影到相机。直接可见�
 | 透射增强（Refraction Boost） | 0 | 折射后按 `1 + 增强值` 放大透射通量。`1` 使每个折射界面的透射量翻倍，多个界面会累乘。不会增强刚记录的入射光或菲涅耳反射。 |
 
 ### 用透明测量片观察光束
+
+**示例**　打开 [03b-photon-probe.blend](examples/03b-photon-probe.blend)，在「着色」工作区查看 `Probe` 材质。按 `F12` 后比较 `LPE_Probe` 和 `LPE_Floor`。下方第 4 步可直接试做。
 
 在玻璃球和地面之间放一块薄平面，让相机看穿它，同时显示光子在这一高度的分布。
 
