@@ -2203,8 +2203,9 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
             metadata.path_hash, sd.object, sd.shader & SHADER_MASK, LPE_TRANSPARENT);
       }
       photon_shader_path_advance(&photon_path, isect.t);
-      /* A straight-through crossing records distance and a transparent event. The outgoing
-       * segment still follows the last actual scatter for Photon Path classification. */
+      /* Remember the straight crossing until the next scatter replaces last_label.
+       * Keep the preceding scatter for segment lengths and consecutive depths. */
+      photon_path.last_label |= LABEL_TRANSPARENT;
       path_state_next(kg, state, label, sd.runtime_flag);
 #  ifdef __VOLUME__
       if (!(sd.runtime_flag & SR_BACKFACING) && (sd.shader_flag & SD_HAS_VOLUME)) {
@@ -2302,12 +2303,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
     }
     ray.dP = sd.dP;
     ray.dD = bsdf_widen_dD(kg, ray.dD, avg_roughness_squared);
-    photon_shader_path_advance(&photon_path, isect.t);
-    photon_path.last_label = label;
-    photon_path.depth++;
-    photon_path.reflection_depth += bool(label & LABEL_REFLECT);
-    photon_path.glossy_depth += bool(label & LABEL_REFLECT);
-    photon_path.transmission_depth += bool(label & LABEL_TRANSMIT);
+    photon_shader_path_scatter(&photon_path, isect.t, label, roughness);
     path_state_next(kg, state, label, sd.runtime_flag);
 #  ifdef __VOLUME__
     if (label & LABEL_TRANSMIT) {

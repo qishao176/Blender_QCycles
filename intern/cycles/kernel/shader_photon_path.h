@@ -27,6 +27,10 @@ enum NodePhotonPath {
   NODE_PP_VOLUME_LAYERS,
   NODE_PP_PORTAL_DEPTH,
   NODE_PP_IS_RECEIVER_EVALUATION,
+  NODE_PP_IS_DIFFUSE,
+  NODE_PP_IS_GLOSSY,
+  NODE_PP_IS_TRANSPARENT,
+  NODE_PP_IS_TRANSMISSION,
   NODE_PP_NUM_OUTPUTS,
 };
 
@@ -50,24 +54,56 @@ struct PhotonShaderPath {
   ccl_private PhotonCapture *capture;
 };
 
-/* Class lengths describe distance following the corresponding surface event.
- * Glossy depth matches Cycles' glossy-reflection counter; transmission is separate.
- * Volume length is actual travel inside participating media, not the distance
- * following a scatter. Overlapping volumes count this physical distance once. */
+/* The incoming segment belongs to the previous scatter. Straight crossings and portals
+ * advance distance without starting a new run. Direction and roughness are independent:
+ * the same segment can follow both a refraction and a rough event. */
 ccl_device_inline void photon_shader_path_advance(ccl_private PhotonShaderPath *p, const float d)
 {
   p->length += d;
   if (p->last_label & LABEL_REFLECT) {
     p->reflection_length += d;
-    if (p->last_label & LABEL_DIFFUSE)
-      p->diffuse_length += d;
-    else
-      p->glossy_length += d;
   }
-  else if (p->last_label & LABEL_TRANSMIT)
+  else if (p->last_label & LABEL_TRANSMIT) {
     p->transmission_length += d;
-  if (p->in_volume)
+  }
+  if (p->diffuse_depth) {
+    p->diffuse_length += d;
+  }
+  else if (p->glossy_depth) {
+    p->glossy_length += d;
+  }
+  if (p->in_volume) {
     p->volume_length += d;
+  }
+}
+
+/* Classify the sampled lobe only for Photon Path. A tiny nonzero microfacet alpha may
+ * be sampled as a delta by Cycles. Keep its rough classification here without changing
+ * the BSDF, LPE events, or the integrator's cumulative bounce limits. */
+ccl_device_inline void photon_shader_path_scatter(ccl_private PhotonShaderPath *p,
+                                                  const float distance_traveled,
+                                                  const int label,
+                                                  const float2 roughness)
+{
+  photon_shader_path_advance(p, distance_traveled);
+  const bool diffuse = (label & (LABEL_DIFFUSE | LABEL_GLOSSY)) || roughness.x > 0.0f ||
+                       roughness.y > 0.0f;
+  const bool mirror = (label & LABEL_REFLECT) && !diffuse;
+  p->last_label = label;
+  p->depth++;
+  p->reflection_depth += bool(label & LABEL_REFLECT);
+  p->transmission_depth += bool(label & LABEL_TRANSMIT);
+  p->diffuse_depth = diffuse ? p->diffuse_depth + 1 : 0;
+  p->glossy_depth = mirror ? p->glossy_depth + 1 : 0;
+}
+
+ccl_device_inline void photon_shader_path_bounce(PhotonShaderPath &path,
+                                                 const float3 P,
+                                                 const int label,
+                                                 const float2 roughness = zero_float2())
+{
+  photon_shader_path_scatter(&path, distance(path.origin, P), label, roughness);
+  path.origin = P;
 }
 
 ccl_device_inline float photon_shader_path_value(const ccl_private ShaderData *sd,
@@ -83,19 +119,25 @@ ccl_device_inline float photon_shader_path_value(const ccl_private ShaderData *s
     case NODE_PP_IS_PHOTON:
       return 1.0f;
     case NODE_PP_IS_SINGULAR:
-      return (p->last_label & LABEL_SINGULAR) != 0;
+      return (p->last_label & LABEL_SINGULAR) && !p->diffuse_depth;
+    case NODE_PP_IS_DIFFUSE:
+      return p->diffuse_depth > 0;
+    case NODE_PP_IS_GLOSSY:
+      return p->glossy_depth > 0;
+    case NODE_PP_IS_TRANSPARENT:
+      return (p->last_label & LABEL_TRANSPARENT) != 0;
+    case NODE_PP_IS_TRANSMISSION:
+      return (p->last_label & (LABEL_TRANSPARENT | LABEL_TRANSMIT)) == LABEL_TRANSMIT;
     case NODE_PP_LENGTH:
       return p->length + d;
     case NODE_PP_DEPTH:
       return float(p->depth);
     case NODE_PP_DIFFUSE_LENGTH:
-      return p->diffuse_length +
-             ((p->last_label & LABEL_REFLECT) && (p->last_label & LABEL_DIFFUSE) ? d : 0.0f);
+      return p->diffuse_length + (p->diffuse_depth ? d : 0.0f);
     case NODE_PP_DIFFUSE_DEPTH:
       return float(p->diffuse_depth);
     case NODE_PP_GLOSSY_LENGTH:
-      return p->glossy_length +
-             ((p->last_label & LABEL_REFLECT) && !(p->last_label & LABEL_DIFFUSE) ? d : 0.0f);
+      return p->glossy_length + (p->glossy_depth ? d : 0.0f);
     case NODE_PP_GLOSSY_DEPTH:
       return float(p->glossy_depth);
     case NODE_PP_REFLECTION_LENGTH:

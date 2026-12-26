@@ -1452,6 +1452,7 @@ if(WITH_CYCLES)
     cycles_gaussian_surface_query
     cycles_photon_capture
     cycles_photon_transmission
+    cycles_photon_path_events
     cycles_photon_receiver
     cycles_photon_receiver_crossings
     cycles_photon_receiver_prisms

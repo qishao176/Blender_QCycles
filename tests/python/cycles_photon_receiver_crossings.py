@@ -155,6 +155,12 @@ threshold.operation = 'GREATER_THAN'
 filter_link = material_tree.links.new(threshold.outputs[0], second_gain)
 for output, minimum, expected in (
         ('Is Singular Ray', .5, 1),
+        ('Is Glossy Ray', .5, 1),
+        ('Is Diffuse Ray', .5, 0),
+        ('Is Transparent Ray', .5, 1),
+        ('Is Transmission Ray', .5, 0),
+        ('Glossy Depth', .5, 1),
+        ('Glossy Length', 3.49, 1),
         ('Reflection Length', 3.49, 1),
         ('Photon Ray Length', 6.49, 1),
         ('Transmission Length', .001, 0),

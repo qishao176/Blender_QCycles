@@ -4503,6 +4503,10 @@ NODE_DEFINE(PhotonPathNode)
   NodeType *type = NodeType::add("photon_path", create, NodeType::SHADER);
   SOCKET_OUT_FLOAT(is_camera_ray, "Is Camera Ray");
   SOCKET_OUT_FLOAT(is_photon_ray, "Is Photon Ray");
+  SOCKET_OUT_FLOAT(is_diffuse_ray, "Is Diffuse Ray");
+  SOCKET_OUT_FLOAT(is_glossy_ray, "Is Glossy Ray");
+  SOCKET_OUT_FLOAT(is_transparent_ray, "Is Transparent Ray");
+  SOCKET_OUT_FLOAT(is_transmission_ray, "Is Transmission Ray");
   SOCKET_OUT_FLOAT(is_singular_ray, "Is Singular Ray");
   SOCKET_OUT_FLOAT(photon_ray_length, "Photon Ray Length");
   SOCKET_OUT_FLOAT(photon_depth, "Photon Depth");
@@ -4551,7 +4555,11 @@ void PhotonPathNode::compile(SVMCompiler &compiler)
                          "Volume Depth",
                          "Volume Layers",
                          "Portal Depth",
-                         "Is Photon Receiver Evaluation"};
+                         "Is Photon Receiver Evaluation",
+                         "Is Diffuse Ray",
+                         "Is Glossy Ray",
+                         "Is Transparent Ray",
+                         "Is Transmission Ray"};
   for (uint i = 0; i < std::size(names); ++i) {
     if (!output(names[i])->links.empty()) {
       compiler.add_node(this,

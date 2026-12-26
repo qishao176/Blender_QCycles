@@ -102,7 +102,8 @@ def main(args):
     links.new(photon.outputs['Is Photon Ray'], mix_color.inputs[0])
     links.new(mix_color.outputs[0], bsdf.inputs['Color'])
     controlled_color = mix_color.inputs[2]
-    expected = {'Is Photon Ray', 'Is Singular Ray', 'Photon Ray Length', 'Photon Depth',
+    expected = {'Is Photon Ray', 'Is Singular Ray', 'Is Diffuse Ray', 'Is Glossy Ray',
+                'Is Transparent Ray', 'Is Transmission Ray', 'Photon Ray Length', 'Photon Depth',
                 'Diffuse Length', 'Diffuse Depth', 'Glossy Length', 'Glossy Depth',
                 'Reflection Length', 'Reflection Depth', 'Transmission Length',
                 'Transmission Depth', 'Volume Length', 'Volume Depth', 'Volume Layers',
@@ -179,6 +180,9 @@ def main(args):
     mat = receiver.active_material
     node = mat.node_tree.nodes.new('ShaderNodePhotonPath')
     for name, socket in (('CameraFlag', 'Is Camera Ray'), ('PhotonFlag', 'Is Photon Ray'),
+                         ('GlossyPhoton', 'Is Glossy Ray'), ('DiffusePhoton', 'Is Diffuse Ray'),
+                         ('TransparentPhoton', 'Is Transparent Ray'),
+                         ('TransmittedPhoton', 'Is Transmission Ray'),
                          ('ReceiverFlag', 'Is Photon Receiver Evaluation')):
         aov = layer.aovs.add()
         aov.name = name
@@ -190,6 +194,10 @@ def main(args):
     values = take('native_aov')
     assert values['CameraFlag'].max() > .99
     assert np.max(np.abs(values['PhotonFlag'])) == 0
+    assert np.max(np.abs(values['GlossyPhoton'])) == 0
+    assert np.max(np.abs(values['DiffusePhoton'])) == 0
+    assert np.max(np.abs(values['TransparentPhoton'])) == 0
+    assert np.max(np.abs(values['TransmittedPhoton'])) == 0
     assert np.max(np.abs(values['ReceiverFlag'])) == 0
 
     # Photon split channels must survive compact full-image rendering and merging.

@@ -149,28 +149,6 @@ ccl_device_inline float vcm_point_intensity(KernelGlobals kg,
       spot_light_attenuation(&light->spot, spot_light_to_local(kg, light, direction)) : 1.0f);
 }
 
-/* Advance only after the actual light-side scattering event. At the next vertex the
- * shader adds the final segment from origin, just like the photon caustics integrator. */
-ccl_device_inline void vcm_photon_bounce(PhotonShaderPath &path, const float3 P, const int label)
-{
-  photon_shader_path_advance(&path, distance(path.origin, P));
-  path.origin = P;
-  path.depth++;
-  path.last_label = label;
-  if (label & LABEL_REFLECT) {
-    path.reflection_depth++;
-    if (label & LABEL_DIFFUSE) {
-      path.diffuse_depth++;
-    }
-    else {
-      path.glossy_depth++;
-    }
-  }
-  else if (label & LABEL_TRANSMIT) {
-    path.transmission_depth++;
-  }
-}
-
 ccl_device_inline bool vcm_eval_surface(KernelGlobals kg, IntegratorState state,
                                         ccl_private ShaderData *sd, const Ray *ray,
                                         const Intersection *hit, const float wavelength,
@@ -204,7 +182,8 @@ ccl_device_inline bool vcm_eval_surface(KernelGlobals kg, IntegratorState state,
 
 ccl_device_inline int vcm_native_bounce(KernelGlobals kg, ccl_private ShaderData *sd,
                                         float3 random, const bool importance, float3 *wo,
-                                        Spectrum *beta, float *sample_pdf = nullptr)
+                                        Spectrum *beta, float *sample_pdf = nullptr,
+                                        PhotonShaderPath *photon = nullptr)
 {
   if (!sd->num_closure) {
     return LABEL_NONE;
@@ -231,6 +210,9 @@ ccl_device_inline int vcm_native_bounce(KernelGlobals kg, ccl_private ShaderData
   }
   else if (label & LABEL_TRANSMIT) {
     *beta /= sqr(eta);
+  }
+  if (photon) {
+    photon_shader_path_bounce(*photon, sd->P, label, sampled_roughness);
   }
   return label;
 }
@@ -275,7 +257,8 @@ ccl_device void vcm_trace_specular_prefix(KernelGlobals kg, IntegratorState stat
     v.u = hit.u;
     v.v = hit.v;
     float3 wo = zero_float3();
-    const int label = vcm_native_bounce(kg, &sd, lcg_step_float3(rng), true, &wo, &power);
+    const int label = vcm_native_bounce(
+        kg, &sd, lcg_step_float3(rng), true, &wo, &power, nullptr, &photon);
     v.label = (label & LABEL_SINGULAR) | (k && (sd.runtime_flag & SR_BSDF_HAS_EVAL) ?
                                           VCM_VERTEX_RECEIVER : 0) |
               (spectral ? VCM_VERTEX_SPECTRAL : 0);
@@ -292,7 +275,6 @@ ccl_device void vcm_trace_specular_prefix(KernelGlobals kg, IntegratorState stat
       path.status = VCM_PATH_ABSORBED;
       return;
     }
-    vcm_photon_bounce(photon, sd.P, label);
     ray.D = wo;
     ray.P = vcm_scattered_origin(&sd, wo);
     ray.self.object = sd.object;
@@ -519,7 +501,7 @@ ccl_device void integrator_vcm_emit(KernelGlobals kg,
       path.status = VCM_PATH_ABSORBED;
       return;
     }
-    vcm_photon_bounce(photon, sd.P, vertex.label);
+    photon_shader_path_bounce(photon, sd.P, vertex.label);
     ray.D = vertex.outgoing;
     ray.P = vcm_scattered_origin(&sd, ray.D);
     ray.self.object = sd.object;

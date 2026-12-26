@@ -1086,7 +1086,7 @@ ccl_device void connect_path(KernelGlobals kg,
       const float3 incoming = v.incoming;
       l.incident_projection = double(dot(l.ns, incoming)) / double(dot(l.n, incoming));
     }
-    vcm_photon_bounce(photon, l.p, v.label);
+    photon_shader_path_bounce(photon, l.p, v.label);
     lights.push_back(l);
     if (l.delta) {
       continue;

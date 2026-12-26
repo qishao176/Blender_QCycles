@@ -526,13 +526,25 @@ static PyObject *prewarm_optix_cache_func(PyObject * /*self*/, PyObject *args)
 {
   const char *device_id;
   int cpu_threads = -2;
-  if (!PyArg_ParseTuple(args, "s|i:prewarm_optix_cache", &device_id, &cpu_threads)) {
+  OptiXPrewarmOptions options;
+  const char *method = "ALL";
+  const char *shading = "ALL";
+  if (!PyArg_ParseTuple(args,
+                        "s|iiss:prewarm_optix_cache",
+                        &device_id,
+                        &cpu_threads,
+                        &options.geometry_profile,
+                        &method,
+                        &shading))
+  {
     return nullptr;
   }
+  options.method = method;
+  options.shading = shading;
   string error;
   Py_BEGIN_ALLOW_THREADS;
   try {
-    error = device_optix_prewarm_cache(device_id, cpu_threads);
+    error = device_optix_prewarm_cache(device_id, cpu_threads, options);
   }
   catch (const std::exception &e) {
     Py_BLOCK_THREADS;

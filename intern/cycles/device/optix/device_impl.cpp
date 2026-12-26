@@ -5,6 +5,7 @@
 
 #ifdef WITH_OPTIX
 
+#  include "device/optix/device.h"
 #  include "device/optix/device_impl.h"
 #  include "device/optix/queue.h"
 
@@ -423,7 +424,7 @@ static bool prewarm_cuda_cache_writable(string &directory)
   return OIIO::Filesystem::remove(probe) && written && closed;
 }
 
-bool OptiXDevice::prewarm_cache()
+bool OptiXDevice::prewarm_cache(const OptiXPrewarmOptions &options)
 {
   const CUDAContextScope scope(this);
   int cache_enabled = 0;
@@ -465,8 +466,13 @@ bool OptiXDevice::prewarm_cache()
   /* Each shading profile needs a distinct MNEE, photon and LT pipeline. Ordinary
    * path tracing needs only the intersection and standalone shading pipelines
    * already built by these profiles. Never link multiple estimators together. */
-  constexpr uint64_t methods[] = {
-      KERNEL_FEATURE_MNEE, KERNEL_FEATURE_PHOTON_CAUSTICS, KERNEL_FEATURE_LIGHT_TRACING};
+  struct Variant {
+    const char *name;
+    uint64_t features;
+  };
+  constexpr Variant methods[] = {{"MNEE", KERNEL_FEATURE_MNEE},
+                                 {"PHOTON", KERNEL_FEATURE_PHOTON_CAUSTICS},
+                                 {"LIGHT_TRACING", KERNEL_FEATURE_LIGHT_TRACING}};
   bool bundled = true;
   for (const char *name : {"kernel_optix",
                            "kernel_optix_mnee",
@@ -476,10 +482,14 @@ bool OptiXDevice::prewarm_cache()
   {
     bundled &= path_is_file(path_get(string("lib/") + name + ".ptx.zst"));
   }
-  constexpr uint64_t shading_modes[] = {
-      KERNEL_FEATURE_NODE_RAYTRACE, KERNEL_FEATURE_SUBSURFACE, 0};
+  constexpr Variant shading_modes[] = {{"RAYTRACE", KERNEL_FEATURE_NODE_RAYTRACE},
+                                       {"SUBSURFACE", KERNEL_FEATURE_SUBSURFACE},
+                                       {"SVM", 0}};
   constexpr uint subsets = 1u << std::size(geometry_bits);
   constexpr uint geometry_count = subsets * std::size(custom_layouts);
+  const bool all_geometry = options.geometry_profile == 0;
+  const bool full = all_geometry && options.method == "ALL" && options.shading == "ALL";
+  bool loaded = false;
   uint profile = 0;
   for (uint subset = 0; subset < subsets; ++subset) {
     uint64_t base = KERNEL_FEATURE_PATH_TRACING;
@@ -490,17 +500,32 @@ bool OptiXDevice::prewarm_cache()
     }
     for (const uint64_t layout : custom_layouts) {
       ++profile;
+      if (!all_geometry && options.geometry_profile != int(profile)) {
+        continue;
+      }
       LOG_INFO_IMPORTANT << "OptiX cache warm-up on " << info.description << ": geometry profile "
                          << profile << "/" << geometry_count;
       /* Start a new module set whenever the primitive flags change. Only bundled
        * PTX is independent of the exact feature mask used by runtime NVCC. */
-      ModuleLoad mode = bundled && (layout & KERNEL_FEATURE_POINTCLOUD) ? ModuleLoad::Reuse :
-                                                                        ModuleLoad::Prewarm;
-      for (const uint64_t shading : shading_modes) {
-        for (const uint64_t method : methods) {
-          if (!load_kernels(base | layout | shading | method, mode)) {
+      /* A single point-cloud profile has no preceding module set to reuse. */
+      ModuleLoad mode = bundled && all_geometry && (layout & KERNEL_FEATURE_POINTCLOUD) ?
+                            ModuleLoad::Reuse :
+                            ModuleLoad::Prewarm;
+      for (const Variant &shading : shading_modes) {
+        if (options.shading != "ALL" && options.shading != shading.name) {
+          continue;
+        }
+        for (const Variant &method : methods) {
+          if (options.method != "ALL" && options.method != method.name) {
+            continue;
+          }
+          if (!full) {
+            LOG_INFO_IMPORTANT << "OptiX cache warm-up: " << method.name << ", " << shading.name;
+          }
+          if (!load_kernels(base | layout | shading.features | method.features, mode)) {
             return false;
           }
+          loaded = true;
           if (bundled) {
             mode = ModuleLoad::Reuse;
           }
@@ -508,7 +533,11 @@ bool OptiXDevice::prewarm_cache()
       }
     }
   }
-  return prewarm_denoisers();
+  if (!loaded) {
+    set_error("No matching OptiX geometry, shading and caustics profile.");
+    return false;
+  }
+  return !full || prewarm_denoisers();
 }
 
 bool OptiXDevice::load_kernels(const uint64_t kernel_features)

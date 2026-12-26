@@ -20,6 +20,10 @@ void node_photon_capture(float capture_gain,
 void node_photon_path(const ShadingData &sd,
                       float &is_photon_ray,
                       float &is_singular_ray,
+                      float &is_diffuse_ray,
+                      float &is_glossy_ray,
+                      float &is_transparent_ray,
+                      float &is_transmission_ray,
                       float &photon_ray_length,
                       float &photon_depth,
                       float &diffuse_length,
@@ -40,6 +44,10 @@ void node_photon_path(const ShadingData &sd,
   /* EEVEE has no light-side photon tracing. */
   is_photon_ray = 0.0f;
   is_singular_ray = 0.0f;
+  is_diffuse_ray = 0.0f;
+  is_glossy_ray = 0.0f;
+  is_transparent_ray = 0.0f;
+  is_transmission_ray = 0.0f;
   photon_ray_length = 0.0f;
   photon_depth = 0.0f;
   diffuse_length = 0.0f;

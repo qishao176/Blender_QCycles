@@ -1040,10 +1040,11 @@ ccl_device_inline bool osl_shared_get_background_attribute(KernelGlobals kg,
 #endif
 
   if (name == DeviceStrings::u_photon_path) {
-    /* Existing OSL shaders can continue to request the original 16 path values. */
+    /* Older shaders request the prefix before receiver evaluation or ray classes. */
     const int length = type.arraylen;
     if (type.basetype != TypeDesc::FLOAT || type.aggregate != TypeDesc::SCALAR ||
-        (length != NODE_PP_NUM_OUTPUTS && length != NODE_PP_IS_RECEIVER_EVALUATION))
+        (length != NODE_PP_NUM_OUTPUTS && length != NODE_PP_IS_TRANSPARENT &&
+         length != NODE_PP_IS_DIFFUSE && length != NODE_PP_IS_RECEIVER_EVALUATION))
     {
       return false;
     }

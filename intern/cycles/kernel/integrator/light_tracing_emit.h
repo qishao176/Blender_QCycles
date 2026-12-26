@@ -63,28 +63,6 @@ ccl_device_inline float lt_point_intensity(KernelGlobals kg,
               1.0f);
 }
 
-/* Advance only after the actual light-side scattering event. At the next vertex the
- * shader adds the final segment from origin, just like the photon caustics integrator. */
-ccl_device_inline void lt_photon_bounce(PhotonShaderPath &path, const float3 P, const int label)
-{
-  photon_shader_path_advance(&path, distance(path.origin, P));
-  path.origin = P;
-  path.depth++;
-  path.last_label = label;
-  if (label & LABEL_REFLECT) {
-    path.reflection_depth++;
-    if (label & LABEL_DIFFUSE) {
-      path.diffuse_depth++;
-    }
-    else {
-      path.glossy_depth++;
-    }
-  }
-  else if (label & LABEL_TRANSMIT) {
-    path.transmission_depth++;
-  }
-}
-
 ccl_device_inline bool lt_eval_surface(KernelGlobals kg,
                                        IntegratorState state,
                                        ccl_private ShaderData *sd,
@@ -141,7 +119,8 @@ ccl_device_inline int lt_native_bounce(KernelGlobals kg,
                                        const bool importance,
                                        float3 *wo,
                                        Spectrum *beta,
-                                       float4 *sampled_surface = nullptr)
+                                       float4 *sampled_surface = nullptr,
+                                       PhotonShaderPath *photon = nullptr)
 {
   if (!sd->num_closure) {
     return LABEL_NONE;
@@ -168,6 +147,9 @@ ccl_device_inline int lt_native_bounce(KernelGlobals kg,
   }
   else if (label & LABEL_TRANSMIT) {
     *beta /= sqr(eta);
+  }
+  if (photon) {
+    photon_shader_path_bounce(*photon, sd->P, label, sampled_roughness);
   }
   return label;
 }
@@ -424,7 +406,8 @@ ccl_device void lt_trace_specular_prefix(KernelGlobals kg,
     v.u = hit.u;
     v.v = hit.v;
     float3 wo = zero_float3();
-    const int label = lt_native_bounce(kg, &sd, lcg_step_float3(rng), true, &wo, &power);
+    const int label = lt_native_bounce(
+        kg, &sd, lcg_step_float3(rng), true, &wo, &power, nullptr, &photon);
     const bool receiver = k && light_tracing_receiver(&sd);
     v.label = (label & (LABEL_SINGULAR | LABEL_REFLECT | LABEL_TRANSMIT)) |
               (receiver ? LT_VERTEX_RECEIVER : 0) | (spectral ? LT_VERTEX_SPECTRAL : 0);
@@ -439,7 +422,6 @@ ccl_device void lt_trace_specular_prefix(KernelGlobals kg,
       path.status = LT_PATH_ABSORBED;
       return;
     }
-    lt_photon_bounce(photon, sd.P, label);
     ray.D = wo;
     ray.P = lt_scattered_origin(&sd, wo);
     ray.self.object = sd.object;

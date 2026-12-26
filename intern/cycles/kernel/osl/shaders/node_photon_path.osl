@@ -4,6 +4,10 @@
 
 shader node_photon_path(output float IsPhotonRay = 0.0,
                         output float IsSingularRay = 0.0,
+                        output float IsDiffuseRay = 0.0,
+                        output float IsGlossyRay = 0.0,
+                        output float IsTransparentRay = 0.0,
+                        output float IsTransmissionRay = 0.0,
                         output float PhotonRayLength = 0.0,
                         output float PhotonDepth = 0.0,
                         output float DiffuseLength = 0.0,
@@ -21,7 +25,7 @@ shader node_photon_path(output float IsPhotonRay = 0.0,
                         output float IsCameraRay = 0.0,
                         output float IsPhotonReceiverEvaluation = 0.0)
 {
-  float values[17] = {0};
+  float values[21] = {0};
   getattribute("photon:path", values);
   IsPhotonRay = values[0];
   IsSingularRay = values[1];
@@ -41,4 +45,8 @@ shader node_photon_path(output float IsPhotonRay = 0.0,
   PortalDepth = values[15];
   IsCameraRay = IsPhotonRay ? 0.0 : raytype("camera");
   IsPhotonReceiverEvaluation = values[16];
+  IsDiffuseRay = values[17];
+  IsGlossyRay = values[18];
+  IsTransparentRay = values[19];
+  IsTransmissionRay = values[20];
 }

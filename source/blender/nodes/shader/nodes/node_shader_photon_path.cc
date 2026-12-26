@@ -12,18 +12,27 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("QCycles: True during light-side photon tracing");
   b.add_output<decl::Float>("Is Singular Ray"_ustr)
       .description("QCycles: True after a perfect reflection or refraction");
+  b.add_output<decl::Float>("Is Diffuse Ray"_ustr)
+      .description("QCycles: Last photon scatter was diffuse or rough, including rough refraction");
+  b.add_output<decl::Float>("Is Glossy Ray"_ustr)
+      .description("QCycles: Last photon scatter was a mirror reflection");
+  b.add_output<decl::Float>("Is Transparent Ray"_ustr)
+      .description("QCycles: Last photon interaction was a straight transparent crossing");
+  b.add_output<decl::Float>("Is Transmission Ray"_ustr)
+      .description("QCycles: Last photon interaction was a smooth or rough refraction");
   b.add_output<decl::Float>("Photon Ray Length"_ustr)
       .description("QCycles: Total photon travel distance, excluding portal jumps");
   b.add_output<decl::Float>("Photon Depth"_ustr)
       .description("QCycles: Number of completed scattering events, excluding portals");
   b.add_output<decl::Float>("Diffuse Length"_ustr)
-      .description("QCycles: Distance traveled after diffuse reflections");
+      .description("QCycles: Total distance after diffuse or rough scattering, including rough "
+                   "refraction");
   b.add_output<decl::Float>("Diffuse Depth"_ustr)
-      .description("QCycles: Number of diffuse reflections");
+      .description("QCycles: Consecutive diffuse or rough photon scatters");
   b.add_output<decl::Float>("Glossy Length"_ustr)
-      .description("QCycles: Distance traveled after glossy or mirror reflections");
+      .description("QCycles: Total distance after mirror reflections");
   b.add_output<decl::Float>("Glossy Depth"_ustr)
-      .description("QCycles: Number of glossy or mirror reflections");
+      .description("QCycles: Consecutive mirror reflections of the photon");
   b.add_output<decl::Float>("Reflection Length"_ustr)
       .description("QCycles: Distance traveled after all types of reflection");
   b.add_output<decl::Float>("Reflection Depth"_ustr)

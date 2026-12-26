@@ -17,6 +17,7 @@ CCL_NAMESPACE_BEGIN
 
 class BVHOptiX;
 struct KernelParamsOptiX;
+struct OptiXPrewarmOptions;
 
 /* List of OptiX program groups. */
 enum {
@@ -148,7 +149,7 @@ class OptiXDevice : public CUDADevice {
                            const char *label = nullptr);
 
   bool load_kernels(uint64_t kernel_features) override;
-  bool prewarm_cache();
+  bool prewarm_cache(const OptiXPrewarmOptions &options);
   OptixResult create_denoiser(bool albedo, bool normal, bool temporal, bool upscale,
                               OptixDenoiser *denoiser) const;
 

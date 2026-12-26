@@ -129,6 +129,10 @@ class NODE_MT_shader_node_input_base(node_add_menu.NodeMenu):
             [
                 "Is Photon Ray",
                 "Is Singular Ray",
+                "Is Diffuse Ray",
+                "Is Glossy Ray",
+                "Is Transparent Ray",
+                "Is Transmission Ray",
                 "Photon Ray Length",
                 "Photon Depth",
                 "Diffuse Length",
