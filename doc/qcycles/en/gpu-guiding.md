@@ -12,6 +12,10 @@ An area light sits behind a baffle. Light enters the room through a narrow openi
 
 **Example** · [07-guiding.blend](../examples/07-guiding.blend) has `512` samples and `128` training samples. Enable CUDA or OptiX, turn guiding off for a baseline render, then turn it on and compare the dark wall between the two blocks.
 
+![Render with GPU Surface Path Guiding off and on. Keep 128 training samples and compare the grain on the wall between the blocks.](../figures/lesson-07-en.png)
+
+*07 · The screenshot shows guiding enabled. Use the checkbox at arrow 1 to render once with guiding off and once with it on. Use `512` total samples for each render. Keep `128` training samples and a probability of `0.5` when enabled. Compare grain at arrow 3 and total render time.*
+
 1. In **Preferences → System → Cycles Render Devices**, choose **OptiX** or **CUDA** and enable your GPU. Return to Render Properties and choose **Cycles** and **GPU Compute**.
 2. Under **Sampling**, expand **GPU Surface Path Guiding** and enable its header switch. Start with **Training Samples** at `128` and **GPU Guiding Probability** at `0.5`.
 3. Choose a noisy, indirectly lit region and a cleaner area receiving direct light. Disable denoising and the adaptive noise threshold for the first comparison. Render the same fixed sample count with guiding off and on.

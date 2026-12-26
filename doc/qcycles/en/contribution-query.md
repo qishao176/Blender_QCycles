@@ -10,7 +10,11 @@ If a highlight is too bright and you do not know which light to adjust, Contribu
 
 ## Start with a highlight
 
-**Example** · Open [05-query.blend](../examples/05-query.blend) and press `F12`. Select the warm spot on the left and the cool spot on the right separately. The leading lights should be `Left` and `Right` respectively, each followed by diffuse scattering on `Bounce Card` and glossy reflection on `Mirror`. The illustration below uses a different card with a mixed shader to show how one light can produce two rows.
+**Example** · Open [05-query.blend](../examples/05-query.blend) and press `F12`. Select the warm spot on the left and the cool spot on the right separately. The leading lights should be `Left` and `Right` respectively, each followed by diffuse scattering on `Bounce Card` and glossy reflection on `Mirror`.
+
+![Click Sampling Region in Contribution Query and draw separate boxes over the orange and blue spots to identify each light.](../figures/lesson-05-en.png)
+
+*05 · Press `N` over the render and open Contribution Query. The two outlines show where to sample. Draw one box at a time. Click Sampling Region, box the orange spot and wait for the results before repeating on blue. Click Start Query if prompted.*
 
 1. Set the 3D Viewport to **Rendered** and open an LPE Node Editor beside it. Alternatively, press `F12` and select **Render Result** and the desired view layer in the Image Editor. If a multilayer `Composite` leaves the query layer ambiguous, select a specific view layer first.
 2. Press `N` and open **Contribution Query**. Both editors share the selection and results. Start with **Detailed Paths**, `256` samples and `6` results.
@@ -20,7 +24,7 @@ If a highlight is too bright and you do not know which light to adjust, Contribu
 
 ![Local query results showing two paths through a white card and a mirror, with glossy and diffuse scattering on the card](../figures/query-en.png)
 
-*Panel illustration based on a CPU render. Both rows start at the left light and reach the camera via the mirror. Glossy scattering on the card accounts for 60.59% and diffuse scattering for 39.41%. To reduce the concentrated highlight on the card, inspect the first row’s glossy path.*
+*This panel illustration uses a CPU render of a different card with a mixed shader. Both rows start at the left light and reach the camera via the mirror. Glossy scattering on the card accounts for 60.59% and diffuse scattering for 39.41%. To reduce the concentrated highlight on the card, inspect the first row’s glossy path.*
 
 ## Sampling and ranking
 

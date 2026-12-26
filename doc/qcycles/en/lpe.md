@@ -100,7 +100,13 @@ New Output nodes default to **Render Only**. Set an Output to **Always** to keep
 
 ### Dim the key by one stop
 
-Open the [three-light studio](../examples/02-live-lighting.blend), switch to the **Light Paths** workspace and press `Home` over the node editor. The example has the following connections. To build it yourself, select a light object in **Input → Light** and connect **Total Light** to the edit chain. Connect the corresponding Light Edit output to Output if you want an isolated pass.
+Open the [three-light studio](../examples/02-live-lighting.blend), switch to the **Light Paths** workspace and press `Home` over the node editor. The nodes are already connected. Point at the node labeled `Key - try Exposure -1` and scroll up to zoom in.
+
+![Set Exposure to -1 on Light Override, watch the left ball darken, then restore 0 and click the color swatch.](../figures/lesson-02-en.png)
+
+*02 · Press `Z` in the 3D Viewport and choose Rendered. The screenshot shows the starting light. Double-click `0.000` at arrow 1, type `-1` and press Enter. Once the left ball darkens, restore `0` and try the swatch at arrow 3. Leave Apply untouched while experimenting.*
+
+To build the setup yourself, select a light object in **Input → Light** and connect **Total Light** to the edit chain. Connect the corresponding Light Edit output to Output if you want an isolated pass.
 
 ```text
 Light (Key)  → Total Light → Light Override → Light Edit · Key → Output · Key

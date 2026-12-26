@@ -18,6 +18,10 @@ A curved surface can concentrate reflected light into a bright line. Glass can f
 
 **Example** · [03a-glass.blend](../examples/03a-glass.blend) uses CPU and Photon with `LPE_KeyPhoton` and `LPE_KeyAll` connected. Enable an NVIDIA GPU and select GPU Compute before switching to LT.
 
+![Render with Photon, switch to GPU Compute and Light Tracing, then compare the spot in the glass ball’s shadow.](../figures/lesson-03a-en.png)
+
+*03A · The screenshot shows Photon. You can do step 1 on CPU. With a CUDA or OptiX GPU enabled, choose GPU Compute at arrow 2, then Light Tracing at arrow 1. Compare the area at arrow 3 in the `Caustics` pass of each render.*
+
 Start with an empty scene. Dimensions use default scene units and positions are world coordinates. With existing geometry, start at step 2.
 
 1. **Set up the shot.** Put a diffuse plane of side length `12` at the origin. At `(0, 0, 1)`, add a smooth-shaded UV sphere of radius `0.6`. Give it a white **Glass BSDF** with Roughness `0` and IOR `1.5`. Place a `620 W` point light of radius `0` at `(-2.3, -0.65, 4)`. Set world strength to `0`. Aim a `68 mm` perspective camera from `(1.1, -6.6, 3.9)` at `(0.25, 0, 0.55)`.
@@ -241,7 +245,11 @@ Connect the original surface shader and the node’s **Shader** output to **Add 
 
 ### Inspect a beam with a transparent probe
 
-**Example** · Open [03b-photon-probe.blend](../examples/03b-photon-probe.blend) and inspect the `Probe` material in the Shading workspace. Press `F12` and compare `LPE_Probe` with `LPE_Floor`. You can jump straight to step 4.
+**Example** · Open [03b-photon-probe.blend](../examples/03b-photon-probe.blend) and inspect the `Probe` material in the Shading workspace. Press `Home` over the Shader Editor to see all nodes, then scroll up over Photon Capture / Transmission to zoom in. Press `F12` and compare `LPE_Probe` with `LPE_Floor`. You can jump straight to step 4.
+
+![Set Capture Gain to 0, leave Photon Transmittance at 1 and render again to keep only the lower spot on the floor.](../figures/lesson-03b-en.png)
+
+*03B · Both values start at `1`. Arrow 3 points to the spot on the probe. The cooler spot just below and to the right is on the floor. Change only Capture Gain to `0` and press `F12`. The upper spot should disappear.*
 
 Place a thin plane between the sphere and floor. The camera should see through it while the plane records the photon distribution at that height.
 

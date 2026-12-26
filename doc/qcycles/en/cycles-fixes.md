@@ -14,6 +14,10 @@ A headlight moves with the car, yet the light on the bumper stretches into a str
 
 **Example** · [01a-motion.blend](../examples/01a-motion.blend) opens on frame 2. Press `F12` for a reference, then turn off only Correct Photon Motion Blur.
 
+![Keep Motion Blur on, uncheck Correct Photon Motion Blur and render frame 2 again to compare the width of the bright spot.](../figures/lesson-01a-en.png)
+
+*01A · The screenshot shows the correction on. Leave Motion Blur and Use Relative Motion Blur checked. Clear only the box at arrow 2, press `F12` again and look for a horizontal streak at arrow 3.*
+
 **Location** · Render Properties → Motion Blur · View Layer Properties → Filter → Motion Blur
 
 Lights, objects and the camera can all move while the shutter is open. When the camera moves with the car, a headlight fixed to the body stays almost still in the frame while the road moves past. Relative motion correction evaluates the light transform at the sample time and accounts for the pivot of a rigid mount and the endpoints of the shutter curve. Parts of the shot that move relative to the camera still blur.
@@ -50,6 +54,10 @@ Lights, objects and the camera can all move while the shutter is open. When the 
 ## Far Origin Precision
 
 **Example** · [01b-far-origin.blend](../examples/01b-far-origin.blend) already places the entire rig far from the origin. Keep CPU rendering enabled and toggle the fix to compare the disk of light.
+
+![Toggle Far Origin Precision in Light Paths, render each time and check the rim of the white disk.](../figures/lesson-01b-en.png)
+
+*01B · The screenshot shows the fix enabled. With the box at arrow 2 unchecked, the edge can break up or the entire disk can vanish. Check the box and press `F12` again to compare the same area.*
 
 **Location** · Render Properties → Light Paths → Far Origin Precision
 

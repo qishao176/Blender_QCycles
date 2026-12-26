@@ -20,6 +20,10 @@ A flat image gives one composited color per pixel. Deep EXR can store several sa
 
 **Example** · Save [04-deep-exr.blend](../examples/04-deep-exr.blend) in a writable folder. Press `Home` in the Compositing workspace to inspect the connections. On frame 1, `F12` writes `//deep/occlusion_0001.exr` and `//deep/contribution_0001.exr`. Rendering again replaces those files. The prefix `//` refers to the folder containing the blend file.
 
+![Both File Output nodes use the deep folder. Keep Occlusion Deep above and Contribution Deep below, then press F12 for two EXRs.](../figures/lesson-04-en.png)
+
+*04 · Both outputs are already connected. Check the folder at arrow 1 and the two modes at arrows 2 and 3. Press `F12`, then look in the `deep` folder beside your scene for both files. The image on the left is the flat render preview.*
+
 In a scene with fog, enable the required passes on the active view layer. You can also start with the [glass sphere](caustics.md#glass-sphere-on-a-floor) and the [KeyPhoton path](lpe.md#isolate-photons-from-one-light) to check the caustic on the floor first.
 
 1. In the compositor, create or open the scene’s render node tree. Add **Render Layers**, choose the scene and view layer, and keep the full image connected to the group output.

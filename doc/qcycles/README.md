@@ -4,7 +4,7 @@
 
 这本手册介绍 QCycles 新增的渲染功能和可选修正。每页从界面位置和操作步骤开始，随后列出参数、相互影响和排错方法。括号内的英文可用于核对界面。默认值指新场景中的属性初值，旧文件、启动文件和预设可能保留其他值。
 
-[下载示例文件](#示例文件) · [实时灯光编辑](lpe.md#实时灯光编辑)
+[示例下载与操作图](#示例文件) · [实时灯光编辑](lpe.md#实时灯光编辑)
 
 ## 目录
 
@@ -22,17 +22,21 @@
 
 在 GitHub 打开下表中的文件，选择 **Download raw file**，用 QCycles 5.3.1 打开下载的 `.blend`。每个文件都可以单独使用，无需外部素材、插件或脚本。进入 **Scripting（脚本）** 工作区，在文本编辑器中选择 `START HERE` 阅读英文练习。若打开文件时关闭了 **加载用户界面**，可自行将一个区域切换为文本编辑器或 LPE 节点编辑器。
 
-| 文件 | 练习 | 设备 |
-| --- | --- | --- |
-| [01a-motion.blend](examples/01a-motion.blend) | 在第 2 帧切换光子运动修正，比较阴影中亮斑的宽度。 | CPU |
-| [01b-far-origin.blend](examples/01b-far-origin.blend) | 切换远坐标精度修复，检查圆盘光斑。 | CPU |
-| [02-live-lighting.blend](examples/02-live-lighting.blend) | 在 [实时灯光编辑](lpe.md#实时灯光编辑) 中单独调暗暖色主光，检查三个 LPE 通道。 | CPU |
-| [03a-glass.blend](examples/03a-glass.blend) | 对比光子和 LT，查看 `Caustics` 与 `LPE_KeyPhoton`。 | 默认 CPU，LT 需 CUDA 或 OptiX |
-| [03b-photon-probe.blend](examples/03b-photon-probe.blend) | 调节透明测量片的捕获和透过量，比较测量片与地面的光照。 | CPU |
-| [04-deep-exr.blend](examples/04-deep-exr.blend) | 从同一个渲染层输出遮挡与贡献两份 Deep EXR。 | 单设备 CPU |
-| [05-query.blend](examples/05-query.blend) | 在镜中分别框选暖色和冷色亮斑，找出各自的灯光。 | CPU |
-| [06-dlss.blend](examples/06-dlss.blend) | 比较导航和静止预览，检查通道并渲染三帧动画。 | 支持 DLSS 的 NVIDIA 显卡 |
-| [07-guiding.blend](examples/07-guiding.blend) | 在挡板遮挡的房间中对照引导开关、采样数和耗时。 | CUDA 或 OptiX |
+**跟着图做**　点表中的“看大图”，按图底部的 1、2、3 依次操作。数字与同色箭头一一对应。点“练习”栏里的链接，可以跳到图文教程。截图把结果和控件排在一起，打开文件后可以保留原来的窗口布局。属性面板中变暗的选项是搜索时未匹配的项目。要找开关，可在属性编辑器顶部的放大镜旁输入开关名称。
+
+**比较两次渲染**　按 `F12` 渲染，等画面完成。要保留第一张，在渲染结果顶部把“槽 1”切换到“槽 2”，按 `Esc` 返回场景。改完设置再按 `F12`，切换两个槽查看差别。
+
+| 文件 | 操作图 | 练习 | 设备 |
+| --- | --- | --- | --- |
+| [01a-motion.blend](examples/01a-motion.blend) | [看大图](figures/lesson-01a-zh.png) | 在第 2 帧切换[光子运动修正](cycles-fixes.md#相对运动模糊)，比较阴影中亮斑的宽度。 | CPU |
+| [01b-far-origin.blend](examples/01b-far-origin.blend) | [看大图](figures/lesson-01b-zh.png) | 切换[远坐标精度修复](cycles-fixes.md#远坐标精度修复)，检查圆盘光斑。 | CPU |
+| [02-live-lighting.blend](examples/02-live-lighting.blend) | [看大图](figures/lesson-02-zh.png) | 在 [实时灯光编辑](lpe.md#把主光降低一档) 中单独调暗暖色主光，检查三个 LPE 通道。 | CPU |
+| [03a-glass.blend](examples/03a-glass.blend) | [看大图](figures/lesson-03a-zh.png) | 对比[光子和 LT](caustics.md#玻璃球与地面)，查看 `Caustics` 与 `LPE_KeyPhoton`。 | 默认 CPU，LT 需 CUDA 或 OptiX |
+| [03b-photon-probe.blend](examples/03b-photon-probe.blend) | [看大图](figures/lesson-03b-zh.png) | 调节[透明测量片](caustics.md#用透明测量片观察光束)的捕获和透过量，比较测量片与地面的光照。 | CPU |
+| [04-deep-exr.blend](examples/04-deep-exr.blend) | [看大图](figures/lesson-04-zh.png) | 从同一个渲染层输出[遮挡与贡献](deep-exr.md#分别交付遮挡和一束光)两份 Deep EXR。 | 单设备 CPU |
+| [05-query.blend](examples/05-query.blend) | [看大图](figures/lesson-05-zh.png) | 在镜中分别[框选暖色和冷色亮斑](contribution-query.md#从一个高光开始)，找出各自的灯光。 | CPU |
+| [06-dlss.blend](examples/06-dlss.blend) | [看大图](figures/lesson-06-zh.png) | 比较[导航和静止预览](dlss.md#启用之前)，检查通道并渲染三帧动画。 | 支持 DLSS 的 NVIDIA 显卡 |
+| [07-guiding.blend](examples/07-guiding.blend) | [看大图](figures/lesson-07-zh.png) | 在挡板遮挡的房间中对照[引导开关](gpu-guiding.md#快速设置)、采样数和耗时。 | CUDA 或 OptiX |
 
 **保存位置**　建议把示例下载到可写目录，另存副本后练习。Deep 示例按 `F12` 会向文件旁的 `deep` 文件夹写入两份 EXR。渲染动画会写入 `renders` 文件夹。再次渲染同一帧会覆盖同名输出。部分示例降低了分辨率或采样数，便于快速试调，画面颗粒可能与图例不同。
 

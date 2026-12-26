@@ -12,6 +12,10 @@ QCycles uses NVIDIA DLSS Ray Reconstruction for interactive previews and final r
 
 **Example** · [06-dlss.blend](../examples/06-dlss.blend) has progressive preview and final DLSS enabled. Select a compatible GPU, compare the moving and stationary views, then press `F12` to inspect `Noisy Image` and `Combined`. The three-frame exercise uses `8 → 4 → 4` samples when history is valid. `Ctrl F12` writes to the `renders` folder beside the file.
 
+![The upper density is 33.64% for a still viewport. Change only the lower render density from 65% to 100%, then press F12 to compare the reflection.](../figures/lesson-06-en.png)
+
+*06 · The upper `33.64%` applies when the viewport is still. The left image is a final render at the lower setting of `65%`. Change only that field to `100%`, press `F12` and inspect the edge of the white reflection at arrow 3.*
+
 1. Use a QCycles build that includes DLSS. In **Preferences → System → Cycles Render Devices**, choose OptiX or CUDA and enable a compatible NVIDIA GPU. In Render Properties, choose **Cycles → GPU Compute** and use Path Tracing.
 2. Expand the desired **Denoise** panel and enable the header switch. Explicitly set **Denoiser** to **DLSS**. Automatic selection does not specify DLSS.
 3. If a device is unavailable, check the GPU, driver and build. The viewport message in this version lists compute capability 7.5 and driver version 620 or later. The driver must also pass the Ray Reconstruction support check. VCM does not offer this mode.
