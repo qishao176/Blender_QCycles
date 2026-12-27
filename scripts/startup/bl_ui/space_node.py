@@ -465,7 +465,7 @@ def _qcycles_menu(layout, key, path, label):
     # Limit the context to this entry, including when search traverses the menu.
     row = layout.row()
     row.context_string_set("qx_path", "/".join([key, *path]))
-    row.menu("NODE_MT_qcycles", text=label, translate=False)
+    row.menu("NODE_MT_qcycles", text=iface_(label, "QX." + key), translate=False)
 
 
 def _qcycles_roots(layout, tree_type):
@@ -495,7 +495,8 @@ class NODE_MT_qcycles(Menu):
                         _qcycles_menu(self.layout, key, [*path, label], label)
                         seen.add(label)
                     continue
-                op = self.layout.operator("node.qcycles_add", text=node["label"], translate=False)
+                title = iface_(node["label"], "QX." + key)
+                op = self.layout.operator("node.qcycles_add", text=title, translate=False)
                 op.package, op.effect = key, node["id"]
 
 

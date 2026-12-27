@@ -8,6 +8,7 @@
 #include "BKE_global.hh"
 #include "BKE_mesh.hh"
 #include "BLI_listbase_iterator.hh"
+#include "BLT_translation.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_text_types.h"
 #include "NOD_qx.hh"
@@ -27,6 +28,7 @@ static void declare(NodeDeclarationBuilder &b)
   const bool detail = domain == qx_wire::MeshDetail;
   b.use_custom_socket_order();
   b.allow_any_socket_order();
+  b.add_default_layout();
   b.add_input<decl::Geometry>("Geometry"_ustr);
   b.add_output<decl::Geometry>("Geometry"_ustr).propagate_all_geometry().align_with_previous();
   b.add_input<decl::Bool>("Selection"_ustr)
@@ -61,7 +63,7 @@ static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
                                  false,
                                  &descriptor);
   if (!module || descriptor->mesh_domain != node.custom1) {
-    layout.label("Missing extension", ICON_ERROR);
+    layout.label(IFACE_("Missing extension"), ICON_ERROR);
   }
   if (program || node.id || node.custom1) {
     template_id(&layout, C, ptr, "source", "TEXT_OT_new", "TEXT_OT_open", nullptr);
@@ -206,8 +208,14 @@ static void execute(GeoNodeExecParams params)
     params.set_output("Geometry"_ustr, std::move(geometry));
     params.set_default_remaining_outputs();
   };
-  if (!scope || scope->failed || !(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
-    return fail("QCycles needs a trusted file and a stateless modifier");
+  if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
+    return fail("Script execution is disabled. Only reopen files you trust with Trusted Source enabled");
+  }
+  if (!scope) {
+    return fail("This node requires a stateless Geometry Nodes modifier");
+  }
+  if (scope->failed) {
+    return fail("An earlier node failed in this modifier");
   }
   const Depsgraph *graph = params.user_data()->call_data->modifier_data->depsgraph;
   if (graph && DEG_get_mode(graph) == DAG_EVAL_RENDER) {
@@ -294,7 +302,7 @@ static void execute(GeoNodeExecParams params)
       return reject("INVALID_BINDING: expected f@name, v@name, rf@name or rv@name");
     }
     if (!qx::fits_mesh(module, n, schema)) {
-      return fail("BUDGET_EXCEEDED");
+      return reject("BUDGET_EXCEEDED");
     }
     reference = params.extract_input<GeometrySet>("Reference"_ustr);
   }
@@ -302,7 +310,7 @@ static void execute(GeoNodeExecParams params)
     /* Keep Execute's original socket order and payload, including the zero-copy position view. */
     batch.attribute = params.extract_input<std::string>("Attribute"_ustr);
     if (!qx::fits(module, n, !batch.attribute.empty())) {
-      return fail("BUDGET_EXCEEDED");
+      return reject("BUDGET_EXCEEDED");
     }
     if (!batch.attribute.empty()) {
       if (batch.attribute.size() >= 64 || batch.attribute.find('\0') != std::string::npos) {

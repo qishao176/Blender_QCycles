@@ -10,7 +10,7 @@ import re
 import sys
 
 PROTOCOL = 1
-FEATURES = frozenset({"color_device_v1", "translate_v1"})
+FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -80,13 +80,36 @@ def _schedule_update():
         bpy.app.timers.register(_invalidate)
 
 
+def _translations(data, key):
+    """Only translate this package's existing display strings, never menu paths or host text."""
+    catalog = data.pop("translations", {})
+    _check(isinstance(catalog, dict), "translations")
+    labels = {data["menu_label"]}
+    for node in data["nodes"]:
+        labels.update(node["submenu"])
+        labels.add(node["label"])
+    result = {}
+    context = "QX." + key
+    for language, entries in catalog.items():
+        _check(re.fullmatch(r"[a-z]{2,3}(_[A-Za-z0-9]{2,8}){0,2}", language), "translation locale")
+        _check(isinstance(entries, dict) and entries.keys() <= labels and all(map(_label, entries.values())),
+               "unknown or invalid translated label")
+        messages = {(context, label): value for label, value in entries.items()}
+        # A user rename must not match another effect's translated title.
+        for node in data["nodes"]:
+            if node["label"] in entries:
+                messages[context + "." + node["id"], node["label"]] = entries[node["label"]]
+        result[language] = messages
+    return result
+
+
 def register_node_module(owner, filename):
     """Read nodes.json next to the extension's __init__.py. No executable paths from a .blend."""
     root = Path(filename).resolve(strict=True).parent
     descriptor = (root / "nodes.json").resolve(strict=True)
     _check(descriptor.parent == root and descriptor.stat().st_size <= 32768, "invalid manifest")
     data = json.loads(descriptor.read_text("utf8"), object_pairs_hook=_unique)
-    _check(set(data) - {"menu_label"} == {"id", "version", "protocol", "platform", "worker",
+    _check(set(data) - {"menu_label", "translations"} == {"id", "version", "protocol", "platform", "worker",
                          "dependencies", "nodes", "timeout_ms", "budget_mb"}, "descriptor fields")
     _check(type(data["protocol"]) is int and data["protocol"] == PROTOCOL, "UNSUPPORTED_PROTOCOL")
     _check(sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
@@ -130,15 +153,23 @@ def register_node_module(owner, filename):
         effects[node["id"]] = (kind, _COMPUTE.get(node.get("compute"), 0),
                               node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate")
     key = ident + "@" + data["version"]
+    messages = _translations(data, key)
+    import bpy
+    registered = False
     _check(_bpy._qx_install(key, str(exe), str(dep), [(k, *v) for k, v in effects.items()],
                             data["timeout_ms"], data["budget_mb"]), "registration or limits")
     try:
+        if messages:
+            bpy.app.translations.register("QX." + key, messages)
+            registered = True
         data["key"] = key
         _modules[owner] = data
         _schedule_update()
     except BaseException:
         _modules.pop(owner, None)
         _bpy._qx_remove(key)
+        if registered:
+            bpy.app.translations.unregister("QX." + key)
         raise
     return key
 
@@ -146,7 +177,9 @@ def register_node_module(owner, filename):
 def unregister_node_module(owner):
     data = _modules.pop(owner, None)
     if data:
+        import bpy
         _bpy._qx_remove(data["key"])
+        bpy.app.translations.unregister("QX." + data["key"])
         _schedule_update()
 
 

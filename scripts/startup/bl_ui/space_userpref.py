@@ -2477,32 +2477,51 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
         op = row.operator("wm.context_set_enum", text="Manage Add-ons", icon='PREFERENCES')
         op.data_path = "preferences.active_section"
         op.value = "ADDONS"
+        self.layout.label(text="Drop an extension ZIP into Blender and confirm installation", icon='INFO')
         packages = bpy.qcycles_nodes.packages()
         if not packages:
             self.layout.label(text="Enable a QCycles extension in Add-ons")
         for package in packages:
             box = self.layout.box()
-            info = bpy.qcycles_nodes.status(package["key"])
-            box.label(text=package["menu_label"], icon='PLUGIN', translate=False)
-            box.label(text=package["key"] + "   PID " + str(info["pid"]), translate=False)
+            key = package["key"]
+            context = "QX." + key
+            info = bpy.qcycles_nodes.status(key)
+            box.label(text=iface_(package["menu_label"], context), icon='PLUGIN', translate=False)
+            box.label(text=key + "   PID " + str(info["pid"]), translate=False)
+            effect, _, reason = info["message"].partition(" ")
+            active = ""
             for node in package["nodes"]:
-                editor = "Geometry" if node["tree"] == "GeometryNodeTree" else "Compositor"
-                path = " / ".join([*node["submenu"], node["label"]])
-                box.label(text=f"{editor}   {path}   ({node['template']})", translate=False)
-                if node["template"] == "color":
-                    box.label(text="Worker {}   GPU compositor {}   Gizmo {}".format(
-                        node["compute"], node["gpu_compositor"], node.get("gizmo", "none")), translate=False)
-            box.label(text="Dependencies " + str(package["dependencies"]), translate=False)
-            box.label(text="Generation {}   Requests {}   Last batch {} B".format(
+                editor = iface_("Geometry Nodes") if node["tree"] == "GeometryNodeTree" else iface_("Compositor")
+                title = iface_(node["label"], context)
+                if node["id"] == effect:
+                    active = title
+                path = " / ".join([*(iface_(item, context) for item in node["submenu"]), title])
+                box.label(text=f"{editor}   {path}", translate=False)
+                if node["template"] in {"color", "layers"}:
+                    policy = iface_("Worker {}   GPU compositor {}   Gizmo {}").format(
+                        iface_(node["compute"], "QX"), iface_(node["gpu_compositor"], "QX"),
+                        iface_(node.get("gizmo", "none"), "QX"))
+                    box.label(text=policy, translate=False)
+            deps = ", ".join(f"{k} {v}" for k, v in package["dependencies"].items())
+            box.label(text=iface_("Dependencies {}").format(deps or iface_("None")), translate=False)
+            box.label(text=iface_("Generation {}   Requests {}   Last batch {} B").format(
                 info["generation"], info["requests"], info["bytes"]), translate=False)
             if info["width"]:
-                backend = "GPU staging" if info["gpu_staging"] else "Host memory"
+                backend = iface_("GPU staging") if info["gpu_staging"] else iface_("Host memory")
                 box.label(text="{}   {} × {}   {}".format(
-                    info["shape"], info["width"], info["height"], backend), translate=False)
-                box.label(text="Worker request " + info["backend"], translate=False)
+                    iface_(info["shape"], "QX"), info["width"], info["height"], backend), translate=False)
+                box.label(text=iface_("Worker request {}").format(info["backend"]), translate=False)
                 if info["fallback"]:
-                    box.label(text="CPU fallback after " + info["fallback"], translate=False)
-            box.label(text=info["message"] or "Idle", translate=False)
+                    box.label(text=iface_("CPU fallback after {}").format(
+                        iface_(info["fallback"], "QX")), translate=False)
+            if not active:
+                reason = info["message"] or "Idle"
+            code, sep, detail = reason.partition(" ")
+            if code in {"WORKER_EXIT", "INVALID_PROGRAM", "COMPUTATION_FAILED"}:
+                status = iface_(code, "QX") + sep + detail
+            else:
+                status = iface_(reason, "QX")
+            box.label(text=(active + "   " + status).strip(), translate=False)
 
 
 class USERPREF_PT_addons(AddOnPanel, Panel):

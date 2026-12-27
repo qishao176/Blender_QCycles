@@ -167930,6 +167930,390 @@ msgid "Scale each curve uniformly to reach the target length"
 msgstr "均匀缩放每条曲线到特定长度"
 
 
+msgid "Node Extensions"
+msgstr "节点扩展"
+
+msgid "Inspect QCycles node registrations and worker diagnostics"
+msgstr "查看 QCycles 扩展注册的节点和计算进程的诊断信息"
+
+msgid "QCycles Node Extensions"
+msgstr "QCycles 节点扩展"
+
+msgid "Node Extension"
+msgstr "节点扩展"
+
+msgid "Enable a QCycles extension in Add-ons"
+msgstr "请在插件中启用 QCycles 节点扩展"
+
+msgid "Drop an extension ZIP into Blender and confirm installation"
+msgstr "将扩展 ZIP 文件拖入 Blender，然后确认安装"
+
+msgid "Worker {}   GPU compositor {}   Gizmo {}"
+msgstr "计算进程 {}   GPU 合成器 {}   操控器 {}"
+
+msgid "Dependencies {}"
+msgstr "依赖项   {}"
+
+msgid "Generation {}   Requests {}   Last batch {} B"
+msgstr "进程代次 {}   请求次数 {}   上次传输 {} 字节"
+
+msgid "GPU staging"
+msgstr "GPU 暂存"
+
+msgid "Host memory"
+msgstr "主机内存"
+
+msgid "Worker request {}"
+msgstr "计算设备   {}"
+
+msgid "CPU fallback after {}"
+msgstr "已回退至 CPU，原因是{}"
+
+msgid "Missing extension"
+msgstr "缺少扩展"
+
+msgid "QCycles Extension"
+msgstr "QCycles 几何扩展"
+
+msgid "Run an enabled QCycles mesh extension"
+msgstr "运行已启用的 QCycles 网格扩展"
+
+msgid "QCycles Image Extension"
+msgstr "QCycles 图像扩展"
+
+msgid "Process a color or image in an enabled QCycles package"
+msgstr "使用已启用的 QCycles 扩展处理颜色或图像"
+
+msgid "Curve Position"
+msgstr "曲线位置"
+
+msgid "Sample local coordinates of a NURBS curve by normalized knot parameter"
+msgstr "按归一化节点参数采样 NURBS 曲线的局部坐标"
+
+msgid "Normalized knot parameter, clamped to the curve range"
+msgstr "归一化节点参数，限制在曲线范围内"
+
+msgid "Curve data-block with a single NURBS spline"
+msgstr "只含一条 NURBS 样条的曲线数据块"
+
+msgid "Text program passed as a read-only snapshot"
+msgstr "以只读快照传递的文本程序"
+
+msgid "Comma-separated columns, e.g. f@weight, v@flow, rf@weight"
+msgstr "用逗号分隔要绑定的属性，例如 f@weight、v@flow、rf@weight"
+
+msgid "Read-only mesh with the same element count on this domain"
+msgstr "只读参考网格，当前域的元素数量必须相同"
+
+msgid "QCycles extension failed, modifier rolled back"
+msgstr "QCycles 扩展执行失败，已回滚修改器"
+
+msgid "QCycles feedback simulation is not supported"
+msgstr "QCycles 节点暂不支持反馈模拟"
+
+msgid "Applying a stack with QCycles extensions is unavailable"
+msgstr "暂不能应用包含 QCycles 扩展的修改器堆栈"
+
+msgctxt "Operator"
+msgid "Manage Add-ons"
+msgstr "管理插件"
+
+msgctxt "Operator"
+msgid "Add QCycles Node"
+msgstr "添加 QCycles 节点"
+
+msgctxt "QX"
+msgid "Idle"
+msgstr "空闲"
+
+msgctxt "QX"
+msgid "OK"
+msgstr "成功"
+
+msgctxt "QX"
+msgid "RUNNING"
+msgstr "运行中"
+
+msgctxt "QX"
+msgid "cpu"
+msgstr "CPU"
+
+msgctxt "QX"
+msgid "gpu"
+msgstr "GPU"
+
+msgctxt "QX"
+msgid "prefer_gpu"
+msgstr "优先使用 GPU"
+
+msgctxt "QX"
+msgid "stage"
+msgstr "允许暂存"
+
+msgctxt "QX"
+msgid "reject"
+msgstr "不支持"
+
+msgctxt "QX"
+msgid "translate"
+msgstr "平移"
+
+msgctxt "QX"
+msgid "none"
+msgstr "无"
+
+msgctxt "QX"
+msgid "Single"
+msgstr "单值"
+
+msgctxt "QX"
+msgid "Image"
+msgstr "图像"
+
+msgctxt "QX"
+msgid "Script execution is disabled. Only reopen files you trust with Trusted Source enabled"
+msgstr "当前文件未允许运行脚本。若确认来源可信，请重新打开文件并勾选“可信任源”"
+
+msgctxt "QX"
+msgid "This node requires a stateless Geometry Nodes modifier"
+msgstr "请在不含反馈模拟的几何节点修改器中使用此节点"
+
+msgctxt "QX"
+msgid "An earlier node failed in this modifier"
+msgstr "此修改器中已有节点执行失败"
+
+msgctxt "QX"
+msgid "Render-time resampling requires precomputed geometry"
+msgstr "渲染时需要重新采样，请先烘焙几何数据"
+
+msgctxt "QX"
+msgid "Missing or incompatible QCycles node package"
+msgstr "QCycles 节点扩展缺失或版本不兼容"
+
+msgctxt "QX"
+msgid "Trusted file required"
+msgstr "若确认文件来源可信，请重新打开文件并勾选“可信任源”"
+
+msgctxt "QX"
+msgid "Missing or incompatible extension"
+msgstr "扩展缺失或版本不兼容"
+
+msgctxt "QX"
+msgid "Expected a single finite factor"
+msgstr "系数必须是一个有限数值"
+
+msgctxt "QX"
+msgid "Expected finite X and Y pixel offsets"
+msgstr "X 和 Y 像素偏移必须为有限数值"
+
+msgctxt "QX"
+msgid "Image exceeds compositor allocation limits"
+msgstr "图像尺寸超出合成器的分配上限"
+
+msgctxt "QX"
+msgid "Extension unavailable during input processing"
+msgstr "处理输入时扩展不可用"
+
+msgctxt "QX"
+msgid "Curve Position requires a Curve data-block"
+msgstr "请为曲线位置节点指定曲线数据块"
+
+msgctxt "QX"
+msgid "Curve Position requires one finite Factor"
+msgstr "曲线位置的系数必须是一个有限数值"
+
+msgctxt "QX"
+msgid "Curve Position requires one valid NURBS spline with valid weights"
+msgstr "曲线必须只含一条有效的 NURBS 样条，并具有有效权重"
+
+msgctxt "QX"
+msgid "MISSING_TEXT: a Text source is required"
+msgstr "请在节点上新建或选择一个文本数据块作为程序源（MISSING_TEXT）"
+
+msgctxt "QX"
+msgid "DETAIL_COUNT_OVERFLOW: element counts must be exact in float32"
+msgstr "元素数量超出单精度浮点数的精确表示范围（DETAIL_COUNT_OVERFLOW）"
+
+msgctxt "QX"
+msgid "INVALID_BINDING: expected f@name, v@name, rf@name or rv@name"
+msgstr "属性绑定格式应为 f@名称、v@名称、rf@名称 或 rv@名称（INVALID_BINDING）"
+
+msgctxt "QX"
+msgid "INVALID_BINDING: expected a named Point float attribute"
+msgstr "请输入点域浮点属性的名称（INVALID_BINDING）"
+
+msgctxt "QX"
+msgid "REFERENCE_MISMATCH: a mesh with the same domain size is required"
+msgstr "参考网格在此域的元素数量必须与输入一致（REFERENCE_MISMATCH）"
+
+msgctxt "QX"
+msgid "INVALID_BINDING: protected attribute or vertex group"
+msgstr "不能写入受保护属性或顶点组（INVALID_BINDING）"
+
+msgctxt "QX"
+msgid "INVALID_BINDING: attribute domain or type mismatch"
+msgstr "属性域或类型不匹配（INVALID_BINDING）"
+
+msgctxt "QX"
+msgid "REFERENCE_MISSING: expected an existing attribute"
+msgstr "参考网格中缺少所需属性（REFERENCE_MISSING）"
+
+msgctxt "QX"
+msgid "INVALID_BINDING: cannot read attribute"
+msgstr "无法读取属性（INVALID_BINDING）"
+
+msgctxt "QX"
+msgid "INVALID_BINDING: cannot write attribute"
+msgstr "无法写入属性（INVALID_BINDING）"
+
+msgctxt "QX"
+msgid "SOURCE_TOO_LARGE"
+msgstr "源程序过长（SOURCE_TOO_LARGE）"
+
+msgctxt "QX"
+msgid "INVALID_PROGRAM"
+msgstr "程序编译失败（INVALID_PROGRAM）"
+
+msgctxt "QX"
+msgid "COMPUTATION_FAILED"
+msgstr "计算失败（COMPUTATION_FAILED）"
+
+msgctxt "QX"
+msgid "WORKER_EXIT"
+msgstr "计算进程异常退出（WORKER_EXIT）"
+
+msgctxt "QX"
+msgid "LAUNCH_FAILED"
+msgstr "无法启动计算进程（LAUNCH_FAILED）"
+
+msgctxt "QX"
+msgid "SIGNAL_FAILED"
+msgstr "进程通知失败（SIGNAL_FAILED）"
+
+msgctxt "QX"
+msgid "CANCELLED"
+msgstr "计算已取消（CANCELLED）"
+
+msgctxt "QX"
+msgid "TIMEOUT"
+msgstr "计算超时（TIMEOUT）"
+
+msgctxt "QX"
+msgid "QUEUE_TIMEOUT"
+msgstr "等待计算超时（QUEUE_TIMEOUT）"
+
+msgctxt "QX"
+msgid "BAD_HEADER_OR_GENERATION"
+msgstr "消息头错误或进程代次已失效（BAD_HEADER_OR_GENERATION）"
+
+msgctxt "QX"
+msgid "CPU_OOM"
+msgstr "计算进程内存不足（CPU_OOM）"
+
+msgctxt "QX"
+msgid "GPU_OOM"
+msgstr "计算进程显存不足（GPU_OOM）"
+
+msgctxt "QX"
+msgid "UNSUPPORTED"
+msgstr "计算进程不支持此操作（UNSUPPORTED）"
+
+msgctxt "QX"
+msgid "MAPPING_FAILED"
+msgstr "共享内存映射失败（MAPPING_FAILED）"
+
+msgctxt "QX"
+msgid "BAD_STATUS"
+msgstr "计算进程返回了未知状态（BAD_STATUS）"
+
+msgctxt "QX"
+msgid "BUDGET_EXCEEDED"
+msgstr "超出内存预算（BUDGET_EXCEEDED）"
+
+msgctxt "QX"
+msgid "HOST_CPU_OOM"
+msgstr "宿主内存不足（HOST_CPU_OOM）"
+
+msgctxt "QX"
+msgid "BAD_INPUT_LAYOUT"
+msgstr "输入内存布局无效（BAD_INPUT_LAYOUT）"
+
+msgctxt "QX"
+msgid "NON_FINITE_INPUT"
+msgstr "输入含非有限数值（NON_FINITE_INPUT）"
+
+msgctxt "QX"
+msgid "BAD_HELLO"
+msgstr "进程握手失败（BAD_HELLO）"
+
+msgctxt "QX"
+msgid "BAD_GPU_ERROR_LAYOUT"
+msgstr "GPU 错误回复格式无效（BAD_GPU_ERROR_LAYOUT）"
+
+msgctxt "QX"
+msgid "OUTPUT_OVERRUN"
+msgstr "输出写入越界（OUTPUT_OVERRUN）"
+
+msgctxt "QX"
+msgid "BAD_OUTPUT_LAYOUT"
+msgstr "输出内存布局无效（BAD_OUTPUT_LAYOUT）"
+
+msgctxt "QX"
+msgid "NON_FINITE"
+msgstr "输出含非有限数值（NON_FINITE）"
+
+msgctxt "QX"
+msgid "UNSUPPORTED_PLATFORM"
+msgstr "当前平台不受支持（UNSUPPORTED_PLATFORM）"
+
+msgctxt "QX"
+msgid "HOST_GPU_INPUT_LAYOUT"
+msgstr "输入纹理格式不受支持（HOST_GPU_INPUT_LAYOUT）"
+
+msgctxt "QX"
+msgid "HOST_GPU_READBACK_CPU_OOM"
+msgstr "读取纹理时主机内存不足（HOST_GPU_READBACK_CPU_OOM）"
+
+msgctxt "QX"
+msgid "HOST_GPU_READBACK_INVALID"
+msgstr "纹理回读失败或数据无效（HOST_GPU_READBACK_INVALID）"
+
+msgctxt "QX"
+msgid "HOST_GPU_OUTPUT_ALLOCATION_FAILED"
+msgstr "无法分配输出纹理（HOST_GPU_OUTPUT_ALLOCATION_FAILED）"
+
+msgctxt "QX"
+msgid "HOST_GPU_OUTPUT_LAYOUT"
+msgstr "输出纹理格式无效（HOST_GPU_OUTPUT_LAYOUT）"
+
+msgctxt "QX"
+msgid "HOST_GPU_UPLOAD_CPU_OOM"
+msgstr "上传纹理时主机内存不足（HOST_GPU_UPLOAD_CPU_OOM）"
+
+msgctxt "QX"
+msgid "HOST_GPU_UPLOAD_VERIFY_FAILED"
+msgstr "纹理上传校验失败（HOST_GPU_UPLOAD_VERIFY_FAILED）"
+
+msgctxt "QX"
+msgid "GPU_COMPOSITOR_UNSUPPORTED"
+msgstr "此扩展不支持 GPU 合成器（GPU_COMPOSITOR_UNSUPPORTED）"
+
+msgctxt "QX"
+msgid "BAD_INPUT_DOMAIN"
+msgstr "输入图像域无效（BAD_INPUT_DOMAIN）"
+
+msgctxt "QX"
+msgid "BAD_INPUT_TYPE"
+msgstr "输入类型无效（BAD_INPUT_TYPE）"
+
+msgctxt "QX"
+msgid "HOST_GPU_OWNER_CPU_OOM"
+msgstr "无法保存输出纹理（HOST_GPU_OWNER_CPU_OOM）"
+
+msgctxt "QX"
+msgid "HOST_CPU_OWNER_OOM"
+msgstr "无法保存输出图像（HOST_CPU_OWNER_OOM）"
+
 msgid "Distance from the ground plane"
 msgstr "距地平面距离"
 

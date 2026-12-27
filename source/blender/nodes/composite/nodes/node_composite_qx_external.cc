@@ -9,6 +9,7 @@
 
 #include "BKE_global.hh"
 #include "BKE_report.hh"
+#include "BLT_translation.hh"
 #include "COM_node_operation.hh"
 #include "GPU_capabilities.hh"
 #include "GPU_state.hh"
@@ -27,6 +28,7 @@ static void declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
   b.allow_any_socket_order();
+  b.add_default_layout();
   b.add_input<decl::Color>("Image"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .compositor_realization_mode(CompositorInputRealizationMode::None)
@@ -82,7 +84,7 @@ static qx::Module module(const bNode &node, const qx::Effect **descriptor = null
 static void draw(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 {
   if (!module(*static_cast<const bNode *>(ptr->data))) {
-    layout.label("Missing extension", ICON_ERROR);
+    layout.label(IFACE_("Missing extension"), ICON_ERROR);
   }
 }
 
@@ -292,7 +294,7 @@ class ExternalOperation : public NodeOperation {
     auto fail = [&](const std::string &reason) {
       const std::string message = "QCycles " + qx::binding(node(), "qx_package") + " " +
                                   qx::binding(node(), "qx_effect") + ": " + reason;
-      add_warning(NodeWarningType::Error, message);
+      add_warning(NodeWarningType::Error, reason);
       output.allocate_invalid();
       context().fail_evaluation();
       if (RenderContext *render = context().render_context()) {
