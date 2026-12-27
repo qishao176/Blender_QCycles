@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.16
+# QCycles 节点 SDK 开发指引与验收 1.17
 
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
 
@@ -407,15 +407,49 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 | 复现专用示例、私有引用或语言实现 | `tests/qcycles_nodes/build_packages.py` 的 `schema_nodes`、`build`，`tests/qcycles_nodes/worker.cc` 的 `process_sockets`、`wmain`，`tools/qcycles_nodes/wrangle.hh`。测试故障分支不能用于生产 |
 | 修改节点管理页、卸载确认或拖入测试 | `scripts/startup/bl_ui/space_userpref.py` 的 `USERPREF_PT_qcycles_nodes`，`scripts/addons_core/bl_pkg/bl_extension_ops.py` 的 `EXTENSIONS_OT_package_uninstall`，`tests/qcycles_nodes/test_drop.py` 的 `steps` |
 
+### 原生合成节点「采样曲线」
+
+打开开发包的 `Sample-Curve.blend` 就能播放，也可以在本分支合成器按 Shift A → 输入 → 采样曲线。无需安装 ZIP 或打开节点扩展信任。节点引用一个原生曲线物体，物体数据中只能有一条二维贝塞尔样条，允许多个控制点。
+
+1. 在节点中点新建，得到一个含三个自动手柄锚点的曲线物体，或选择已有曲线物体。新建物体会链接到场景集合，默认不参与画面渲染。可在大纲视图选中它，进入 3D 编辑模式，用原生操作增删点或按 V 设置手柄类型，退出编辑模式后继续合成。多个节点能引用同一物体，多个物体也可共用同一个 Curve 数据块。
+2. 把原图接到变换，把节点 X、Y 接变换的 X、Y。将变换接到查看器和组输出。局部 XY 从物体原点量起，应用物体世界矩阵（含父级）后取 XY。世界 (0, 0) 对应画面中心，右为正 X，上为正 Y。物体向右移动 30 个单位，结果向右移 30 像素。旋转和非均匀缩放也会影响弧长。图像分辨率改变不会缩放已有坐标。采样不经过相机或几何修改器。
+3. 选中采样曲线，开启节点上的操控器图标。打开合成背景，或在同一窗口的图像编辑器选择查看器图像。开启编辑器的操控器和活动节点显示。拖动白色锚点或两侧彩色控制柄，直接修改物体的曲线数据。自动柄拖动后转为对齐，矢量柄拖动后该侧转为自由。Esc 取消，Ctrl Z 撤销。物体的 XY 投影压扁到不可逆时无法拖动，恢复缩放或调整旋转后再试。导线只显示在编辑器中。
+4. 选「系数」，首尾帧分别插入 0、1。线性插值可得到近似匀速运动，默认贝塞尔关键帧会缓入缓出。选「长度」可直接指定沿线的像素距离。长度和系数分别保留数值与关键帧。
+5. 需要方向时使用切向或法向向量。一个节点每次取一个位置。数据块有多条样条时应先拆开，节点不隐式选第一条。
+
+以下片段假设已有合成树 `tree`、变换节点 `transform` 和二维贝塞尔曲线物体 `obj`。
+
+~~~python
+sample = tree.nodes.new("CompositorNodeBezierPath")
+sample.object = obj
+sample.show_curve_gizmo = True
+sample.mode = 'FACTOR'
+for frame, value in ((1, 0.0), (97, 1.0)):
+    sample.inputs["Factor"].default_value = value
+    sample.inputs["Factor"].keyframe_insert(data_path="default_value", frame=frame)
+for axis in ("X", "Y"):
+    tree.links.new(sample.outputs[axis], transform.inputs[axis])
+# 按像素定位时改用 sample.mode = 'LENGTH' 和 sample.inputs["Length"]。
+~~~
+
+### 独立范例「李萨如轨迹」
+
+此例仅用普通单值端口。无需原生路径、Curve 数据块或 `curve_2d_v1`。在节点扩展面板启用信任，拖入 `qx_trajectory.zip` 并启用程序化运动。打开 `Lissajous.blend`，或在全新空场景的文本编辑器运行 [example.py](../tools/qcycles_nodes/trajectory/example.py)。自己搭图时用 Shift A → 程序化运动 → 李萨如轨迹，连接 X、Y 的方式与前例相同。只运行示例脚本时才会建图。
+
+- [声明](../tools/qcycles_nodes/trajectory/nodes.json)中进度为 Float，中心、振幅、周期数和相位为 Vector，结构均为 SINGLE。每轴计算 `中心 + 振幅 × sin(2π × (进度 × 周期数 + 相位度数 / 360))`。进度可以超出 0 至 1。默认进度 0.25 应得到 (260, 0, 0)。调整 Y 周期数或 X 相位可改变路径形状。
+- [注册器](../tools/qcycles_nodes/trajectory/__init__.py)只做能力检查和注册。[Worker](../tools/qcycles_nodes/trajectory/worker.cc)在八个描述符后读取 13 个 float，按需返回位置或独立 X、Y，图像不进入 Worker。可换掉公式复用布局。更改端口时同步更新描述符顺序、ID、类型和校验。
+- Windows x64 下保留开发包目录结构，在 x64 Native Tools 命令提示符从根目录运行 `python tools/qcycles_nodes/trajectory/build.py`。两个运动范例都用 [example_worker.hh](../tools/qcycles_nodes/example_worker.hh) 处理进程入口、握手、映射和响应。编译时还需要 `source/blender/nodes/QX_wire.hh`。只拖入生成的安装 ZIP。
+- 在下文 PowerShell 回归示例中，把 `.path2d-test`、`test_path2d.py`、`qx_path2d.zip` 分别换成 `.sample-curve-test`、`test_sample_curve.py`、`qx_trajectory.zip`，即可先以关闭信任的出厂配置测试原生采样，再安装程序化范例验证传输、保存及恢复。
+
 ### 运动图形包与原生二维曲线
 
 这个例子展示如何让一份 Blender 数据同时服务节点、编辑器和独立进程。用同一个 Curve ID 编辑五个锚点，路径节点始终只有一个。图像直接经过 Blender 的 Transform，Worker 不需要读取任何像素。
 
 1. 确认 `"curve_2d_v1" in bpy.qcycles_nodes.FEATURES`。用 x64 Native Tools 命令提示符在 [path2d 示例目录](../tools/qcycles_nodes/path2d/example.py)运行 `python build.py`，或用开发包附的 `qx_path2d.zip`。把这个安装 ZIP 拖入 Blender，确认安装并在节点扩展中启用信任与运动图形。
 2. 在空场景的文本编辑器中打开并运行 `example.py`，或打开随附的示例工程。脚本只需运行一次。它创建原生 Curve、网格底图、标记图、节点树和进度动画，不注册定时器或绘制回调。仅安装插件不会自动向场景写入这些数据。
-3. 自己搭图时，在合成器按 Shift A → 运动图形 → 贝塞尔路径。选中节点，用曲线选择器指定一条含至少两个点的二维贝塞尔样条。将 X 和 Y 分别接到原生变换的同名输入。位置是单个三维向量，Z 为零。原生变换在这个版本用两个独立的像素输入。
-4. 接查看器，开启合成背景、操控器和活动节点显示，点击路径节点上的操控器图标。也可保留合成编辑器，在旁边的图像编辑器打开查看器图像并开启活动节点操控器。保持路径节点为活动节点。拖动白色锚点，Esc 取消，Ctrl Z 撤销。点击图标隐藏导线，轨迹和锚点不会写进输出图像。
-5. 播放第 1 至 97 帧，或直接为进度插入关键帧。进度先夹到 0 至 1。开放曲线有 N−1 段，闭合曲线有 N 段。每段分配相同参数区间，故路径速度取决于手柄与段长。如需匀速，应在插件里另做弧长重参数化。
+3. 自己搭图时，在合成器按 Shift A → 运动图形 → 贝塞尔路径（扩展）。选中节点，用曲线选择器指定一条含至少两个点的二维贝塞尔样条。将 X 和 Y 分别接到原生变换的同名输入。位置是单个三维向量，Z 为零。原生变换在这个版本用两个独立的像素输入。
+4. 接查看器，开启合成背景、操控器和活动节点显示，点击路径节点上的操控器图标。也可保留合成编辑器，在旁边的图像编辑器打开查看器图像并开启活动节点操控器。保持路径节点为活动节点。拖动白色锚点或两侧控制柄，Esc 取消，Ctrl Z 撤销。点击图标隐藏导线，轨迹和锚点不会写进输出图像。
+5. 播放第 1 至 97 帧，或直接为进度插入关键帧。进度先夹到 0 至 1。开放曲线有 N−1 段，闭合曲线有 N 段。每段分配相同参数区间，故路径速度取决于手柄与段长。如需按弧长定位可直接选用上面的原生采样曲线。
 
 **只用 bpy 创建和复用原生数据**　以下代码可放在已有合成节点树 `tree` 的脚本中。给第二个节点的 `curve` 属性赋同一数据块即可共享。要分开编辑，用 `node.curve.copy()`。两个节点的进度、操控器开关和动画仍可独立设置。
 
@@ -441,7 +475,7 @@ for frame, progress in ((1, 0.0), (97, 1.0)):
 
 **操作边界**　画面中心对应 (0, 0)，正 X 向右、正 Y 向上，单位为 Viewer 像素。此示例不反算节点之后的裁剪、缩放或旋转。Viewer 操控器负责移动已有锚点。增删点、手柄模式和拓扑继续用原生曲线编辑或 bpy。需要在三维视图编辑时，可用 `obj = bpy.data.objects.new("Flight", node.curve)` 和 `bpy.context.collection.objects.link(obj)` 把这份数据挂到对象上，编辑完成后退出编辑模式。对象变换和修改器不改变这里读取的局部坐标。共享引用会一起更新。
 
-**开发边界**　查看[声明](../tools/qcycles_nodes/path2d/nodes.json)、[注册器](../tools/qcycles_nodes/path2d/__init__.py)和[独立 Worker](../tools/qcycles_nodes/path2d/worker.cc)。数据布局见[曲线快照](qcycles_external_node_sdk_contract.md#二维曲线快照)。每段取当前锚点 A、它的右手柄 B、下一点的左手柄 C 和下一锚点 D。令 s = 1 − t，使用双精度计算 s³A + 3s²tB + 3st²C + t³D，最后输出 float32。显示细分只影响预览。仅添加类似效果时直接修改插件即可。需要新的 ID 种类、编辑器交互或传输形状时，才需扩展宿主的 `rna_nodetree.cc::def_qx_color`、`compositor_gizmos.cc::active_path`、`qx_worker.cc::bezier_2d` 和 `node_composite_qx_external.cc::plan_schema`。
+**开发边界**　查看[声明](../tools/qcycles_nodes/path2d/nodes.json)、[注册器](../tools/qcycles_nodes/path2d/__init__.py)和[独立 Worker](../tools/qcycles_nodes/path2d/worker.cc)。数据布局见[曲线快照](qcycles_external_node_sdk_contract.md#二维曲线快照)。每段取当前锚点 A、它的右手柄 B、下一点的左手柄 C 和下一锚点 D。令 s = 1 − t，使用双精度计算 s³A + 3s²tB + 3st²C + t³D，最后输出 float32。显示细分只影响预览。仅添加类似效果时直接修改插件即可。需要新的 ID 种类、编辑器交互或传输形状时，才需扩展宿主的 `rna_nodetree.cc::def_bezier_path`、`compositor_gizmos.cc::active_path`、`qx_worker.cc::bezier_2d` 和 `node_composite_qx_external.cc::plan_schema`。
 
 **回归方法**　自动化脚本 `tests/qcycles_nodes/test_path2d.py` 在隔离的出厂配置下运行。以下 PowerShell 示例从开发包根目录执行，变量 `$Blender` 指向包含本能力的主程序。在新的临时 PowerShell 会话中使用，完成后关闭该会话。
 

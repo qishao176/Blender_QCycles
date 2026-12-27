@@ -1,10 +1,10 @@
-# QCycles 节点 SDK 约定 1.16-draft
+# QCycles 节点 SDK 约定 1.17-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[开发指引与验收](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 声明速查
 
-初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.16、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
+初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.17、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
 
 ### nodes.json 根对象
 
@@ -325,6 +325,15 @@ ColorBatch 为操作码 3，ColorBatchGPU 为 4。请求中 Header.reserved 是�
 ## 宿主交互与路径
 
 translate 复用节点编辑器背景图和图像编辑器 Viewer 的原生 Translate 控件。只对声明一致、当前有效且未静音的节点开放。节点编辑器中须启用背景图、操控器和活动节点开关。X/Y 已链接、被动画或驱动控制时禁止写回，带 NLA 的树保守禁用控件。依旧允许由连线或动画驱动算法。拖动校验树会话 ID、节点标识符和两个属性，不自动插帧，使用原生撤销。扩展不得提供绘制、拖动或反向 RPC 回调。
+
+原生采样曲线 `CompositorNodeBezierPath` 引用原生曲线物体，和直接绑定 Curve 的扩展共用 Viewer 操控器的编辑保护。它独立于扩展信任、包注册与 Worker，不产生 IPC。可用 `hasattr(bpy.types, "CompositorNodeBezierPath")` 检测。实现见 `node_composite_qx_curve_position.cc::BezierPathOperation` 和 `rna_nodetree.cc::def_compositor_sample_path`。
+
+- `object` 指向传统曲线物体，`object.data` 必须恰含一条二维 BEZIER 样条、至少两个锚点。可闭合。采样修改器前的求值曲线。局部点 (x, y, 0, 1) 乘求值物体的世界矩阵后取 XY，单位像素，世界 XY 零点为画面中心。先变换控制点再计算弧长、切向和法向。没有相机透视、深度或修改器变形。无引用、多样条、非有限数据、编辑模式缓冲区和非单值输入均不能发布结果。
+- `mode` 为 FACTOR 时，Factor 是总弧长比例。为 LENGTH 时，Length 是从起点沿线的距离。两者都接受有限 Float 单值，按可用范围夹取。闭合路径的终点取起点。直接对三次贝塞尔的速度做有界自适应数值积分，再反求段内参数。显示分辨率不参与采样。结果为浮点近似。
+- Position、Tangent、Normal 为单值三维向量，Z 为零。切向沿曲线前进方向归一化，平面法向为 (Ty, −Tx, 0)。折点优先取下一有效段，开放末端取最后有效段。整条零长时位置为首点，两个方向为零。X、Y 是位置的同名分量。合成器没有几何域 Field 上下文，不提供沿线「值」输入输出、类型下拉、所有曲线或曲线编号。
+- `show_curve_gizmo` 仅控制交互，静音或不满足编辑保护时不写回。Node 新建操作符 `node.new_bezier_path` 需要对应节点的 UI 上下文。脚本直接设置 `node.object`。新建物体默认 `hide_render=True`，引用现有物体不改可见性。
+
+Viewer 直接编辑曲线点的 co、handle_left 和 handle_right。按 Blender 的部分选择规则，拖动 AUTO 手柄会切换到对齐，拖动 VECTOR 手柄会将该侧切换到自由。对齐时保留对侧长度，自由时对侧不随动。拖动锚点时移动整个三元组并重算自动和矢量手柄。Esc 还原坐标和类型。原生节点用投影矩阵的 XY 线性部分反算局部位移，近奇异变换禁用拖动。扩展示例仍使用原来局部像素坐标和只读快照，协议不变。编辑器不向 Worker 发送鼠标事件。
 
 Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64。Factor 为有限 Single，夹到 0 至 1 后按有效结点区间求值。闭合时 1 等同于 0。输出 X/Y/Z 为曲线局部坐标，不自动转换像素、弧长、物体变换或修改器。无效权重、缺失和多条曲线在求值时报错。曲线纯引用，不复制控制点到节点存储或交给插件。
 

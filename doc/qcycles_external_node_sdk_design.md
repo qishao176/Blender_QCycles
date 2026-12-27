@@ -1,4 +1,4 @@
-# QCycles 外部节点 SDK 设计 RFC 1.16
+# QCycles 外部节点 SDK 设计 RFC 1.17
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。扩展作者从[完整双节点包](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)开始，普通接入无需构建 Blender。
 
@@ -65,6 +65,8 @@ Shift A 的原生项目在前，扩展区位于其后。宿主为当前编辑器
 - Mesh Wrangle 使用显式 Bindings，最多八列，支持 float 和 float3。宿主只解析绑定表，Worker 解析 Text。第二个 Geometry 输入只提供同域、同长度、同索引的只读快照。Point 可写位置，Face 与 Corner 只写本域属性。Detail 执行一次，通过原生 Single 输出标量和向量。没有额外属性域、任意寻址或隐式拓扑匹配。
 - 每个元素只有一个写入者。大批次可在包内分段，所有线程结束后才能回复。失败诊断按原始索引择取，发布时仍以宿主保存的 Selection 为准。拒绝顶点组、内建和特殊属性、已有类型或域冲突。不同列不会分别发布。
 - CompositorNodeQXCurvePosition 属于宿主输入节点，直接以 bNode.id 引用 Blender 原生 Curve，节点图登记几何依赖。曲线仍由 Blender 编辑、动画、计数与序列化。节点只读取求值快照，输出三个 Single 浮点值，不启动 Worker。它可直接连接 Translate 或其他参数，单独使用无须安装扩展。
+- 原生合成「采样曲线」随宿主提供。只采样单条二维贝塞尔，引用原生曲线物体，按物体变换投影到 XY 像素。查看器直接编辑同一 Curve 的锚点和控制柄。系数按弧长比例，长度按像素，位置和两个方向可供原生节点使用。没有插件时也可工作。几何节点的 Field 和多曲线选择不移植到合成器。
+- 运动范例分开验证两种扩展路径。程序化运动只用 Float 与 Vector 单值，不访问原生路径。运动图形演示 Curve ID 绑定及独立算法。两者都不要求宿主识别插件的公式。
 - 合成扩展可声明 curve_2d_v1。bpy 创建、绑定或共享传统二维 Curve。宿主复用 Curve 的依赖、RNA 编辑和撤销，并在合成背景与图像编辑器的查看器上绘制同一组锚点。Worker 仅读取分段控制坐标的受预算快照，负责算法。示例采用多段贝塞尔，显示线独立于渲染输出。宿主内置的 NURBS 输入保留原有契约。
 - 合成声明可通过稳定端口 ID 绑定原生 translate 操控器，旧 color 模板继续支持 X/Y。只允许宿主从当前编辑器的有效节点向可写 X/Y 参数反向绑定。宿主校验身份、动画、链接、只读和失效，包只读取参数。多层合成节点组封装与可拖动视图控件分开处理。
 - 几何采用原生 Gizmo 节点。Value 可同时连接插件输入和 Linear 的 Value，Transform 输出加入原生几何链。选择、固定与 3D 视图开关由 Blender 管理。Dial、Transform 的具体交互仍须单独验收。节点声明不接受 3D 绘制回调或输入处理函数。可选的可信 Python 扩展可以独立注册原生工具，只通过正常编辑输入与节点协作。
