@@ -21,6 +21,8 @@ def register():
         raise RuntimeError("UNSUPPORTED_HOST: worker children unavailable")
     if NEEDS_MEMORY and "worker_memory_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: worker memory limits unavailable")
+    if NEEDS_TIMEOUT and "optional_timeout_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: optional timeouts unavailable")
     required = REQUIRED_TEMPLATES
     if not required.issubset(getattr(api, "TEMPLATES", ())):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles node template unavailable")
@@ -73,12 +75,12 @@ license = ["SPDX:GPL-2.0-or-later"]
 platforms = ["windows-x64"]
 '''
     spec = dict(id=ident, version=version, protocol=1, platform="windows-x64",
-                worker="worker.exe", dependencies={}, timeout_ms=1200,
+                worker="worker.exe", dependencies={},
                 budget_mb=1 if ident == "qx_fault" else 256,
                 nodes=[dict(id=name, label=name.replace("_", " ").title(), template="point_text" if ident == "qx_wrangle" else "point")
                        for name in names])
     if ident == "qx_image":
-        spec.update(menu_label="QCycles Color", budget_mb=512, timeout_ms=4000)
+        spec.update(menu_label="QCycles Color", budget_mb=512)
         for node in spec["nodes"]:
             node.update(template="color", compute="cpu", gpu_compositor="stage")
         spec["nodes"][2].update(gizmo="translate", label="Pixel Marker")
@@ -87,7 +89,7 @@ platforms = ["windows-x64"]
         spec["nodes"][1]["submenu"] = ["Channels", "RGB"]
     if ident in {"qx_layers", "qx_layers_fault"}:
         if ident == "qx_layers":
-            spec.update(menu_label="QCycles Layers", budget_mb=512, timeout_ms=4000)
+            spec.update(menu_label="QCycles Layers", budget_mb=512)
         else:
             spec.update(menu_label="QCycles Layers Faults", budget_mb=1)
         for node in spec["nodes"]:
@@ -125,6 +127,10 @@ platforms = ["windows-x64"]
                                   compute="cpu", gpu_compositor="stage")
                              for name in ("identity", "gpu_oom", "cpu_oom", "stride", "overflow", "crash",
                                           "format", "count", "nan", "overrun", "shape", "width"))
+    if ident in {"qx_fault", "qx_layers_fault", "qx_helpers"}:
+        spec.update(timeout_ms=1200)
+    if ident == "qx_demo":
+        spec.update(timeout_ms=0)
     if ident in labels_zh:
         spec["translations"] = {"zh_HANS": labels_zh[ident]}
     exe = out / (ident + ".exe")
@@ -137,6 +143,7 @@ platforms = ["windows-x64"]
         zip_file.writestr("blender_manifest.toml", manifest)
         required = sorted({node["template"] for node in spec["nodes"]})
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
+        init = init.replace("NEEDS_TIMEOUT", str(not spec.get("timeout_ms")))
         init = init.replace("NEEDS_MEMORY", str("worker_memory_mb" in spec))
         init = init.replace("NEEDS_HELPERS", str("max_children" in spec))
         zip_file.writestr("__init__.py", init.replace("HAS_TRANSLATIONS", str("translations" in spec)))
@@ -173,7 +180,7 @@ if args.cuda_heap:
 
 
 build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
-build("qx_memory", ["large_commit"], ["/DQX_FAULTS"])
+build("qx_memory", ["large_commit", "long_task"], ["/DQX_FAULTS"])
 build("qx_helpers", ["helper", "helper_idle", "helper_crash", "hang", "crash", "child_memory", "group_oom"],
       ["/DQX_FAULTS"])
 build("qx_fault", "no_child recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "

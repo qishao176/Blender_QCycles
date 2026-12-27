@@ -171,10 +171,27 @@ def run(device, install, directory):
     planes = {"Image": image("Base", _base), "Overlay": image("Overlay", _overlay),
               "Mask": controls[0], "Value": controls[1], "Vector": combine.outputs[0],
               "Depth": controls[2]}
+    # Native mute bypasses links. An unlinked Image uses Blender's downstream default,
+    # not the constant on the muted node. Compare with a built-in node in this tree.
+    native = tree.nodes.new("CompositorNodeBrightContrast")
+    native.inputs["Image"].default_value = A
+    native.mute = True
+    tree.links.new(native.outputs[0], out.inputs[0])
+    disconnected = render("native_muted")
+    assert disconnected == (tuple(out.inputs[0].default_value),) * 64
+    tree.nodes.remove(native)
+    tree.links.new(mix.outputs[0], out.inputs[0])
     # Every socket must be able to establish the operation domain by itself.
     for name, source in planes.items():
         link = tree.links.new(source, inputs[name])
         check(name, {name})
+        if name != "Image":
+            requests = api.status(KEY)["requests"]
+            mix.mute = True
+            assert render("mute_" + name) == disconnected, name
+            assert [(l.from_socket.name, l.to_socket.name) for l in mix.internal_links] == [("Image", "Image")]
+            assert api.status(KEY)["requests"] == requests
+            mix.mute = False
         tree.links.remove(link)
     tree.links.new(planes["Image"], inputs["Image"])
     tree.links.new(image("Small", _overlay, 4, 4), inputs["Overlay"])
@@ -329,6 +346,9 @@ def run(device, install, directory):
     _layout(mix)
     assert all(mix.inputs[k].is_linked for k in WIDTHS) and mix.outputs[0].is_linked
     assert mix.inputs["Factor"].default_value == 0.5 and mix.inputs["Value"].default_value == 3.25
+    mix.mute = True
+    assert render("missing_muted") == tuple(_base(x, y) for y in range(8) for x in range(8))
+    mix.mute = False
     render("restored", "Missing or incompatible extension")
     assert not api.status(KEY)["pid"]
     assert bpy.ops.preferences.addon_enable(module=owner) == {"FINISHED"}

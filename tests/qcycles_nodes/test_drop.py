@@ -305,6 +305,66 @@ def inline_edit(folder, node, area, region):
     print("QX new Text, independent inline sources PASS", flush=True)
 
 
+def native_mute(folder, keys):
+    """Use the factory M keymap in both editors. Check results as well as UI state."""
+    api = bpy.qcycles_nodes
+    area = next(a for a in bpy.context.screen.areas if a.type == 'NODE_EDITOR')
+    win = bpy.context.window
+    scene = bpy.context.scene
+    bpy.context.preferences.view.render_display_type = 'NONE'
+    for name, effect, group in (("qx_wrangle", "mesh_wrangle", "Wrangle"),
+                                ("qx_layers", "depth_mix", "Layers")):
+        tree = bpy.data.node_groups[group]
+        area.ui_type = tree.bl_idname
+        area.spaces.active.pin = True
+        area.spaces.active.node_tree = tree
+        node = next(n for n in tree.nodes if n.get("qx_effect") == effect)
+        for n in tree.nodes:
+            n.select = n == node
+        tree.nodes.active = node
+        yield 0.3
+        assert area.spaces.active.edit_tree == tree and not node.mute
+        region = next(r for r in area.regions if r.type == 'WINDOW')
+        pos = dict(x=region.x + region.width // (3 if group == "Layers" else 2), y=region.y + region.height // 2)
+        with bpy.context.temp_override(area=area, region=region):
+            assert bpy.ops.node.mute_toggle.poll() and node.select, (group, node.select)
+            bpy.ops.node.view_all()
+        yield 0.3
+        win.event_simulate(type='MOUSEMOVE', value='NOTHING', **pos)
+        yield 0.15
+        for muted in (True, False):
+            before = api.status(keys[name])["requests"]
+            for value in ('PRESS', 'RELEASE'):
+                win.event_simulate(type='M', value=value, **pos)
+            yield 0.4
+            assert node.mute == muted, (group, node.mute, node.select, area.spaces.active.edit_tree)
+            assert [(l.from_socket.name, l.to_socket.name) for l in node.internal_links] == [
+                ("Geometry", "Geometry") if group == "Wrangle" else ("Image", "Image")]
+            if group == "Wrangle":
+                ob = scene.objects["Cube"]
+                data = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+                assert [v.co.x for v in data.vertices] == [v.co.x + (0 if muted else 5) for v in ob.data.vertices]
+            else:
+                scene.render.filepath = str(folder / f"mute-{muted}.exr")
+                assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
+                image = bpy.data.images.load(scene.render.filepath, check_existing=False)
+                rgba = (0.5, 0, 0, 1) if muted else (0.25, 0.5, 0, 1)
+                assert tuple(image.pixels[:]) == rgba * 64, image.pixels[:4]
+                bpy.data.images.remove(image)
+            after = api.status(keys[name])["requests"]
+            assert (after == before if muted else after > before), (group, muted, before, after)
+            print("QX M key", group, muted, before, after, flush=True)
+        if group == "Layers":
+            for undo in (True, False):
+                for value in ('PRESS', 'RELEASE'):
+                    win.event_simulate(type='Z', value=value, ctrl=True, shift=not undo, **pos)
+                yield 0.4
+                restored = bpy.data.node_groups[group]
+                target = next(n for n in restored.nodes if n.get("qx_effect") == effect)
+                assert target.mute == undo and target.inputs["Image"].is_linked
+            print("QX M undo and redo PASS", flush=True)
+
+
 def drop(path):
     # The outer operator can report FINISHED even if the installer never opens.
     # Observe only the native drop dialog's draw function, including before ESC.
@@ -360,6 +420,8 @@ def steps(folder):
     if trusted:
         localized(keys, nodes)
     yield from editor_capture(folder, nodes[0], trusted=trusted)
+    if trusted:
+        yield from native_mute(folder, keys)
 
 
 def start():

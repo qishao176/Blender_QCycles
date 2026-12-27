@@ -210,6 +210,51 @@ def v0():
     except RuntimeError as error:
         assert "QCycles" in str(error)
     assert ob.modifiers.get("qx_modifier")
+    for node in tree.nodes:
+        if node.bl_idname == "GeometryNodeQXExternal":
+            node.mute = True
+    assert coords(ob) == (1, 2, 3)
+    peer_requests = api.status(B)["requests"]
+    muted_path = str(profile / "muted.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=muted_path)
+    assert bpy.ops.preferences.addon_disable(module=owner) == {'FINISHED'}
+    bpy.ops.wm.open_mainfile(filepath=muted_path, use_scripts=True)
+    ob = bpy.data.objects["qx_object"]
+    tree = ob.modifiers["qx_modifier"].node_group
+    bridges = [n for n in tree.nodes if n.bl_idname == "GeometryNodeQXExternal"]
+    assert len(bridges) == 3 and all(n.mute for n in bridges) and len(tree.links) == link_count
+    assert tree.nodes["Preserved"].source.as_string() == "retained"
+    assert coords(ob) == (1, 2, 3) and api.status(B)["requests"] == peer_requests
+    assert bpy.ops.preferences.addon_enable(module=owner) == {'FINISHED'}
+    bpy.context.view_layer.objects.active = ob
+    assert bpy.ops.object.modifier_apply(modifier="qx_modifier") == {'FINISHED'}
+    assert not ob.modifiers and coords(ob) == (1, 2, 3)
+    assert not api.status(A)["pid"] and api.status(B)["requests"] == peer_requests
+    log("mute, missing package, reopen and native Apply PASS")
+    # The same group may have both muted and live instances. A muted path must not
+    # suppress inspection of another path or cause the shared tree to execute.
+    for node in bridges:
+        node.mute = False
+    nested, parent, source, sink = make()
+    group = parent.nodes.new("GeometryNodeGroup")
+    group.node_tree = tree
+    group.mute = True
+    live = parent.nodes.new("GeometryNodeGroup")
+    live.node_tree = tree
+    chain(parent, source, group, live, sink)
+    bpy.context.view_layer.objects.active = nested
+    assert coords(nested) == good
+    try:
+        assert bpy.ops.object.modifier_apply(modifier="qx_modifier") == {'CANCELLED'}
+    except RuntimeError as error:
+        assert "QCycles" in str(error)
+    assert nested.modifiers.get("qx_modifier")
+    live.mute = True
+    requests = [api.status(k)["requests"] for k in (A, B)]
+    assert coords(nested) == (1, 2, 3)
+    assert bpy.ops.object.modifier_apply(modifier="qx_modifier") == {'FINISHED'}
+    assert [api.status(k)["requests"] for k in (A, B)] == requests
+    log("shared group mute and live preflight PASS")
     large, lt, li, lo = make(100000)
     lnode = ext(lt, B, "recover", 1)
     chain(lt, li, lnode, lo)
@@ -443,8 +488,23 @@ def helpers():
     large_key = "qx_memory@0.1.0"
     limits = {p["key"]: (p["worker_memory_mb"], p["budget_mb"]) for p in api.packages()}
     assert limits[B] == (512, 1) and limits[key] == (96, 256) and limits[large_key] == (8192, 1)
-    large = ext(tree, large_key, "large_commit", 1)
+    assert "optional_timeout_v1" in api.FEATURES
+    deadlines = {p["key"]: p["timeout_ms"] for p in api.packages()}
+    assert deadlines[A] == deadlines[large_key] == 0 and deadlines[B] == 1200
+    large = ext(tree, large_key, "long_task", 1)
     chain(tree, other, large, out)
+    start = time.perf_counter()
+    assert request(tree, ob) == (4, 5, 6), api.status(large_key)
+    elapsed = time.perf_counter() - start
+    assert elapsed > 5
+    timer = threading.Timer(0.2, api.cancel, (large_key,))
+    timer.start()
+    start = time.perf_counter()
+    assert request(tree, ob) == (1, 2, 3)
+    timer.join()
+    assert time.perf_counter() - start < 3 and api.status(large_key)["message"] == "long_task CANCELLED"
+    log("optional timeout PASS", round(elapsed, 3), "seconds, cancel detected")
+    large["qx_effect"] = "large_commit"
     assert request(tree, ob) == (4, 5, 6), api.status(large_key)
     large_pid = api.status(large_key)["pid"]
     node = ext(tree, key, "child_memory", 4)
@@ -511,6 +571,7 @@ def validation():
                 worker="worker.exe", dependencies={}, timeout_ms=500,
                 budget_mb=2, nodes=[dict(id="test", label="Test", template="point")])
     for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
+                    *(dict(timeout_ms=value) for value in (True, -1, 1.5, "500", None, 2**31)),
                     *(dict(worker_memory_mb=value) for value in (True, 0, -1, 1.5, "1024", None, 2**31, 2**64)),
                     *(dict(max_children=value) for value in (True, -1, 9, 1.5, None)),
                     dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=9999),

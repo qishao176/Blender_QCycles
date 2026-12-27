@@ -62,6 +62,10 @@ static void inject(const std::string &effect, Reply &r, const float *input)
       r.status = Unsupported;
     }
   }
+  else if (effect == "long_task") {
+    /* Bounded test for legitimate work longer than the former five-second cap. */
+    Sleep(5400);
+  }
   else if (effect == "large_commit") {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     MEMORYSTATUSEX memory{};
