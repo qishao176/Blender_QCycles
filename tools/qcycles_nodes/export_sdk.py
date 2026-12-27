@@ -27,6 +27,7 @@ SDK_FILES = set("""
 doc/qcycles_external_node_sdk_contract.md
 doc/qcycles_external_node_sdk_design.md
 doc/qcycles_external_node_sdk_showcase.md
+locale/po/zh_HANS.po
 scripts/modules/bpy/__init__.py
 scripts/modules/bpy/qcycles_nodes.py
 scripts/startup/bl_ui/node_add_menu_compositor.py
@@ -42,6 +43,7 @@ source/blender/depsgraph/intern/builder/deg_builder_relations.cc
 source/blender/editors/geometry/node_group_operator.cc
 source/blender/editors/object/object_bake_simulation.cc
 source/blender/editors/object/object_modifier.cc
+source/blender/editors/space_node/node_draw.cc
 source/blender/makesdna/DNA_userdef_types.h
 source/blender/makesrna/intern/rna_nodetree.cc
 source/blender/makesrna/intern/rna_text_api.cc
@@ -69,6 +71,7 @@ tests/qcycles_nodes/reject.py
 tests/qcycles_nodes/run_windows.ps1
 tests/qcycles_nodes/test_compositor_policy.py
 tests/qcycles_nodes/test_curve.py
+tests/qcycles_nodes/test_drop.py
 tests/qcycles_nodes/test_cycles.py
 tests/qcycles_nodes/test_layers.py
 tests/qcycles_nodes/test_layers_hd.py

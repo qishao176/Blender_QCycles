@@ -294,7 +294,7 @@ def mesh_faults(other_pid):
     before = api.status(B)
     assert coords(large) == (1, 2, 3)
     status = api.status(B)
-    assert "BUDGET_EXCEEDED" in status["message"] and status["requests"] == before["requests"]
+    assert status["message"] == "mesh_recover BUDGET_EXCEEDED" and status["requests"] == before["requests"]
     assert status["pid"] == before["pid"] and api.status(A)["pid"] == other_pid
     node.inputs["Bindings"].default_value = ""
     assert coords(large) == (7, 7, 7)
@@ -441,6 +441,11 @@ def validation():
                 budget_mb=2, nodes=[dict(id="test", label="Test", template="point")])
     for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
                     dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=9999),
+                    dict(translations={"zh_HANS": {"Other": "Test"}}),
+                    dict(translations={"zh_HANS": {"Test": "../Other"}}),
+                    dict(translations={"zh_HANS": {"Test": "a" * 64}}),
+                    dict(translations={"zh_HANS": {"Test": "a\nb"}}),
+                    dict(translations={"../bad": {"Test": "Label"}}),
                     dict(menu_label="../Root"), dict(menu_label=""), dict(menu_label="Tools/Bad"),
                     *(dict(nodes=[dict(spec["nodes"][0], submenu=path)])
                       for path in ([".."], [""], "root", ["a"] * 5, ["/"], ["a\\b"])),

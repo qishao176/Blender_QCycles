@@ -22,6 +22,8 @@ def register():
         raise RuntimeError("UNSUPPORTED_HOST: QCycles node template unavailable")
     if "color" in required and not {"color_device_v1", "translate_v1"}.issubset(getattr(api, "FEATURES", ())):
         raise RuntimeError("UNSUPPORTED_HOST: missing color capabilities")
+    if HAS_TRANSLATIONS and "label_translations_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: node label translations unavailable")
     api.register_node_module(__name__, __file__)
 
 
@@ -29,6 +31,29 @@ def unregister():
     import bpy
     bpy.qcycles_nodes.unregister_node_module(__name__)
 '''
+
+
+# Only the ZIP owns its display strings. The host restricts their translation contexts.
+labels_zh = {
+    "qx_wrangle": {
+        "QCycles Wrangle": "QCycles 属性运算（Wrangle）",
+        "Point Wrangle (Legacy)": "点属性运算（旧版）",
+        "Mesh Point Wrangle": "网格点属性运算",
+        "Face Wrangle": "面属性运算",
+        "Corner Wrangle": "面角属性运算",
+        "Detail Wrangle": "整体运算",
+    },
+    "qx_image": {
+        "QCycles Color": "QCycles 颜色",
+        "Gain": "增益", "Invert RGB": "反转 RGB", "Pixel Marker": "像素标记",
+        "GPU Gain": "GPU 增益", "Channels": "通道", "RGB": "RGB",
+    },
+    "qx_layers": {"QCycles Layers": "QCycles 图层", "Depth Mix": "深度混合"},
+    "qx_demo": {
+        "QCycles qx_demo": "QCycles 示例", "Point Offset": "点偏移",
+        "Second Offset": "第二次偏移", "Attribute Filter": "属性过滤", "Attributes": "属性",
+    },
+}
 
 
 def build(ident, names, flags, *, extra=()):
@@ -92,6 +117,8 @@ platforms = ["windows-x64"]
                                   compute="cpu", gpu_compositor="stage")
                              for name in ("identity", "gpu_oom", "cpu_oom", "stride", "overflow", "crash",
                                           "format", "count", "nan", "overrun", "shape", "width"))
+    if ident in labels_zh:
+        spec["translations"] = {"zh_HANS": labels_zh[ident]}
     exe = out / (ident + ".exe")
     subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/MT", "/W4",
                     "/I" + str(root / "source/blender/nodes"), *flags,
@@ -101,9 +128,15 @@ platforms = ["windows-x64"]
     with zipfile.ZipFile(out / (ident + ".zip"), "w", zipfile.ZIP_DEFLATED) as zip_file:
         zip_file.writestr("blender_manifest.toml", manifest)
         required = sorted({node["template"] for node in spec["nodes"]})
-        zip_file.writestr("__init__.py", entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")"))
+        init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
+        zip_file.writestr("__init__.py", init.replace("HAS_TRANSLATIONS", str("translations" in spec)))
         zip_file.writestr("nodes.json", json.dumps(spec, indent=2))
         zip_file.write(exe, "worker.exe")
+    if ident in {"qx_wrangle", "qx_image", "qx_layers"}:
+        # Keep destructive fault fixtures and intermediate files out of the user-facing folder.
+        import shutil
+        (out / "install").mkdir(exist_ok=True)
+        shutil.copyfile(out / (ident + ".zip"), out / "install" / (ident + ".zip"))
 
 
 parser = argparse.ArgumentParser(description=__doc__)
