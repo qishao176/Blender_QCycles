@@ -153,6 +153,16 @@ def run(device, install, make, coords, directory):
     install("qx_schema_fault")
     fault = "qx_schema_fault@0.1.0"
     node["qx_package"] = fault
+    assert "worker_warning_v1" in api.FEATURES
+    node["qx_effect"] = "planes_warn"
+    check((0.5, 0.5, 0.375, 1))
+    flagged = api.status(fault)
+    assert flagged["message"] == "planes_warn WARNING Constant input" and flagged["pid"], flagged
+    node["qx_effect"] = "planes_recover"
+    check((0.5, 0.5, 0.375, 1))
+    cleared = api.status(fault)
+    assert cleared["message"] == "planes_recover OK" and cleared["pid"] == flagged["pid"]
+    print("QX validated warning and recovery PASS", device, flush=True)
 
     def reject(reason):
         committed = path.stat().st_mtime_ns, path.read_bytes()

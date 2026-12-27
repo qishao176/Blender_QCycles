@@ -141,6 +141,16 @@ def preview():
     assert pulse() is None
     stopped()
     node.mute = False
+    node.inputs[1].default_value[1] = 5
+    pulse = begin()
+    assert pulse() and coords(ob) == (2, 3, 4) and evaluated(ob).vertices[0].co.y == 5
+    warning = api.status(key)
+    assert warning["message"] == "preview_offset WARNING Preview sample" and warning["pid"]
+    assert pulse() and coords(ob) == (3, 4, 5) and api.status(key)["pid"] == warning["pid"]
+    assert evaluated(ob).vertices[0].co.y == 10
+    api.stop_preview(key)
+    node.inputs[1].default_value[1] = 0
+    stopped()
     for fault, message in enumerate(("WORKER_EXIT", "CPU_OOM", "GPU_OOM", "NON_FINITE"), 1):
         pulse = begin()
         assert pulse() and coords(ob) == (2, 3, 4)
@@ -737,6 +747,10 @@ def denied():
     assert owner not in sys.modules and not api.packages() and owner not in prefs.addons
     (name, meta, package), = api._installed()
     assert name == owner and package is None and meta["description"] and meta["author"]
+    for expanded in (True, False):
+        assert bpy.ops.preferences.addon_expand(module=owner) == {'FINISHED'}
+        assert next(api._installed())[1]["show_expanded"] == expanded
+        assert owner not in sys.modules and not api.packages() and owner not in prefs.addons
     errors = []
     assert addon_utils.enable(owner, default_set=True, handle_error=errors.append) is None
     assert len(errors) == 1 and owner not in sys.modules and owner not in prefs.addons
@@ -905,6 +919,9 @@ def validation():
                     *(dict(max_children=value) for value in (True, -1, 2**31, 1.5, None)),
                     dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=2**31),
                     dict(translations={"zh_HANS": {"Other": "Test"}}),
+                    dict(translations={"zh_HANS": {"diagnostic:": "Empty"}}),
+                    dict(translations={"zh_HANS": {"diagnostic:Unsafe": "bad\ntext"}}),
+                    dict(translations={"zh_HANS": {"diagnostic:Unsafe": "x" * 256}}),
                     dict(translations={"zh_HANS": {"Test": "../Other"}}),
                     dict(translations={"zh_HANS": {"Test": "a" * 64}}),
                     dict(translations={"zh_HANS": {"Test": "a\nb"}}),

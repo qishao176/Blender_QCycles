@@ -152,7 +152,8 @@ platforms = ["windows-x64"]
     if ident == "qx_schema":
         spec.update(menu_label="Socket Examples", nodes=schema_nodes(), budget_mb=2048)
     if ident == "qx_schema_fault":
-        spec.update(nodes=[dict(schema_nodes()[1], id="planes_" + effect) for effect in names])
+        spec.update(nodes=[dict(schema_nodes()[1], id="planes_" + effect) for effect in names],
+                    translations={"zh_HANS": {"diagnostic:Constant input": "输入是常量"}})
     if ident == "qx_image":
         spec.update(menu_label="QCycles Color", budget_mb=512)
         for node in spec["nodes"]:
@@ -268,7 +269,7 @@ build("qx_private", [], ["/DQX_SCHEMA", "/DQX_PRIVATE"])
 build("qx_private_fault", [], ["/DQX_SCHEMA", "/DQX_PRIVATE", "/DQX_PRIVATE_FAULT"])
 build("qx_preview", [], ["/DQX_SCHEMA", "/DQX_PREVIEW"])
 build("qx_schema", [], ["/DQX_SCHEMA"])
-build("qx_schema_fault", "recover readonly crash cpu_oom gpu_oom overrun nan late offset stride overflow "
+build("qx_schema_fault", "recover warn readonly crash cpu_oom gpu_oom overrun nan late offset stride overflow "
       "size access count format".split(), ["/DQX_SCHEMA", "/DQX_FAULTS"])
 build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
 build("qx_memory", ["large_commit", "long_task"], ["/DQX_FAULTS"])

@@ -610,6 +610,9 @@ static void process_sockets(const Task &t, Reply &r)
     if (fault == 4) {
       *b[2].out = NAN;
     }
+    if (fault == 5) {
+      std::snprintf(r.diagnostic, sizeof(r.diagnostic), "WARNING Preview sample");
+    }
 #    endif
     r.format = SocketPlanes;
     r.stride = 4;
@@ -619,6 +622,9 @@ static void process_sockets(const Task &t, Reply &r)
 #    ifdef QX_FAULTS
     const std::string effect(t.effect + 7);
     inject(effect, r, reinterpret_cast<const float *>(src));
+    if (effect == "warn" || effect == "nan") {
+      std::snprintf(r.diagnostic, sizeof(r.diagnostic), "WARNING Constant input\nignored");
+    }
     if (effect == "overrun") {
       dst[bytes[1]] = 0;
     }
