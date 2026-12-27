@@ -1,11 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Blender Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Run with factory startup in a window to exercise scene replacement during Cycles IPR."""
+"""Run in a fresh Blender window with --factory-startup -P cycles_lpe_scene_switch.py.
+
+Append -- --dlss for OptiX progressive reconstruction. The test closes its own window.
+"""
 import os
+import sys
+import time
 import traceback
 
 import bpy
 from cycles import engine, viewport
+
+assert '--factory-startup' in sys.argv and not bpy.app.background and not bpy.data.filepath
 
 # A stale scene can still point to readable memory. Check the callback order
 # even when the allocator happens to hide the invalid access.
@@ -40,47 +47,106 @@ engine.reset = track_reset
 viewport.sync_viewer = track_viewer
 engine.sync = track_sync
 
-window = bpy.context.window
-area = next(a for a in window.screen.areas if a.type == 'VIEW_3D')
-space = area.spaces.active
-original = window.scene
-original.render.engine = 'CYCLES'
-original.cycles.preview_samples = 2
-original.cycles.use_preview_denoising = False
-space.shading.type = 'RENDERED'
-step = 0
+dlss = '--dlss' in sys.argv
+if dlss:
+    prefs = bpy.context.preferences.addons['cycles'].preferences
+    prefs.compute_device_type = 'OPTIX'
+    prefs.refresh_devices()
+    for device in prefs.devices:
+        device.use = device.type == 'OPTIX'
+    assert prefs.has_dlss_gpu_devices()
+
+
+def configure(scene):
+    scene.render.engine = 'CYCLES'
+    c = scene.cycles
+    c.device = 'GPU' if dlss else 'CPU'
+    c.preview_samples = 4
+    c.use_preview_denoising = dlss
+    if dlss:
+        c.preview_denoiser = 'DLSS'
+        c.dlss_progressive = True
+        c.dlss_preview_density = 20
+        c.denoiser = 'DLSS'
+        c.dlss_render_density = 50
+        assert c.preview_denoiser == 'DLSS' and c.dlss_progressive
+
+
+def exercise():
+    # Undo replaces datablocks. Resolve them again after every event loop turn.
+    name = bpy.context.scene.name
+    for _ in range(4):
+        assert bpy.context.scene.name == name
+        assert bpy.ops.scene.new(type='EMPTY') == {'FINISHED'}
+        configure(bpy.context.scene)
+        other = bpy.context.scene.name
+        assert other != name
+        yield 'new empty scene'
+        assert bpy.context.scene.name == other
+        bpy.context.window.scene = bpy.data.scenes[name]
+        bpy.data.scenes.remove(bpy.data.scenes[other])
+        yield 'switch back and remove scene'
+
+    assert bpy.ops.ed.undo_push(message="Original scene") == {'FINISHED'}
+    assert bpy.ops.scene.new(type='EMPTY') == {'FINISHED'}
+    configure(bpy.context.scene)
+    other = bpy.context.scene.name
+    assert bpy.ops.ed.undo_push(message="Empty scene") == {'FINISHED'}
+    yield 'push scene change'
+    assert bpy.ops.ed.undo() == {'FINISHED'}
+    yield 'undo scene change'
+    assert bpy.context.scene.name == name and other not in bpy.data.scenes
+    assert bpy.ops.ed.redo() == {'FINISHED'}
+    yield 'redo scene change'
+    assert bpy.context.scene.name == other
+    assert bpy.ops.ed.undo() == {'FINISHED'}
+    yield 'return to original'
+    assert bpy.context.scene.name == name
+    if dlss:
+        bpy.context.scene.cycles.use_preview_denoising = False
+        yield 'disable DLSS'
+        bpy.context.scene.cycles.use_preview_denoising = True
+        yield 'enable DLSS'
+    assert bpy.ops.object.select_all(action='SELECT') == {'FINISHED'}
+    assert bpy.ops.object.delete() == {'FINISHED'}
+    assert bpy.ops.ed.undo_push(message="Delete objects") == {'FINISHED'}
+    yield 'delete objects'
+    assert not bpy.context.scene.objects
+    assert bpy.ops.ed.undo() == {'FINISHED'}
+    yield 'undo delete'
+    assert bpy.context.scene.objects
+    assert bpy.ops.ed.redo() == {'FINISHED'}
+    yield 'redo delete'
+    assert not bpy.context.scene.objects
+
+
+configure(bpy.context.scene)
+next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D').spaces.active.shading.type = 'RENDERED'
+steps = exercise()
+deadline = time.monotonic() + 60
 
 
 def switch_scene():
-    global step
+    global deadline
     try:
-        assert space.shading.type == 'RENDERED'
-        if window.scene.session_uid not in synced:
+        area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
+        assert area.spaces.active.shading.type == 'RENDERED'
+        assert time.monotonic() < deadline, 'Viewport failed to sync after scene change'
+        if bpy.context.scene.session_uid not in synced:
             return 0.1
         synced.clear()
-        if step == 8:
-            assert window.scene == original
+        with bpy.context.temp_override(area=area):
+            label = next(steps, None)
+        if label is None:
             engine.reset = reset
             viewport.sync_viewer = sync_viewer
             engine.sync = sync
-            print("PASS: Cycles rendered viewport scene switching", flush=True)
+            print("PASS: Cycles scene switching and undo/redo", "DLSS" if dlss else "CPU", flush=True)
             bpy.ops.wm.quit_blender()
             return None
-        if step % 2 == 0:
-            assert window.scene == original
-            assert bpy.ops.scene.new(type='EMPTY') == {'FINISHED'}
-            assert window.scene != original
-            window.scene.render.engine = 'CYCLES'
-            window.scene.cycles.preview_samples = 2
-            window.scene.cycles.use_preview_denoising = False
-        else:
-            empty = window.scene
-            window.scene = original
-            bpy.data.scenes.remove(empty)
-        step += 1
-        print("Scene switch", step, window.scene.name, flush=True)
-        area.tag_redraw()
-        return 0.6
+        print(label, bpy.context.scene.name, flush=True)
+        deadline = time.monotonic() + 30
+        return 0.8
     except Exception:
         traceback.print_exc()
         os._exit(1)

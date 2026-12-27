@@ -39,6 +39,7 @@
 #include "util/task.h"
 #include "util/types.h"
 
+#include "DEG_depsgraph_query.hh"
 #include "GPU_state.hh"
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf_types.hh"
@@ -437,6 +438,21 @@ static PyObject *view_draw_func(PyObject * /*self*/, PyObject *args)
   BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
 
   if (PyLong_AsVoidPtr(pyrv3d)) {
+    auto *graph = static_cast<blender::Depsgraph *>(PyLong_AsVoidPtr(pygraph));
+    if (PyErr_Occurred()) {
+      return nullptr;
+    }
+    /* A redraw can arrive before view_update after switching scenes or undo.
+     * Only inspect the current graph. The cached graph and scene may already be freed. */
+    if (!graph || !session->session || graph != session->b_depsgraph ||
+        DEG_get_bmain(graph) != session->b_data ||
+        DEG_get_evaluated_scene(graph) != session->b_scene)
+    {
+      session->tag_update();
+      session->tag_redraw();
+      Py_RETURN_NONE;
+    }
+
     /* 3d view drawing */
     int viewport[4];
     blender::GPU_viewport_size_get_i(viewport);
