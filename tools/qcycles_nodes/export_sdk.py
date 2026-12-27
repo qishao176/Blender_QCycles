@@ -249,6 +249,11 @@ def export(checkout, commit, scratch):
     for record, path in zip(raw[::2], raw[1::2]):
         require(record.startswith((b":000000 100644 ", b":100644 100644 ")) and
                 record.endswith((b" A", b" M")), "Only added or modified regular files are supported")
+        # After integration the renderer evolves independently. Exclude edits
+        # to existing Cycles sources and tests, never additions or SDK files.
+        if (base != BASE and record.endswith(b" M") and
+                path.startswith((b"intern/cycles/", b"tests/python/cycles_"))):
+            continue
         paths.add(path.decode())
     paths.discard(EXPORTER)
     for path, oid in FORK_ONLY.items():

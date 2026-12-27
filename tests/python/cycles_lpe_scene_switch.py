@@ -22,7 +22,7 @@ reset = engine.reset
 sync_viewer = viewport.sync_viewer
 sync = engine.sync
 events = []
-synced = set()
+synced = {}
 transparent = '--transparent' in sys.argv
 
 
@@ -42,7 +42,9 @@ def track_sync(renderer, depsgraph, data):
         print("Unsafe viewport update order", events[-2:], flush=True)
         os._exit(1)
     events.clear()
-    synced.add(depsgraph.scene.session_uid)
+    # An unrelated redraw may sync the old evaluated settings after a toggle.
+    evaluated = depsgraph.scene_eval.cycles
+    synced[depsgraph.scene.session_uid] = (evaluated.use_preview_denoising, evaluated.preview_denoiser)
     return result
 
 
@@ -169,8 +171,11 @@ def switch_scene():
     try:
         area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
         assert area.spaces.active.shading.type == 'RENDERED'
-        assert time.monotonic() < deadline, 'Viewport failed to sync after scene change'
-        if bpy.context.scene.session_uid not in synced:
+        scene = bpy.context.scene
+        expected = (scene.cycles.use_preview_denoising, scene.cycles.preview_denoiser)
+        actual = synced.get(scene.session_uid)
+        assert time.monotonic() < deadline, ('Viewport failed to sync', scene.name, expected, actual)
+        if actual != expected:
             return 0.1
         synced.clear()
         with bpy.context.temp_override(area=area):

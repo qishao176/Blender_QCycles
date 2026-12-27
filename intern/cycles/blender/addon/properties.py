@@ -425,6 +425,12 @@ def update_render_engine(self, context):
     scene.update_render_engine()
 
 
+def update_preview_denoising(self, _context):
+    # A scripted toggle may have no UI notifier. Refresh the evaluated settings
+    # of the owning scene, including when another scene is active after undo.
+    self.id_data.update_tag()
+
+
 def overscan_controls_enabled(self):
     if getattr(self, "overscan_mode", 'PERCENTAGE') == 'PIXELS':
         return any(
@@ -571,12 +577,14 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         name="Use Viewport Denoising",
         description="Denoise the image in the 3D viewport",
         default=False,
+        update=update_preview_denoising,
     )
     preview_denoiser: EnumProperty(
         name="Viewport Denoiser",
         description="Denoise the image after each preview update with the selected denoiser",
         items=enum_preview_denoiser,
         default=0,
+        update=update_preview_denoising,
     )
     preview_denoising_prefilter: EnumProperty(
         name="Viewport Denoising Prefilter",
