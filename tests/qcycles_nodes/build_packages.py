@@ -47,7 +47,6 @@ def unregister():
 labels_zh = {
     "qx_wrangle": {
         "QCycles Wrangle": "QCycles 属性运算（Wrangle）",
-        "Point Wrangle (Legacy)": "点属性运算（旧版）",
         "Mesh Point Wrangle": "网格点属性运算",
         "Face Wrangle": "面属性运算",
         "Corner Wrangle": "面角属性运算",
@@ -115,7 +114,7 @@ platforms = ["windows-x64"]
     spec = dict(id=ident, version=version, protocol=1, platform="windows-x64",
                 worker="worker.exe", dependencies={},
                 budget_mb=1 if ident == "qx_fault" else 256,
-                nodes=[dict(id=name, label=name.replace("_", " ").title(), template="point_text" if ident == "qx_wrangle" else "point")
+                nodes=[dict(id=name, label=name.replace("_", " ").title(), template="mesh_point")
                        for name in names])
     if ident == "qx_schema":
         spec.update(menu_label="Socket Examples", nodes=schema_nodes(), budget_mb=2048)
@@ -139,7 +138,6 @@ platforms = ["windows-x64"]
             node.update(template="layers", compute=compute, gpu_compositor="stage")
     if ident == "qx_wrangle":
         spec["menu_label"] = "QCycles Wrangle"
-        spec["nodes"][0]["label"] = "Point Wrangle (Legacy)"
         for domain, effect, label in (("point", "mesh_wrangle", "Mesh Point Wrangle"),
                                       ("face", "face_wrangle", "Face Wrangle"),
                                       ("corner", "corner_wrangle", "Corner Wrangle"),
@@ -230,7 +228,7 @@ build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
 build("qx_memory", ["large_commit", "long_task"], ["/DQX_FAULTS"])
 build("qx_helpers", ["helper", "helper_idle", "helper_crash", "hang", "crash", "child_memory", "group_oom"],
       ["/DQX_FAULTS"])
-build("qx_fault", "no_child recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "
+build("qx_fault", "hold_output no_child recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "
       "offset size count stride overflow access format malformed status nan wrong_version truncated oversize overrun map_fail".split(), ["/DQX_FAULTS"])
 
 build("qx_image", ["gain", "invert_rgb", "marker", "gpu_gain"], ["/DQX_IMAGE"])
@@ -238,4 +236,4 @@ build("qx_layers", ["depth_mix"], ["/DQX_LAYERS"])
 build("qx_layers_fault", ["layers_" + name for name in
                           ("shape", "stride", "overflow", "nan", "overrun", "crash", "recover", "strict", "prefer")],
       ["/DQX_LAYERS_FAULT"])
-build("qx_wrangle", ["point_wrangle"], ["/DQX_WRANGLE"])
+build("qx_wrangle", [], ["/DQX_WRANGLE"])

@@ -360,7 +360,7 @@ class ExternalOperation : public NodeOperation {
       }
     }
     qx::Candidate result;
-    if (auto error = qx::run(package, batch, result); !error.empty()) {
+    if (auto error = qx::run(package, batch, lease_, result); !error.empty()) {
       return error;
     }
     readbacks.clear();
@@ -685,7 +685,7 @@ class ExternalOperation : public NodeOperation {
     batch.data = layers.planes[0];
 
     qx::Candidate result;
-    const std::string error = qx::run(package, batch, result);
+    const std::string error = qx::run(package, batch, lease_, result);
     if (!error.empty()) {
       return fail(error);
     }

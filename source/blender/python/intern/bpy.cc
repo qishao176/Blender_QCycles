@@ -706,14 +706,15 @@ static PyObject *qx_install(PyObject *, PyObject *args)
     PyObject *item = PyList_GET_ITEM(items, i);
     if (!PyTuple_Check(item) ||
         !PyArg_ParseTuple(item, "siipp|s", &id, &kind, &compute, &stage, &translate, &schema) ||
-        kind < 0 || kind > 9 || ((kind >= 8) != bool(*schema)) || compute < 0 || compute > 2 ||
-        (kind != 2 && translate) || (kind != 2 && kind != 7 && kind != 9 && (compute || stage)))
+        kind < 0 || kind == 1 || kind > 9 || ((kind >= 8) != bool(*schema)) || compute < 0 ||
+        compute > 2 || (kind != 2 && translate) ||
+        (kind != 2 && kind != 7 && kind != 9 && (compute || stage)))
     {
       PyErr_SetString(PyExc_TypeError, "Invalid external node descriptor");
       return nullptr;
     }
     effects.push_back({id,
-                       kind == 1 || (kind >= 3 && kind <= 6),
+                       kind >= 3 && kind <= 6,
                        kind == 2 || kind == 7 || kind == 9,
                        nodes::qx::Compute(compute),
                        bool(stage),
@@ -753,12 +754,51 @@ static PyObject *qx_status(PyObject *, PyObject *arg)
     return nullptr;
   }
   const auto s = nodes::qx::status(key);
-  return Py_BuildValue("{sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss}", "pid", s.pid, "generation", s.generation,
-                       "requests", s.requests, "bytes", s.bytes, "compilations", s.compilations,
-                       "message", s.message.c_str(), "shape", s.shape.c_str(),
-                       "width", s.width, "height", s.height,
-                       "gpu_staging", s.gpu_staging ? Py_True : Py_False,
-                       "backend", s.backend.c_str(), "fallback", s.fallback.c_str());
+  return Py_BuildValue("{sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss,sK,sK,sK,sK,sK,sK,sK,sK,sK,sK}",
+                       "pid",
+                       s.pid,
+                       "generation",
+                       s.generation,
+                       "requests",
+                       s.requests,
+                       "bytes",
+                       s.bytes,
+                       "compilations",
+                       s.compilations,
+                       "message",
+                       s.message.c_str(),
+                       "shape",
+                       s.shape.c_str(),
+                       "width",
+                       s.width,
+                       "height",
+                       s.height,
+                       "gpu_staging",
+                       s.gpu_staging ? Py_True : Py_False,
+                       "backend",
+                       s.backend.c_str(),
+                       "fallback",
+                       s.fallback.c_str(),
+                       "input_maps",
+                       s.input_maps,
+                       "output_maps",
+                       s.output_maps,
+                       "input_hits",
+                       s.input_hits,
+                       "idle_bytes",
+                       s.idle_bytes,
+                       "input_bytes_total",
+                       s.input_bytes_total,
+                       "output_bytes_total",
+                       s.output_bytes_total,
+                       "allocation_ns",
+                       s.allocation_ns,
+                       "packing_ns",
+                       s.packing_ns,
+                       "exchange_ns",
+                       s.exchange_ns,
+                       "validation_ns",
+                       s.validation_ns);
 }
 
 static PyMethodDef bpy_methods[] = {

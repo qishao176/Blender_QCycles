@@ -42,7 +42,7 @@ struct Instruction {
 
 struct Program {
   std::string source;
-  qx_wire::MeshSchema layout; /* Domain 0 identifies the legacy Point protocol. */
+  qx_wire::MeshSchema layout;
   std::vector<Instruction> code;
 };
 
@@ -156,15 +156,14 @@ class Compiler {
     if (name == "@" || name == "f@" || name == "v@") {
       const auto attr = identifier(true);
       const auto &layout = program.layout;
-      const bool legacy = layout.domain == 0;
-      const bool point = legacy || layout.domain == qx_wire::MeshPoint;
+      const bool point = layout.domain == qx_wire::MeshPoint;
       if (attr == "P" && point && name != "f@") {
         return {0, 1, 2};
       }
       if (!write && attr == "offset" && name != "f@") {
         return {5, 6, 7};
       }
-      if (attr == "ptnum" || (!legacy && (attr == "primnum" || attr == "vtxnum"))) {
+      if (attr == "ptnum" || attr == "primnum" || attr == "vtxnum") {
         if (!(point && attr == "ptnum") &&
             !(layout.domain == qx_wire::MeshFace && attr == "primnum") &&
             !(layout.domain == qx_wire::MeshCorner && attr == "vtxnum"))
@@ -187,7 +186,7 @@ class Compiler {
           return attr == "numpt" ? 0 : attr == "numprim" ? 1 : 2;
         }
       }
-      const bool reference = !legacy && attr.substr(0, 4) == "ref_";
+      const bool reference = attr.substr(0, 4) == "ref_";
       const auto key = reference ? attr.substr(4) : attr;
       for (uint32_t i = 0; i < layout.columns; i++) {
         const auto &column = layout.bindings[i];
@@ -457,40 +456,19 @@ inline float evaluate(const Instruction &s, const float *v)
 /* These schemas are local copies. Canonicalize padding after the first NUL so
  * no uninitialized bytes from the sender can influence program identity. */
 inline bool make_layout(const qx_wire::Task &t,
-                        const qx_wire::MeshSchema *schema,
+                        const qx_wire::MeshSchema &schema,
                         qx_wire::MeshSchema &layout)
 {
-  if (!schema) {
-    /* Legacy Point attributes predate the reserved names of MeshBatch. */
-    if (t.column > 1 || !std::memchr(t.attribute, 0, sizeof(t.attribute))) {
-      return false;
-    }
-    const std::string_view name(t.attribute);
-    if (name == "P" || name == "ptnum" || name == "offset" ||
-        name.find_first_not_of(Compiler::identifier_chars) != std::string_view::npos ||
-        bool(t.column) != !name.empty())
-    {
-      return false;
-    }
-    if (t.column) {
-      layout.columns = 1;
-      layout.bindings[0].width = 1;
-      std::memcpy(layout.bindings[0].name, name.data(), name.size());
-    }
-    return true;
-  }
-
-  const auto shape = qx_wire::mesh_shape(*schema);
+  const auto shape = qx_wire::mesh_shape(schema);
   if (!shape.output || shape.input != t.reserved || shape.output != t.column ||
-      schema->domain != t.header.reserved ||
-      (schema->domain == qx_wire::MeshDetail && t.count != 1))
+      schema.domain != t.header.reserved || (schema.domain == qx_wire::MeshDetail && t.count != 1))
   {
     return false;
   }
-  layout.domain = schema->domain;
-  layout.columns = schema->columns;
+  layout.domain = schema.domain;
+  layout.columns = schema.columns;
   for (uint32_t i = 0; i < layout.columns; i++) {
-    const auto &column = schema->bindings[i];
+    const auto &column = schema.bindings[i];
     /* mesh_shape checked the column count, width, reference flag and terminator. */
     const std::string_view name(column.name);
     if ((name.front() >= '0' && name.front() <= '9') ||
@@ -522,7 +500,7 @@ inline void execute(const qx_wire::Task &t,
                     const float *input,
                     float *output,
                     const uint8_t *selection,
-                    const qx_wire::MeshSchema *schema = nullptr)
+                    const qx_wire::MeshSchema &schema)
 {
   /* Sequential package lane, immutable compiled entries, no shared per-node registers.
    * Compare exact source and canonical wire layout, including domain and column order. */
@@ -572,7 +550,7 @@ inline void execute(const qx_wire::Task &t,
     int width;
   };
   std::array<Plane, qx_wire::max_columns> planes{};
-  const bool point = !schema || layout.domain == qx_wire::MeshPoint;
+  const bool point = layout.domain == qx_wire::MeshPoint;
   const bool detail = layout.domain == qx_wire::MeshDetail;
   const char *domain = point                              ? "point" :
                        detail                             ? "detail" :

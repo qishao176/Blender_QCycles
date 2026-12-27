@@ -107,7 +107,7 @@ def v0():
     assert not api.status(A)["pid"]
     tree.nodes.remove(native)
     a = ext(tree, A, "point_offset", 2)
-    a.inputs["Attribute"].default_value = "weight"
+    a.inputs["Bindings"].default_value = "f@weight"
     sel = tree.nodes.new("GeometryNodeInputNamedAttribute")
     sel.data_type = "BOOLEAN"
     sel.inputs["Name"].default_value = "selected"
@@ -118,11 +118,11 @@ def v0():
     assert xyz == (3, 2, 3)
     shape = [socket.inferred_structure_type for socket in a.inputs]
     log("geometry structures", shape)
-    assert shape == ["SINGLE", "FIELD", "SINGLE", "SINGLE"]
+    assert shape == ["SINGLE", "FIELD", "SINGLE", "SINGLE", "SINGLE"]
     pid = api.status(A)["pid"]
     assert pid and not api.status(B)["pid"]
     filtered = ext(tree, A, "attribute_filter", 1)
-    filtered.inputs["Attribute"].default_value = "weight"
+    filtered.inputs["Bindings"].default_value = "f@weight"
     chain(tree, a, filtered, out)
     assert [v.value for v in evaluated(ob).attributes["weight"].data] == [1, 0, 0]
     assert ob.data.attributes["weight"].data[0].value == 2
@@ -141,6 +141,15 @@ def v0():
     assert not api.status(B)["pid"]
     assert request(tree, ob) == good
     assert api.status(B)["pid"] and api.status(A)["pid"] == pid
+    b["qx_effect"] = "hold_output"
+    assert request(tree, ob) == good
+    saved = evaluated(ob).copy()
+    before = api.status(B)
+    assert request(tree, ob) == good and saved.vertices[0].co.x == good[0]
+    assert api.status(B)["input_hits"] == before["input_hits"] + 1
+    bpy.data.meshes.remove(saved)
+    b["qx_effect"] = "recover"
+    assert request(tree, ob) == good
     start_handles = handles()
     cases = {"map_fail": "MAPPING_FAILED", "overrun": "OUTPUT_OVERRUN",
              "cpu_oom": "CPU_OOM", "gpu_oom": "GPU_OOM", "crash": "WORKER_EXIT 91",
@@ -162,7 +171,7 @@ def v0():
             timer.join()
         info = api.status(B)
         log("inject", effect, info, points, round(elapsed, 4))
-        assert elapsed < 4 and not info["pid"] and expected in info["message"]
+        assert elapsed < 4 and not info["pid"] and expected in info["message"] and not info["idle_bytes"]
         assert points == (1, 2, 3) and api.status(A)["pid"] == pid
         assert evaluated(ob).attributes["weight"].data[0].value == 2
         b["qx_effect"] = "recover"
@@ -172,12 +181,12 @@ def v0():
     log("handles", start_handles, handles())
     assert handles() <= start_handles + 8
     for reserved in ("keep", "position", "selected", ".select_vert", ".a_internal", ".corner_vert"):
-        a.inputs["Attribute"].default_value = reserved
+        a.inputs["Bindings"].default_value = "f@" + reserved
         assert coords(ob) == (1, 2, 3), reserved
-    a.inputs["Attribute"].default_value = ".custom"
+    a.inputs["Bindings"].default_value = "f@.custom"
     assert coords(ob) == good and evaluated(ob).attributes[".custom"].domain == "POINT"
     assert not ob.data.attributes.get(".custom")
-    a.inputs["Attribute"].default_value = "weight"
+    a.inputs["Bindings"].default_value = "f@weight"
     assert coords(ob) == good
     path = str(profile.parent / "roundtrip.blend")
     a.source = bpy.data.texts.new("Bound")
@@ -270,7 +279,16 @@ def v0():
         assert coords(large)[0] == 1 + i
         timings.append(1000 * (time.perf_counter() - start))
     log("100k median_ms", round(statistics.median(timings[2:]), 3), api.status(A))
-    assert api.status(A)["bytes"] == 2500000
+    info = api.status(A)
+    assert info["bytes"] == 2500584 and info["idle_bytes"] == 1300584 and info["input_hits"] >= 11
+    api.cancel(A)
+    assert not api.status(A)["idle_bytes"]
+    assert request(lt, large)[0] == 12 and api.status(A)["input_maps"] == info["input_maps"] + 1
+    lnode.inputs["Bindings"].default_value = "f@foo"
+    assert coords(large)[0] == 12
+    before = api.status(A)
+    lnode.inputs["Bindings"].default_value = "f@bar"
+    assert coords(large)[0] == 12 and api.status(A)["input_maps"] == before["input_maps"] + 1
     repo_index = next(i for i, r in enumerate(bpy.context.preferences.extensions.repos)
                       if r.module == "user_default")
     for ident in ("qx_demo", "qx_fault"):
@@ -351,8 +369,8 @@ def wrangle():
     install("qx_wrangle")
     key = "qx_wrangle@0.1.0"
     ob, tree, inp, out = make()
-    node = ext(tree, key, "point_wrangle", 3)
-    node.inputs["Attribute"].default_value = "weight"
+    node = ext(tree, key, "mesh_wrangle", 3)
+    node.inputs["Bindings"].default_value = "f@weight"
     text = bpy.data.texts.new("program")
     text.use_fake_user = False
     node.source = text
@@ -374,9 +392,9 @@ def wrangle():
     assert coords(ob) == (14, 15, 16)
     text.from_string(program)
     assert coords(ob) == (5, 2, 3) and api.status(key)["compilations"] == 3
-    second = ext(tree, key, "point_wrangle", 1)
+    second = ext(tree, key, "mesh_wrangle", 1)
     second.source = text
-    second.inputs["Attribute"].default_value = "weight"
+    second.inputs["Bindings"].default_value = "f@weight"
     chain(tree, node, second, out)
     log("two instances", coords(ob), api.status(key))
     assert text.users == 2 and coords(ob) == (10, 8, 10)
@@ -392,7 +410,7 @@ def wrangle():
         text.from_string(invalid)
         assert coords(ob) == (1, 2, 3) and not api.status(key)["pid"]
     text.from_string("@P.x += @ptnum; @result = @P.x * 3;")
-    node.inputs["Attribute"].default_value = "result"
+    node.inputs["Bindings"].default_value = "f@result"
     assert coords(ob) == (1, 3, 5)
     assert [v.value for v in evaluated(ob).attributes["result"].data] == [3, 9, 15]
     assert not ob.data.attributes.get("result")
@@ -466,7 +484,7 @@ def denied():
     install("qx_wrangle")
     key = "qx_wrangle@0.1.0"
     ob, tree, inp, out = make()
-    node = ext(tree, key, "point_wrangle", 1)
+    node = ext(tree, key, "mesh_wrangle", 1)
     node.source = bpy.data.texts.new("untrusted")
     node.source.from_string("@P.x += 1;")
     chain(tree, inp, node, out)
@@ -569,7 +587,7 @@ def validation():
     (root / "worker.exe").touch()
     spec = dict(id="invalid", version="0.1.0", protocol=1, platform="windows-x64",
                 worker="worker.exe", dependencies={}, timeout_ms=500,
-                budget_mb=2, nodes=[dict(id="test", label="Test", template="point")])
+                budget_mb=2, nodes=[dict(id="test", label="Test", template="mesh_point")])
     for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
                     *(dict(timeout_ms=value) for value in (True, -1, 1.5, "500", None, 2**31)),
                     *(dict(worker_memory_mb=value) for value in (True, 0, -1, 1.5, "1024", None, 2**31, 2**64)),
@@ -603,7 +621,7 @@ def validation():
         assert not api.packages()
     # Capacity is policy. This registration fixture never starts the dummy worker.
     spec.update(budget_mb=2048, max_children=9,
-                nodes=[dict(id=f"example_{i}", label=f"Example {i}", template="point") for i in range(69)])
+                nodes=[dict(id=f"example_{i}", label=f"Example {i}", template="mesh_point") for i in range(69)])
     (root / "nodes.json").write_text(json.dumps(spec))
     api.register_node_module("invalid", str(init))
     package, = api.packages()
@@ -617,7 +635,7 @@ def frames(mesh_batch=False, cycles=None):
     install("qx_wrangle")
     key = "qx_wrangle@0.1.0"
     ob, tree, inp, out = make()
-    effect = "mesh_wrangle" if mesh_batch else "point_wrangle"
+    effect = "mesh_wrangle"
     node = ext(tree, key, effect, 1)
     program = "@P.x += @offset.x;"
     if mesh_batch:
@@ -1102,6 +1120,11 @@ elif "--gpu-memory" in __import__("sys").argv:
     compositor("GPU", memory_only=True)
 elif "--image" in __import__("sys").argv:
     compositor("CPU")
+elif "--chains" in __import__("sys").argv:
+    import runpy
+    import sys
+    runpy.run_path(str(Path(__file__).with_name("test_chains.py")))["run"](
+        "GPU" if "--gpu" in sys.argv else "CPU", install, make, coords, chain, profile.parent)
 elif "--schema" in __import__("sys").argv:
     import runpy
     import sys

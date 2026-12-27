@@ -2,7 +2,7 @@
 # Run after installation and build_packages.py. Never modify the user's profile.
 param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench, [switch]$ImageOnly, [switch]$GPU,
       [switch]$HostGPUFaults, [switch]$CudaHeap, [switch]$UHD, [switch]$Layers, [switch]$LayersHD,
-      [switch]$LayersUHD, [switch]$Schema, [switch]$Cycles,
+      [switch]$LayersUHD, [switch]$Chains, [switch]$Schema, [switch]$Cycles,
       [ValidateSet("CUDA", "OPTIX", "HIP", "ONEAPI")][string]$CyclesGPU,
       [ValidateSet("opengl", "vulkan")][string]$CompositorBackend)
 $ErrorActionPreference = "Stop"
@@ -14,6 +14,10 @@ if ($ImageOnly) { $modes = @("image") }
 $modes += "layers"
 if ($GPU) { $modes += @("gpu", "layers-gpu") }
 if ($GPU -and !$ImageOnly) { $modes += "schema-gpu" }
+if ($Chains) {
+    $modes = @("chains")
+    if ($GPU) { $modes += "chains-gpu" }
+}
 if ($Schema) {
     $modes = @("schema")
     if ($GPU) { $modes += "schema-gpu" }

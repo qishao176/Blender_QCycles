@@ -41,6 +41,9 @@ struct Effect {
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
+  uint64_t input_maps = 0, input_hits = 0, output_maps = 0, idle_bytes = 0;
+  uint64_t input_bytes_total = 0, output_bytes_total = 0;
+  uint64_t allocation_ns = 0, packing_ns = 0, exchange_ns = 0, validation_ns = 0;
   std::string message, shape, backend, fallback;
   uint32_t width = 0, height = 0;
   bool gpu_staging = false;
@@ -73,9 +76,11 @@ struct Layers {
 };
 /* Reserve staging before materializing fields or reading textures. Keep the lease
  * until the candidate has been validated and consumed. No pages are committed here. */
+struct InputSlot;
 struct Reservation {
   uint64_t bytes = 0;
-  Reservation() = default;
+  std::unique_ptr<InputSlot> input;
+  Reservation();
   Reservation(const Reservation &) = delete;
   Reservation &operator=(const Reservation &) = delete;
   void release();
@@ -98,10 +103,10 @@ struct Batch {
   uint32_t width = 0, height = 0;
   bool single_color = false, gpu_staging = false;
   Compute compute = Compute::CPU;
-  const float *values;
+  const float *columns = nullptr;
   const uint8_t *selection;
   float offset[3];
-  std::string effect, attribute, source;
+  std::string effect, source;
 };
 bool fits_mesh(const Module &module,
                uint64_t count,
@@ -112,12 +117,11 @@ bool fits_image(const Module &module,
                 uint64_t height,
                 const Layers *layers = nullptr,
                 Reservation *lease = nullptr);
-bool fits(const Module &module, uint64_t count, bool column, Reservation *lease = nullptr);
 struct Candidate {
   std::unique_ptr<float[]> data;
   uint64_t epoch = 0;
 };
-std::string run(const Module &module, const Batch &batch, Candidate &output);
+std::string run(const Module &module, const Batch &batch, Reservation &lease, Candidate &output);
 bool current(const Module &module, uint64_t epoch);
 /* The modifier owns a scope keyed by call data. Render and Bake wait for the exact
  * depsgraph's parallel evaluations. Neither scope owns plugin caches. */

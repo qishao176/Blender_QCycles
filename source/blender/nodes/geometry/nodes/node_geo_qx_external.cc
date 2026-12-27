@@ -41,20 +41,17 @@ static void declare(NodeDeclarationBuilder &b)
       .evaluated_geometry_field()
       .available(!detail);
   b.add_input<decl::Vector>("Offset"_ustr).subtype(PROP_TRANSLATION);
-  b.add_input<decl::String>("Attribute"_ustr).is_attribute_name().available(!domain);
-  if (domain) {
-    b.add_input<decl::String>("Bindings"_ustr)
-        .description("Comma-separated columns, e.g. f@weight, v@flow, rf@weight")
-        .available(!detail);
-    b.add_input<decl::Geometry>("Reference"_ustr)
-        .no_muted_links()
-        .description("Read-only mesh with the same element count on this domain")
-        .available(!detail);
-    if (detail) {
-      b.add_output<decl::Float>("Value"_ustr).no_muted_links();
-      b.add_output<decl::Vector>("Vector"_ustr).no_muted_links();
+  b.add_input<decl::String>("Bindings"_ustr)
+      .description("Comma-separated columns, e.g. f@weight, v@flow, rf@weight")
+      .available(!detail);
+  b.add_input<decl::Geometry>("Reference"_ustr)
+      .no_muted_links()
+      .description("Read-only mesh with the same element count on this domain")
+      .available(!detail);
+  if (detail) {
+    b.add_output<decl::Float>("Value"_ustr).no_muted_links();
+    b.add_output<decl::Vector>("Vector"_ustr).no_muted_links();
     }
-  }
 }
 
 static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
@@ -70,7 +67,7 @@ static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
   if (!module || !qx::matches(node, *descriptor) || descriptor->mesh_domain != node.custom1) {
     layout.label(IFACE_("Missing extension"), ICON_ERROR);
   }
-  if (program || node.id || node.custom1) {
+  if (program || node.id) {
     template_id(&layout, C, ptr, "source", "TEXT_OT_new", "TEXT_OT_open", nullptr);
     if (program && node.id && GS(node.id->name) == ID_TXT && !ID_MISSING(node.id)) {
       PointerRNA text_ptr = RNA_id_pointer_create(node.id);
@@ -95,11 +92,8 @@ static bool allowed_attribute(const Mesh &mesh, const StringRef name)
 }
 
 /* Parse the explicit socket contract only. Never inspect or execute the Text language here. */
-static bool parse_bindings(std::string_view text, qx_wire::MeshSchema &schema)
+static bool parse_bindings(std::string_view text, qx_wire::MeshSchema &schema, bool program)
 {
-  if (text.size() > 1024) {
-    return false;
-  }
   while (!text.empty()) {
     const size_t comma = text.find(',');
     auto token = text.substr(0, comma);
@@ -124,8 +118,9 @@ static bool parse_bindings(std::string_view text, qx_wire::MeshSchema &schema)
     const auto name = token.substr(2);
     constexpr auto chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
     if (name.empty() || name.size() >= sizeof(col.name) || name.starts_with("ref_") ||
-        (name.front() >= '0' && name.front() <= '9') ||
-        name.find_first_not_of(chars) != std::string_view::npos)
+        name.find('\0') != std::string_view::npos ||
+        (program && ((name.front() >= '0' && name.front() <= '9') ||
+                     name.find_first_not_of(chars) != std::string_view::npos)))
     {
       return false;
     }
@@ -299,7 +294,7 @@ static std::string execute_schema(GeoNodeExecParams &params,
   }
   batch.plan = &plan;
   qx::Candidate result;
-  if (auto error = qx::run(package, batch, result); !error.empty()) {
+  if (auto error = qx::run(package, batch, lease, result); !error.empty()) {
     return error;
   }
   for (size_t i = 0; i < size; i++) {
@@ -425,10 +420,12 @@ static void execute(GeoNodeExecParams params)
   }
   qx_wire::MeshSchema schema{};
   schema.domain = node.custom1 ? node.custom1 : qx_wire::MeshPoint;
-  if (node.custom1) {
-    batch.mesh = &schema;
-  }
+  batch.mesh = &schema;
+  qx::Reservation lease;
   if (detail) {
+    if (!qx::fits_mesh(module, n, schema, &lease)) {
+      return reject("BUDGET_EXCEEDED");
+    }
     /* Detail is one invocation with native single outputs, never a synthetic mesh domain. */
     constexpr int exact_integer_limit = 1 << 24;
     if (mesh && (mesh->verts_num > exact_integer_limit || mesh->faces_num > exact_integer_limit ||
@@ -444,7 +441,7 @@ static void execute(GeoNodeExecParams params)
     batch.data = counts;
     batch.selection = &selected;
     qx::Candidate result;
-    if (const auto error = qx::run(module, batch, result); !error.empty()) {
+    if (const auto error = qx::run(module, batch, lease, result); !error.empty()) {
       return fail(error);
     }
     if (!qx::current(module, result.epoch) || scope->failed) {
@@ -456,37 +453,18 @@ static void execute(GeoNodeExecParams params)
     return;
   }
 
-  qx::Reservation lease;
-  GeometrySet reference;
-  if (batch.mesh) {
-    if (!parse_bindings(params.extract_input<std::string>("Bindings"_ustr), schema)) {
-      return reject("INVALID_BINDING: expected f@name, v@name, rf@name or rv@name");
-    }
-    if (!qx::fits_mesh(module, n, schema, &lease)) {
-      return reject("BUDGET_EXCEEDED");
-    }
-    reference = params.extract_input<GeometrySet>("Reference"_ustr);
+  if (!parse_bindings(params.extract_input<std::string>("Bindings"_ustr), schema, program)) {
+    return reject("INVALID_BINDING: expected f@name, v@name, rf@name or rv@name");
   }
-  else {
-    /* Keep Execute's original socket order and payload, including the zero-copy position view. */
-    batch.attribute = params.extract_input<std::string>("Attribute"_ustr);
-    if (!qx::fits(module, n, !batch.attribute.empty(), &lease)) {
-      return reject("BUDGET_EXCEEDED");
-    }
-    if (!batch.attribute.empty()) {
-      if (batch.attribute.size() >= 64 || batch.attribute.find('\0') != std::string::npos) {
-        return reject("INVALID_BINDING: expected a named Point float attribute");
-      }
-      auto &col = schema.bindings[schema.columns++];
-      memcpy(col.name, batch.attribute.data(), batch.attribute.size());
-      col.width = 1;
-    }
+  if (!qx::fits_mesh(module, n, schema, &lease)) {
+    return reject("BUDGET_EXCEEDED");
   }
+  GeometrySet reference = params.extract_input<GeometrySet>("Reference"_ustr);
   static_assert(sizeof(float3) == 3 * sizeof(float));
   const Mesh *other = reference.get_mesh();
   const auto shape = qx_wire::mesh_shape(schema);
   const bool point = domain == bke::AttrDomain::Point;
-  const size_t lanes = batch.mesh ? shape.input : schema.columns;
+  const size_t lanes = shape.input - (point ? 3 : 0);
   std::unique_ptr<float[]> snapshot;
   if (lanes) {
     snapshot.reset(new (std::nothrow) float[lanes * n]);
@@ -495,17 +473,10 @@ static void execute(GeoNodeExecParams params)
     }
   }
   float *cursor = snapshot.get();
-  if (batch.mesh) {
-    batch.data = cursor;
-    if (point) {
-      memcpy(cursor, mesh->vert_positions().data(), sizeof(float3) * n);
-      cursor += 3 * size_t(n);
-    }
-  }
-  else {
-    batch.data = reinterpret_cast<const float *>(mesh->vert_positions().data());
-    batch.values = cursor;
-  }
+  /* The immutable Mesh remains alive until the worker has finished. Copy its
+   * positions straight into the input section, without a second host snapshot. */
+  batch.data = point ? reinterpret_cast<const float *>(mesh->vert_positions().data()) : cursor;
+  batch.columns = cursor;
   for (uint32_t i = 0; i < schema.columns; i++) {
     const auto &col = schema.bindings[i];
     const Mesh *owner = col.reference ? other : mesh;
@@ -560,7 +531,7 @@ static void execute(GeoNodeExecParams params)
   }
   batch.selection = selection.get();
   qx::Candidate result;
-  if (const auto error = qx::run(module, batch, result); !error.empty()) {
+  if (const auto error = qx::run(module, batch, lease, result); !error.empty()) {
     return fail(error);
   }
 

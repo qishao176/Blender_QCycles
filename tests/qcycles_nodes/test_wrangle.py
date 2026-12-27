@@ -8,10 +8,10 @@ def run(make, ext, chain, evaluated):
     api = bpy.qcycles_nodes
     key = next(item["key"] for item in api.packages() if item["id"] == "qx_wrangle")
     ob, tree, inp, out = make()
-    node = ext(tree, key, "point_wrangle", 2)
-    assert node.qx_mesh_domain == 0
-    assert [s.name for s in node.inputs] == ["Geometry", "Selection", "Offset", "Attribute"]
-    node.inputs["Attribute"].default_value = "weight"
+    node = ext(tree, key, "mesh_wrangle", 2)
+    assert node.qx_mesh_domain == 1
+    assert [s.name for s in node.inputs] == ["Geometry", "Selection", "Offset", "Bindings", "Reference"]
+    node.inputs["Bindings"].default_value = "f@weight"
     source = bpy.data.texts.new("Point language tests")
     node.source = source
     chain(tree, inp, node, out)
@@ -220,7 +220,7 @@ def _mesh_domains(make, ext, chain, evaluated, key):
     api = bpy.qcycles_nodes
     package = next(item for item in api.packages() if item["key"] == key)
     assert key == "qx_wrangle@0.1.0"
-    assert {"point_wrangle", "mesh_wrangle", "face_wrangle", "corner_wrangle", "detail_wrangle"} <= {
+    assert {"mesh_wrangle", "face_wrangle", "corner_wrangle", "detail_wrangle"} <= {
         spec["id"] for spec in package["nodes"] if spec["tree"] == "GeometryNodeTree"
     }
 
@@ -314,11 +314,10 @@ def _mesh_domains(make, ext, chain, evaluated, key):
     def check_shape(node, detail=False):
         assert node.bl_idname == "GeometryNodeQXExternal"
         assert [socket.name for socket in node.inputs] == [
-            "Geometry", "Selection", "Offset", "Attribute", "Bindings", "Reference"]
+            "Geometry", "Selection", "Offset", "Bindings", "Reference"]
         # Blender's RNA string lookup skips unavailable sockets. Check their saved slots directly.
-        assert node.inputs[4].type == "STRING" and node.inputs[5].type == "GEOMETRY"
-        assert node.inputs[3].is_unavailable
-        for index in (1, 4, 5):
+        assert node.inputs[3].type == "STRING" and node.inputs[4].type == "GEOMETRY"
+        for index in (1, 3, 4):
             assert node.inputs[index].is_unavailable == detail
         assert node.qx_mesh_domain == {
             "mesh_wrangle": 1, "face_wrangle": 2, "corner_wrangle": 3, "detail_wrangle": 4
@@ -517,7 +516,7 @@ def _mesh_domains(make, ext, chain, evaluated, key):
 
     def layout(group):
         sockets = [(n.name, n["qx_effect"], n.qx_mesh_domain, n.source.name, n.source.as_string(),
-                    n.inputs[4].default_value, tuple(n.inputs["Offset"].default_value),
+                    n.inputs[3].default_value, tuple(n.inputs["Offset"].default_value),
                     [(s.identifier, s.bl_idname, s.is_unavailable) for s in (*n.inputs, *n.outputs)])
                    for n in group.nodes if n.bl_idname == "GeometryNodeQXExternal"]
         links = [(link.from_node.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier)

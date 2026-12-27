@@ -59,7 +59,7 @@ def evaluate(api, keys, folder, *, trusted):
     for direction in ("INPUT", "OUTPUT"):
         tree.interface.new_socket(name="Geometry", in_out=direction, socket_type="NodeSocketGeometry")
     ob.modifiers.new("Wrangle", 'NODES').node_group = tree
-    node = api.new(tree, keys["qx_wrangle"], "mesh_wrangle" if trusted else "point_wrangle")
+    node = api.new(tree, keys["qx_wrangle"], "mesh_wrangle")
     node.source = bpy.data.texts.new("Program")
     node.source.from_string("@P.x += 3;")
     tree.links.new(tree.nodes.new("NodeGroupInput").outputs[0], node.inputs[0])
@@ -122,8 +122,6 @@ def localized(keys, nodes):
             assert node.name == title and node.label == raw and node["qx_effect"] == effect, node.name
             assert renamed.name == "用户命名"
             assert iface(raw, context + "." + effect) == (title if zh else raw)
-        legacy = "Point Wrangle (Legacy)"
-        assert iface(legacy, "QX." + keys["qx_wrangle"] + ".point_wrangle") == ("点属性运算（旧版）" if zh else legacy)
         trust = "Script execution is disabled. Only reopen files you trust with Trusted Source enabled"
         assert tr.pgettext_tip(trust, "QX") == ("当前文件未允许运行脚本。若确认来源可信，请重新打开文件并勾选“可信任源”" if zh else trust)
         warning = tr.pgettext_tip("INVALID_PROGRAM", "QX")
@@ -195,7 +193,7 @@ def editor_capture(folder, node, *, trusted):
         assert "INVALID_PROGRAM" in status["message"], status
     else:
         assert not status["pid"] and not status["requests"], status
-        print("QX untrusted legacy Wrangle refused before dispatch", flush=True)
+        print("QX untrusted Wrangle refused before dispatch", flush=True)
     with bpy.context.temp_override(area=area, region=region):
         assert bpy.ops.screen.screenshot_area(filepath=str(folder / "wrangle.png")) == {"FINISHED"}
     if trusted:

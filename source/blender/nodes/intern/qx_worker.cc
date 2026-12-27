@@ -32,6 +32,8 @@
 namespace blender::nodes::qx {
 using namespace qx_wire;
 using Clock = std::chrono::steady_clock;
+static std::mutex registry_lock;
+static std::atomic<uint64_t> reserved{0};
 
 #ifdef _WIN32
 struct Handle {
@@ -86,7 +88,34 @@ static std::wstring wide(const std::string &value)
   result.pop_back();
   return result;
 }
+/* This cache contains only input sections. A previously granted write handle
+ * cannot be revoked by a completion event, so output sections are never cached. */
+struct InputSlot {
+  Region region;
+  uint64_t bytes, epoch, generation, count;
+  uint32_t width, height, flags;
+  char effect[64];
+
+  bool matches(const Batch &b, uint64_t size, uint64_t token, uint64_t worker) const
+  {
+    if (generation != worker || epoch != token || size != bytes || count != b.count ||
+        width != b.width || height != b.height || b.effect != effect ||
+        flags != (b.layers ? b.layers->singles : uint32_t(b.single_color)))
+    {
+      return false;
+    }
+    /* These descriptors occupy the start of the previous read-only payload.
+     * No hash collisions and no extra per-element metadata or copy. */
+    if (b.plan) {
+      return !memcmp(
+          region.data, b.plan->planes.data(), b.plan->planes.size() * sizeof(SocketPlane));
+    }
+    return !b.mesh || !memcmp(region.data, b.mesh, sizeof(MeshSchema));
+  }
+};
 struct Child {
+  Reservation &idle;
+  explicit Child(Reservation &idle) : idle(idle) {}
   Handle job, process, ready, done;
   Region request, response;
   uint64_t generation = 0;
@@ -95,9 +124,12 @@ struct Child {
 
   /* An idle worker can disappear between requests. Its helpers must not survive
    * until Blender evaluates this package again. Never touch the package lane here. */
-  static void CALLBACK on_exit(void *job_handle, BOOLEAN)
+  static void CALLBACK on_exit(void *context, BOOLEAN)
   {
-    TerminateJobObject(job_handle, 1);
+    auto &child = *static_cast<Child *>(context);
+    TerminateJobObject(child.job.h, 1);
+    std::lock_guard lock(registry_lock);
+    child.idle.release();
   }
 
   ~Child()
@@ -193,12 +225,8 @@ struct Child {
     Handle thread;
     thread.reset(pi.hThread);
     if (!AssignProcessToJobObject(job.h, process.h) ||
-        (max_children && !RegisterWaitForSingleObject(&exit_wait,
-                                                       process.h,
-                                                       on_exit,
-                                                       job.h,
-                                                       INFINITE,
-                                                       WT_EXECUTEONLYONCE)) ||
+        !RegisterWaitForSingleObject(
+            &exit_wait, process.h, on_exit, this, INFINITE, WT_EXECUTEONLYONCE) ||
         ResumeThread(thread.h) == DWORD(-1))
     {
       TerminateProcess(process.h, 1);
@@ -216,6 +244,8 @@ struct Child {
                0;
   }
 };
+#else
+struct InputSlot {};
 #endif
 
 struct Package {
@@ -230,10 +260,10 @@ struct Package {
   std::mutex diagnostics;
   Status info;
 #ifdef _WIN32
+  Reservation idle; /* Protected by registry_lock. Destroy Child before its callback target. */
   std::unique_ptr<Child> child;
 #endif
 };
-static std::mutex registry_lock;
 static std::map<std::string, Module> registry;
 static std::atomic<uint64_t> generations{0};
 
@@ -535,13 +565,20 @@ void remove(const std::string &key)
 void cancel(const std::string &key)
 {
   if (auto p = find_module(key)) {
+    std::lock_guard lock(registry_lock);
     ++p->epoch;
+#ifdef _WIN32
+    p->idle.release();
+#endif
   }
 }
 Status status(const std::string &key)
 {
   if (auto p = find_module(key)) {
-    std::lock_guard lock(p->diagnostics);
+    std::scoped_lock lock(registry_lock, p->diagnostics);
+#ifdef _WIN32
+    p->info.idle_bytes = p->idle.bytes;
+#endif
     return p->info;
   }
   return {};
@@ -702,7 +739,7 @@ static std::string exchange_task(
 }
 #endif
 
-static std::atomic<uint64_t> reserved{0};
+Reservation::Reservation() = default;
 
 Reservation::~Reservation()
 {
@@ -711,6 +748,7 @@ Reservation::~Reservation()
 
 void Reservation::release()
 {
+  input.reset();
   if (bytes) {
     reserved.fetch_sub(bytes);
   }
@@ -748,17 +786,36 @@ static bool admit(const Module &module, const uint64_t bytes, Reservation *lease
     }
     limit = mb << 20;
   }
-  if (bytes > std::min(status.ullAvailPhys, status.ullAvailPageFile) / 2) {
-    return false;
+  std::lock_guard lock(registry_lock);
+  /* Claim an idle allocation and its existing charge together. A queued
+   * request can own a slot, but cannot lend it to another request. */
+  if (!lease->bytes && module->idle.input) {
+    if (module->idle.bytes <= bytes) {
+      lease->input = std::move(module->idle.input);
+      lease->bytes = module->idle.bytes;
+      module->idle.bytes = 0;
+    }
+    else {
+      module->idle.release();
+    }
   }
-#endif
   const uint64_t extra = bytes - lease->bytes;
-  uint64_t used = reserved.load();
-  do {
-    if (used > limit || extra > limit - used) {
+  auto fits_pool = [&]() {
+    return bytes <= limit && reserved.load() <= limit - extra &&
+           bytes <= std::min(status.ullAvailPhys, status.ullAvailPageFile) / 2;
+  };
+  if (!fits_pool()) {
+    for (auto &[key, package] : registry) {
+      package->idle.release();
+    }
+    if (!GlobalMemoryStatusEx(&status) || !fits_pool()) {
       return false;
     }
-  } while (!reserved.compare_exchange_weak(used, used + extra));
+  }
+#else
+  const uint64_t extra = bytes - lease->bytes;
+#endif
+  reserved.fetch_add(extra);
   lease->bytes = bytes;
   return true;
 }
@@ -856,24 +913,13 @@ bool fits_mesh(const Module &module, uint64_t count, const MeshSchema &schema, R
   /* Both the host snapshot and its read-only mapping include a selection byte.
    * The reply mapping and its private copy never contain reference columns. */
   const MeshShape shape = mesh_shape(schema);
-  const uint64_t element = 8 * (shape.input + shape.output) + 2;
+  const uint64_t element = 8 * (shape.input + shape.output) + 2 -
+                           (schema.domain == MeshPoint ? 12 : 0);
   if (!shape.output || !count || count > max_points ||
       (schema.domain == MeshDetail && count != 1) ||
       !admit(module, count * element + sizeof(MeshSchema) + guard_size, lease))
   {
     host_error(module, "MeshBatch", "BUDGET_EXCEEDED");
-    return false;
-  }
-  return true;
-}
-
-bool fits(const Module &module, uint64_t count, bool column, Reservation *lease)
-{
-  /* Input, output, private copy, selection and optional materialized float column. */
-  const uint64_t per_point = column ? 54 : 38;
-  if (!count || count > max_points || !admit(module, count * per_point + guard_size, lease)) {
-    std::lock_guard guard(module->diagnostics);
-    module->info.message = "BUDGET_EXCEEDED";
     return false;
   }
   return true;
@@ -911,6 +957,7 @@ static bool copy_finite(float *dst, const float *src, const size_t count)
  * before the next one may start. Only an explicit error from the GPU batch is retryable. */
 static std::string attempt(const Module &p,
                            const Batch &b,
+                           Reservation &lease,
                            Candidate &out,
                            const uint64_t epoch,
                            const Clock::time_point end,
@@ -932,31 +979,31 @@ static std::string attempt(const Module &p,
   };
   const bool image = b.width != 0;
   const MeshShape shape = b.mesh ? mesh_shape(*b.mesh) : MeshShape{};
-  const uint32_t stride = b.mesh ? shape.output * 4 : (image || b.values ? 16 : 12);
+  const uint32_t stride = b.mesh ? shape.output * 4 : 16;
   bool valid;
   if (b.plan) {
-    valid = !b.layers && !b.mesh && !b.values && !b.selection && b.count &&
-            b.count <= max_points && (!image || uint64_t(b.width) * b.height == b.count) &&
-            b.plan->output_bytes && b.plan->planes.size() <= UINT32_MAX &&
+    valid = !b.layers && !b.mesh && !b.selection && b.count && b.count <= max_points &&
+            (!image || uint64_t(b.width) * b.height == b.count) && b.plan->output_bytes &&
+            b.plan->planes.size() <= UINT32_MAX &&
             b.plan->inputs.size() == b.plan->planes.size() && b.plan->input_bytes <= p->budget &&
             b.plan->output_bytes <= p->budget - b.plan->input_bytes;
   }
   else if (b.mesh) {
-    valid = !image && !b.values && b.selection && fits_mesh(p, b.count, *b.mesh);
+    valid = !image && b.selection && fits_mesh(p, b.count, *b.mesh);
   }
   else if (image) {
     valid = fits_image(p, b.width, b.height, b.layers) &&
             uint64_t(b.width) * b.height == b.count && (!b.single_color || b.count == 1) &&
-            !b.values && !b.selection;
+            !b.selection;
   }
   else {
-    valid = fits(p, b.count, b.values != nullptr) && b.selection;
+    valid = false;
   }
   if (b.layers) {
     valid = valid && image && !b.mesh && b.single_color == (b.layers->singles == all_singles);
   }
   if (!valid || (!b.plan && !b.layers && !b.data) || b.source.size() > max_program ||
-      b.effect.size() >= 64 || b.attribute.size() >= 64)
+      b.effect.size() >= 64)
   {
     return reject("BUDGET_EXCEEDED");
   }
@@ -967,11 +1014,28 @@ static std::string attempt(const Module &p,
                            b.mesh   ? (sizeof(MeshSchema) + b.count * shape.input * 4) :
                                       bytes;
   const uint64_t input_bytes = payload + ((image || b.plan) ? 0 : b.count);
-  Region input, output;
+  if (input_bytes > lease.bytes || bytes > (lease.bytes - input_bytes) / 2) {
+    return reject("BUDGET_EXCEEDED");
+  }
+  const auto start = Clock::now();
+  if (p->child && WaitForSingleObject(p->child->process.h, 0) == WAIT_OBJECT_0) {
+    p->child.reset();
+  }
+  auto slot = std::move(lease.input);
+  const bool hit = slot && p->child && slot->matches(b, input_bytes, epoch, p->child->generation);
+  if (!hit) {
+    slot.reset(new (std::nothrow) InputSlot());
+    if (!slot || !slot->region.create(input_bytes)) {
+      return reject("HOST_CPU_OOM");
+    }
+  }
+  Region &input = slot->region;
+  Region output;
   out.data.reset(new (std::nothrow) float[bytes / 4]);
-  if (!out.data || !input.create(input_bytes) || !output.create(bytes + guard_size)) {
+  if (!out.data || !output.create(bytes + guard_size)) {
     return reject("HOST_CPU_OOM");
   }
+  const auto allocated = Clock::now();
   if (b.plan) {
     const Plan &plan = *b.plan;
     memcpy(input.data, plan.planes.data(), plan.planes.size() * sizeof(SocketPlane));
@@ -1006,20 +1070,27 @@ static std::string attempt(const Module &p,
   }
   else if (b.mesh) {
     memcpy(input.data, b.mesh, sizeof(MeshSchema));
-    memcpy(
-        static_cast<char *>(input.data) + sizeof(MeshSchema), b.data, b.count * shape.input * 4);
+    auto *dst = reinterpret_cast<float *>(static_cast<char *>(input.data) + sizeof(MeshSchema));
+    const uint32_t prefix = b.mesh->domain == MeshPoint ? 3 : b.mesh->domain == MeshDetail ? 4 : 0;
+    if (prefix) {
+      memcpy(dst, b.data, b.count * prefix * sizeof(float));
+    }
+    if (shape.input > prefix) {
+      if (!b.columns) {
+        return reject("BAD_INPUT_LAYOUT");
+      }
+      memcpy(dst + b.count * prefix, b.columns, b.count * (shape.input - prefix) * sizeof(float));
+    }
   }
   else {
-    memcpy(input.data, b.data, image ? bytes : b.count * 12);
-  }
-  if (b.values) {
-    memcpy(static_cast<char *>(input.data) + b.count * 12, b.values, b.count * 4);
+    memcpy(input.data, b.data, bytes);
   }
   if (!image && !b.plan) {
     memcpy(static_cast<char *>(input.data) + payload, b.selection, b.count);
   }
   memset(static_cast<uint8_t *>(output.data) + bytes, 0xa5, guard_size);
   memset(output.data, 0xff, bytes); /* Unwritten floats fail finite validation. */
+  const auto packed = Clock::now();
   Task task{};
   Reply reply{};
   task.header = {magic, version, Hello, 0, 0, 0};
@@ -1027,6 +1098,11 @@ static std::string attempt(const Module &p,
     std::lock_guard guard(p->diagnostics);
     task.header.request = ++p->info.requests;
     p->info.bytes = input_bytes + bytes;
+    p->info.input_maps += !hit;
+    p->info.input_hits += hit;
+    p->info.output_maps++;
+    p->info.input_bytes_total += input_bytes;
+    p->info.output_bytes_total += bytes;
     static constexpr const char *domains[] = {
         "Mesh Point", "Mesh Point", "Mesh Face", "Mesh Corner", "Mesh Detail"};
     p->info.shape = image ? (b.single_color ? "Single" : "Image") :
@@ -1038,12 +1114,8 @@ static std::string attempt(const Module &p,
     p->info.fallback = fallback;
     p->info.message = b.effect + " RUNNING";
   }
-  /* The worker may have exited between batches. Its job is never reused. */
-  if (p->child && WaitForSingleObject(p->child->process.h, 0) == WAIT_OBJECT_0) {
-    p->child.reset();
-  }
   if (!p->child) {
-    p->child = std::make_unique<Child>();
+    p->child = std::make_unique<Child>(p->idle);
     if (!p->child->launch(p->exe, p->dependency, p->max_children, p->worker_memory)) {
       return fail("LAUNCH_FAILED");
     }
@@ -1063,8 +1135,7 @@ static std::string attempt(const Module &p,
   task.header.opcode = b.plan   ? (gpu ? SocketBatchGPU : SocketBatch) :
                        b.layers ? (gpu ? LayersBatchGPU : LayersBatch) :
                        b.mesh   ? MeshBatch :
-                       image    ? (gpu ? ColorBatchGPU : ColorBatch) :
-                                  Execute;
+                                  (gpu ? ColorBatchGPU : ColorBatch);
   task.header.reserved = b.mesh ? b.mesh->domain : b.width;
   task.reserved = b.mesh ? shape.input : b.height;
   task.input = p->child->grant(input, FILE_MAP_READ);
@@ -1076,11 +1147,10 @@ static std::string attempt(const Module &p,
   task.column = b.plan   ? uint32_t(b.plan->planes.size()) :
                 b.layers ? b.layers->singles :
                 b.mesh   ? shape.output :
-                           uint32_t(image ? b.single_color : b.values != nullptr);
+                           uint32_t(b.single_color);
   task.source_size = uint32_t(b.source.size());
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
-  memcpy(task.attribute, b.attribute.c_str(), b.attribute.size() + 1);
   memcpy(task.offset, b.offset, sizeof(task.offset));
   const std::string err = exchange_task(p, task, reply, epoch, end);
   if (!err.empty()) {
@@ -1098,11 +1168,11 @@ static std::string attempt(const Module &p,
     }
     return fail(err);
   }
+  const auto replied = Clock::now();
   const uint32_t format = b.plan   ? SocketPlanes :
                           b.layers ? LayersRGBA | (b.layers->singles << 8) :
                           b.mesh   ? MeshColumns :
-                          image    ? (b.single_color ? SingleRGBA : ImageRGBA) :
-                                     PointColumns;
+                                     (b.single_color ? SingleRGBA : ImageRGBA);
   if (!valid_range(reply.offset, reply.count, reply.stride, bytes) || reply.offset ||
       reply.bytes != bytes || reply.count != (b.plan ? bytes / 4 : b.count) ||
       reply.stride != (b.plan ? 4 : stride) || reply.format != format || reply.access != 2)
@@ -1123,14 +1193,40 @@ static std::string attempt(const Module &p,
     return fail("CANCELLED");
   }
   out.epoch = epoch;
+  const auto checked = Clock::now();
+  {
+    std::lock_guard lock(registry_lock);
+    if (!current(p, epoch)) {
+      return "CANCELLED";
+    }
+    if (WaitForSingleObject(p->child->process.h, 0) == WAIT_TIMEOUT) {
+      slot->bytes = input_bytes;
+      slot->generation = p->child->generation;
+      slot->epoch = epoch;
+      slot->count = b.count;
+      slot->width = b.width;
+      slot->height = b.height;
+      slot->flags = b.layers ? b.layers->singles : uint32_t(b.single_color);
+      memcpy(slot->effect, b.effect.c_str(), b.effect.size() + 1);
+      p->idle.release();
+      p->idle.input = std::move(slot);
+      p->idle.bytes = input_bytes;
+      lease.bytes -= input_bytes;
+    }
+  }
   std::lock_guard guard(p->diagnostics);
+  using Ns = std::chrono::nanoseconds;
+  p->info.allocation_ns += std::chrono::duration_cast<Ns>(allocated - start).count();
+  p->info.packing_ns += std::chrono::duration_cast<Ns>(packed - allocated).count();
+  p->info.exchange_ns += std::chrono::duration_cast<Ns>(replied - packed).count();
+  p->info.validation_ns += std::chrono::duration_cast<Ns>(checked - replied).count();
   p->info.compilations = reply.compilations;
   p->info.message = b.effect + " OK";
   return {};
 }
 #endif
 
-std::string run(const Module &p, const Batch &b, Candidate &out)
+std::string run(const Module &p, const Batch &b, Reservation &lease, Candidate &out)
 {
 #ifndef _WIN32
   return "UNSUPPORTED_PLATFORM";
@@ -1154,7 +1250,7 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
   }
   bool retryable = false;
   const std::string error = attempt(
-      p, b, out, epoch, end, b.compute != Compute::CPU, {}, retryable);
+      p, b, lease, out, epoch, end, b.compute != Compute::CPU, {}, retryable);
   if (b.compute != Compute::PreferGPU || !retryable) {
     return error;
   }
@@ -1166,7 +1262,7 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
     return "TIMEOUT";
   }
   out.data.reset();
-  return attempt(p, b, out, epoch, end, false, error, retryable);
+  return attempt(p, b, lease, out, epoch, end, false, error, retryable);
 #endif
 }
 

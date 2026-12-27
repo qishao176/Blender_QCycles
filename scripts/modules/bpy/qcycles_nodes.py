@@ -17,8 +17,7 @@ _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
     # Wire template index, native tree, permanent node type.
-    "point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
-    "point_text": (1, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "mesh_point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
     "layers": (7, "CompositorNodeTree", "CompositorNodeQXExternal"),
     "color": (2, "CompositorNodeTree", "CompositorNodeQXExternal"),
     "mesh_point_text": (3, "GeometryNodeTree", "GeometryNodeQXExternal"),

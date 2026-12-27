@@ -535,8 +535,7 @@ static bool accepts_task(uint32_t opcode)
 #  ifdef QX_SCHEMA
   return opcode == SocketBatch;
 #  else
-  return opcode == Execute || opcode == ColorBatch || opcode == ColorBatchGPU ||
-         opcode == MeshBatch;
+  return opcode == ColorBatch || opcode == ColorBatchGPU || opcode == MeshBatch;
 #  endif
 }
 
@@ -546,7 +545,7 @@ static void process_mesh(const Task &t, Reply &r)
    * schema copy before interpreting floats, including the reference-only planes. */
   const uint32_t limit = 3 + 3 * max_columns;
   if (!t.count || t.count > max_points || !t.column || t.column > t.reserved ||
-      t.reserved > limit || t.source_size > max_program)
+      t.reserved > limit || t.source_size > max_program || !memchr(t.effect, 0, sizeof(t.effect)))
   {
     r.status = Unsupported;
     return;
@@ -561,6 +560,15 @@ static void process_mesh(const Task &t, Reply &r)
   const auto *base = static_cast<const uint8_t *>(
       MapViewOfFile(in, FILE_MAP_READ, 0, 0, input_bytes));
   auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes + guard_size));
+#  ifdef QX_FAULTS
+  if (!strcmp(t.effect, "map_fail")) {
+    void *bad = MapViewOfFile(in, FILE_MAP_READ, 0, 0, input_bytes + 65536);
+    if (bad) {
+      UnmapViewOfFile(bad);
+    }
+    r.status = bad ? ComputationFailed : MappingFailed;
+  }
+#  endif
   CloseHandle(in);
   CloseHandle(out);
   if (!base || !dst) {
@@ -593,12 +601,37 @@ static void process_mesh(const Task &t, Reply &r)
         }
       }
 #  ifdef QX_WRANGLE
-      wrangle::execute(t, r, src, dst, selection, &schema);
-#  elif defined(QX_FAULTS)
-      const std::string effect = std::string(t.effect).substr(5);
-      /* Overwrite every element, including unselected rows, to exercise the host mask. */
-      for (size_t i = 0; i < r.bytes / sizeof(float); i++) {
-        dst[i] = 7.0f;
+      wrangle::execute(t, r, src, dst, selection, schema);
+#  else
+      const bool filter = !strcmp(t.effect, "attribute_filter");
+      if (schema.domain != MeshPoint ||
+          (filter &&
+           (schema.columns != 1 || schema.bindings[0].width != 1 || schema.bindings[0].reference)))
+      {
+        r.status = Unsupported;
+      }
+      else {
+        for (size_t i = 0; i < t.count; i++) {
+          if (!selection[i]) {
+            continue;
+          }
+          if (filter) {
+            const size_t index = 3 * t.count + i;
+            dst[index] = src[index] >= t.offset[0] ? 1.0f : 0.0f;
+          }
+          else {
+            for (int j = 0; j < 3; j++) {
+              dst[3 * i + j] += t.offset[j];
+            }
+          }
+        }
+      }
+#    ifdef QX_FAULTS
+      std::string effect(t.effect);
+      if (effect.compare(0, 5, "mesh_") == 0) {
+        effect.erase(0, 5);
+        /* Overwrite unselected rows as well to exercise the host mask. */
+        std::fill_n(dst, r.bytes / sizeof(float), 7.0f);
       }
       if (effect == "domain") {
         ++r.header.reserved;
@@ -612,11 +645,23 @@ static void process_mesh(const Task &t, Reply &r)
       else {
         inject(effect, r, src);
       }
-#  else
-      r.status = Unsupported;
+#    endif
 #  endif
     }
   }
+#  ifdef QX_FAULTS
+  /* Simulate a worker retaining a writable alias after signalling completion. */
+  static float *previous = nullptr;
+  if (previous) {
+    previous[0] = -12345.0f;
+    UnmapViewOfFile(previous);
+    previous = nullptr;
+  }
+  if (!strcmp(t.effect, "hold_output")) {
+    previous = dst;
+    dst = nullptr;
+  }
+#  endif
   if (base) {
     UnmapViewOfFile(base);
   }
@@ -640,39 +685,26 @@ static void process(const Task &t, Reply &r)
     return;
   }
   const bool gpu = t.header.opcode == ColorBatchGPU;
-  const bool image = gpu || t.header.opcode == ColorBatch;
-  if (image && (!t.header.reserved || !t.reserved ||
-                uint64_t(t.header.reserved) * t.reserved != t.count ||
-                (t.column && t.count != 1) || t.source_size != 0))
+  if (!t.header.reserved || !t.reserved || uint64_t(t.header.reserved) * t.reserved != t.count ||
+      (t.column && t.count != 1) || t.source_size != 0)
   {
     r.status = Unsupported;
     return;
   }
-  r.format = image ? (t.column ? SingleRGBA : ImageRGBA) : PointColumns;
+  r.format = t.column ? SingleRGBA : ImageRGBA;
   r.access = 2;
   r.count = t.count;
-  r.stride = image || t.column ? 16 : 12;
+  r.stride = 16;
   r.bytes = r.count * r.stride;
   HANDLE in = HANDLE(uintptr_t(t.input)), out = HANDLE(uintptr_t(t.output));
-  const auto *src = static_cast<const float *>(
-      MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + (image ? 0 : t.count)));
+  const auto *src = static_cast<const float *>(MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes));
   auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes + guard_size));
-#  ifdef QX_FAULTS
-  if (std::string(t.effect) == "map_fail") {
-    /* Request a view larger than the section. The OS must reject it. */
-    void *bad = MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + t.count + 65536);
-    if (bad) {
-      UnmapViewOfFile(bad);
-    }
-    r.status = bad ? ComputationFailed : MappingFailed;
-  }
-#  endif
   CloseHandle(in);
   CloseHandle(out);
   if (!src || !dst) {
     r.status = CpuOom;
   }
-  else if (image) {
+  else {
 #  if defined(QX_IMAGE)
     const bool invert = strcmp(t.effect, "invert_rgb") == 0;
     const bool hardware = strcmp(t.effect, "gpu_gain") == 0;
@@ -759,46 +791,6 @@ static void process(const Task &t, Reply &r)
     }
 #  else
     r.status = Unsupported;
-#  endif
-  }
-  else {
-#  ifdef QX_FAULTS
-    const std::string effect(t.effect);
-#  endif
-    const auto *selected = reinterpret_cast<const uint8_t *>(src) + r.bytes;
-    memcpy(dst, src, r.bytes);
-#  ifdef QX_WRANGLE
-    wrangle::execute(t, r, src, dst, selected);
-#  else
-    const bool filter = strcmp(t.effect, "attribute_filter") == 0;
-    for (size_t i = 0; i < t.count; i++) {
-      if (!selected[i]) {
-        continue;
-      }
-      if (filter) {
-        if (!t.column) {
-          r.status = Unsupported;
-          break;
-        }
-        const size_t index = 3 * t.count + i;
-        dst[index] = src[index] >= t.offset[0] ? 1.0f : 0.0f;
-      }
-      else {
-        for (int j = 0; j < 3; j++) {
-          dst[3 * i + j] += t.offset[j];
-        }
-      }
-    }
-#  endif
-#  ifdef QX_FAULTS
-    const size_t payload_size = r.bytes;
-    inject(effect, r, src);
-    if (effect == "overrun") {
-      reinterpret_cast<uint8_t *>(dst)[payload_size] = 0;
-    }
-    if (effect == "nan") {
-      memset(dst, 0xff, sizeof(float));
-    }
 #  endif
   }
   if (gpu && (r.status == Unsupported || r.status == GpuOom) &&

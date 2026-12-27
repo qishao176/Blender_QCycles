@@ -73,6 +73,7 @@ tests/qcycles_nodes/cuda_heap_probe.cu
 tests/qcycles_nodes/test_gpu_memory.py
 tests/qcycles_nodes/reject.py
 tests/qcycles_nodes/run_windows.ps1
+tests/qcycles_nodes/test_chains.py
 tests/qcycles_nodes/test_compositor_policy.py
 tests/qcycles_nodes/test_curve.py
 tests/qcycles_nodes/test_drop.py

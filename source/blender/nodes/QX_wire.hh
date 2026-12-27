@@ -17,7 +17,6 @@ constexpr uint32_t max_program = 65536;
 constexpr uint32_t guard_size = 64; /* Host-owned trailer, outside advertised output. */
 enum : uint32_t {
   Hello = 1,
-  Execute = 2,
   ColorBatch = 3,
   ColorBatchGPU = 4,
   MeshBatch = 5,
@@ -43,7 +42,6 @@ enum : uint32_t {
  * Input and output are tightly packed linear premultiplied float RGBA.
  * Reply.format must match the shape, including for a one-pixel texture. */
 enum : uint32_t {
-  PointColumns = 1,
   ImageRGBA = 2,
   SingleRGBA = 3,
   MeshColumns = 4,
@@ -142,7 +140,7 @@ struct Task {
   uint32_t column, source_size;
   float offset[3];
   uint32_t reserved;
-  char package[64], effect[64], attribute[64];
+  char package[64], effect[64], reserved_bytes[64];
   char source[max_program];
 };
 struct Reply {
@@ -155,8 +153,6 @@ struct Reply {
 };
 static_assert(sizeof(Header) == 32 && sizeof(Task) == 65808 && offsetof(Task, source) == 272 &&
               sizeof(Reply) == 400);
-/* Input = positions (xyz f32), optional f32 column, then count selection bytes.
- * Output = positions, optional column. Reply describes exactly this whole payload. */
 inline bool valid_range(uint64_t offset, uint64_t count, uint64_t stride, uint64_t capacity)
 {
   return offset <= capacity && stride > 0 && count <= (capacity - offset) / stride;

@@ -5284,7 +5284,8 @@ static void def_qx_color(BlenderRNA * /*brna*/, StructRNA *srna)
 
 static void def_qx_external(BlenderRNA * /*brna*/, StructRNA *srna)
 {
-  /* The socket layout must survive missing packages. Zero keeps the original Point template. */
+  /* The socket layout must survive missing packages. Zero denotes a Mesh Point batch without a
+   * Text program. */
   def_qx_schema(srna);
   PropertyRNA *prop = RNA_def_property(srna, "qx_mesh_domain", PROP_INT, PROP_NONE);
   RNA_def_property_int_sdna(prop, nullptr, "custom1");
