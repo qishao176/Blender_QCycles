@@ -52,6 +52,7 @@
 
 #include "NOD_dependencies.hh"
 #include "NOD_eval_log.hh"
+#include "NOD_qx.hh"
 
 #include "RE_compositor.hh"
 #include "RE_pipeline.h"
@@ -276,7 +277,11 @@ class Context : public compositor::Context {
 
     /* Explicit group outputs preserve overscan/data windows. The implicit
      * compositor output still follows the native scene render domain. */
-    if (scene_has_live_group_output(input_data_.scene)) {
+    /* The final render writer uses the scene row stride. Keep the external node's
+     * original domain until here, then realize differing image sizes just once. */
+    const bool needs_canvas = this->has_external_image && !result.is_single_value() &&
+                              result.domain().data_size != this->get_render_size();
+    if (!needs_canvas && scene_has_live_group_output(input_data_.scene)) {
       this->write_output_image(result);
       return;
     }
@@ -302,6 +307,16 @@ class Context : public compositor::Context {
     delete realization_operation;
   }
 
+  bool contains_external_nodes() const
+  {
+    for (const SceneCompositorEffect &effect : this->get_scene().compositor_effects) {
+      if (effect.node_group && nodes::qx::usage(*effect.node_group).external) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool should_cache_viewer_result()
   {
     /* Caching disabled. */
@@ -315,6 +330,10 @@ class Context : public compositor::Context {
       return false;
     }
 
+    /* A package update or process restart is not part of the viewer frame key. */
+    if (this->contains_external_nodes()) {
+      return false;
+    }
     /* Only cache if any of the effects are time dependent. */
     const Scene &original_scene = *DEG_get_original(&input_data_.scene);
     if (DEG_scene_component_depends_on_time(*original_scene.runtime->compositor.preview_depsgraph,
@@ -791,7 +810,7 @@ class Context : public compositor::Context {
 
   bool is_canceled() const override
   {
-    return input_data_.render.display->test_break();
+    return compositor::Context::is_canceled() || input_data_.render.display->test_break();
   }
 
   /* Checks if a cached viewer result exists for the current frame. If no cache is found, false is
@@ -805,6 +824,10 @@ class Context : public compositor::Context {
     ImBuf *cached_buffer = original_scene->runtime->compositor.cache.get_frame(
         this->get_frame_number(), view_identifier);
     if (!cached_buffer) {
+      return false;
+    }
+    if (this->contains_external_nodes()) {
+      IMB_freeImBuf(cached_buffer);
       return false;
     }
 
@@ -880,7 +903,7 @@ class Context : public compositor::Context {
     operation.map_input_to_result(&combined_pass);
     operation.evaluate();
 
-    if (!operation.has_output()) {
+    if (this->is_canceled() || !operation.has_output()) {
       operation.free_results();
       return;
     }

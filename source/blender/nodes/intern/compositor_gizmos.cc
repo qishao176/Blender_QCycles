@@ -6,6 +6,7 @@
  * \ingroup nodes
  */
 
+#include "BLI_index_range.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_rotation_c.hh"
@@ -15,29 +16,41 @@
 #include "BLI_string.hh"
 
 #include "BKE_context.hh"
+#include "BKE_curve.hh"
 #include "BKE_image.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 
+#include "DNA_anim_types.h"
 #include "DNA_listBase.h"
 #include "DNA_node_types.h"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
 #include "DNA_windowmanager_types.h"
 
+#include "DEG_depsgraph_query.hh"
+
 #include "ED_gizmo_library.hh"
 #include "ED_image.hh"
+
+#include "GPU_immediate.hh"
+#include "GPU_immediate_util.hh"
 
 #include "IMB_imbuf_types.hh"
 
 #include "RNA_access.hh"
 #include "RNA_prototypes.hh"
 
+#include "UI_resources.hh"
+
 #include "WM_api.hh"
 #include "WM_types.hh"
 
 #include "NOD_compositor_gizmos.hh" /* Own include. */
+#include "NOD_compositor_curve.hh"
 #include "NOD_eval_log.hh"
+#include "NOD_qx.hh"
 
 namespace blender::nodes::gizmos {
 
@@ -306,6 +319,332 @@ void bbox_draw_prepare_space_image(const bContext *C, wmGizmoGroup *gzgroup)
   const float2 offset = float2{sima->xof, sima->yof} * sima->zoom;
 
   node_gizmo_calc_matrix_space(region, sima->zoom, offset, gz->matrix_space);
+}
+
+/* One native gizmo per editor, regardless of the number of Bezier points.
+ * The overlay is independent of the compositor result and of Worker execution. */
+struct CurveTarget {
+  uint tree, curve, binding;
+  int node, count;
+  CurvePixelTransform transform;
+  bool operator==(const CurveTarget &) const = default;
+};
+
+struct CurveDrag {
+  CurveTarget target;
+  int index, part;
+  int2 mouse;
+  BezTriple initial;
+};
+
+static const Nurb *active_path(const bContext *C,
+                               CurveTarget *target = nullptr,
+                               ID **owner = nullptr,
+                               CurvePixelTransform *display = nullptr)
+{
+  SpaceNode *snode = CTX_wm_space_node(C);
+  if (snode) {
+    if (!node_gizmo_is_set_visible(*snode)) {
+      return nullptr;
+    }
+  }
+  else {
+    const SpaceImage *sima = CTX_wm_space_image(C);
+    if (!sima || !image_gizmo_is_set_visible(*sima)) {
+      return nullptr;
+    }
+    snode = find_active_node_editor(C);
+  }
+  bNodeTree *tree = snode ? snode->edittree : nullptr;
+  bNode *node = tree ? bke::node_get_active(*tree) : nullptr;
+  if (!node || node->is_muted() || !(node->custom2 & 2)) {
+    return nullptr;
+  }
+  ID *data = node->id;
+  CurvePixelTransform transform;
+  if (node->is_type("CompositorNodeBezierPath"_ustr)) {
+    if (!data || data->id_type() != ID_OB || ID_MISSING(data)) {
+      return nullptr;
+    }
+    Object *object = id_cast<Object *>(data);
+    if (object->type != OB_CURVES_LEGACY || (target && ID_IS_OVERRIDE_LIBRARY(data))) {
+      return nullptr;
+    }
+    if (target || display) {
+      const Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
+      const ID *eval = depsgraph ? DEG_get_evaluated_id(depsgraph, data) : nullptr;
+      if (!eval) {
+        return nullptr;
+      }
+      transform = CurvePixelTransform(*id_cast<const Object *>(eval));
+      if ((target && !transform.editable()) || !std::isfinite(transform.determinant()) ||
+          !std::isfinite(transform.origin.x) || !std::isfinite(transform.origin.y))
+      {
+        return nullptr;
+      }
+    }
+    data = object->data;
+  }
+  else if (!qx::has_curve_gizmo(*node)) {
+    return nullptr;
+  }
+  if (display) {
+    *display = transform;
+  }
+  const Nurb *nu = qx::bezier_2d(data);
+  if (!nu) {
+    return nullptr;
+  }
+  /* Only the progress socket is meant to be animated during direct manipulation.
+   * Never edit an evaluated ID or compete with another source of point positions. */
+  const Curve *cu = id_cast<const Curve *>(data);
+  if (cu->key || (cu->adt && (cu->adt->action || cu->adt->drivers.first() ||
+                              cu->adt->nla_tracks.first())))
+  {
+    return nullptr;
+  }
+  if (target) {
+    Main *main = CTX_data_main(C);
+    if (!BKE_id_is_editable(main, &tree->id) || !BKE_id_is_editable(main, node->id) ||
+        !BKE_id_is_editable(main, data) || ID_IS_OVERRIDE_LIBRARY(data))
+    {
+      return nullptr;
+    }
+    *target = {tree->id.session_uid,
+               data->session_uid,
+               node->id->session_uid,
+               node->identifier,
+               nu->pntsu,
+               transform};
+  }
+  if (owner) {
+    *owner = data;
+  }
+  return nu;
+}
+
+static float2 path_screen(const wmGizmo &gz, const CurvePixelTransform &transform, const float *co)
+{
+  return float2(gz.matrix_space[3]) + float2(transform.project(co)) * gz.matrix_space[0][0];
+}
+
+static void path_handle_color(const eBezTriple_Handle type)
+{
+  /* The active path is edited over arbitrary footage. Use the brighter
+   * selected colors from the native curve editor, with a dark outline. */
+  const int theme = type == HD_FREE ? TH_HANDLE_SEL_FREE :
+                    type == HD_VECT ? TH_HANDLE_SEL_VECT :
+                    ELEM(type, HD_AUTO, HD_AUTO_ANIM) ? TH_HANDLE_SEL_AUTO : TH_HANDLE_SEL_ALIGN;
+  float color[3];
+  ui::theme::get_color_type_3fv(theme, SPACE_VIEW3D, color);
+  immUniformColor3fv(color);
+}
+
+static void path_draw(const bContext *C, wmGizmo *gz)
+{
+  CurvePixelTransform transform;
+  const Nurb *nu = active_path(C, nullptr, nullptr, &transform);
+  if (!nu) {
+    return;
+  }
+  const uint pos = GPU_vertformat_attr_add(
+      immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
+  immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
+  /* Tessellate the display only. Use small independent strips to bound scratch space. */
+  const int segments = nu->pntsu - (nu->flagu & CU_NURB_CYCLIC ? 0 : 1);
+  for (const int i : IndexRange(segments)) {
+    const BezTriple &a = nu->bezt[i], &b = nu->bezt[(i + 1) % nu->pntsu];
+    constexpr int steps = 48;
+    float2 points[steps + 1];
+    for (const int axis : IndexRange(2)) {
+      BKE_curve_forward_diff_bezier(a.vec[1][axis], a.vec[2][axis], b.vec[0][axis],
+                                    b.vec[1][axis], &points[0][axis], steps, sizeof(float2));
+    }
+    immUniformColor3f(0.2f, 0.95f, 1.0f);
+    immBegin(GPU_PRIM_LINE_STRIP, steps + 1);
+    for (const float2 &co : points) {
+      immVertex2fv(pos, path_screen(*gz, transform, co));
+    }
+    immEnd();
+  }
+  /* A part is a BezTriple index and one of its three native coordinates.
+   * Draw anchors last so coincident handles never cover the anchor. */
+  const bool active = gz->state & (WM_GIZMO_STATE_HIGHLIGHT | WM_GIZMO_STATE_MODAL);
+  for (const int part : {0, 2, 1}) {
+    for (const int i : IndexRange(nu->pntsu)) {
+      const BezTriple &point = nu->bezt[i];
+      if (point.hide) {
+        continue;
+      }
+      const float2 p = path_screen(*gz, transform, point.vec[part]);
+      const bool hot = active && gz->highlight_part == 3 * i + part;
+      const eBezTriple_Handle type = part == 0 ? point.h1 : point.h2;
+      if (part != 1) {
+        path_handle_color(type);
+        immBegin(GPU_PRIM_LINES, 2);
+        immVertex2fv(pos, path_screen(*gz, transform, point.vec[1]));
+        immVertex2fv(pos, p);
+        immEnd();
+      }
+      const float size = part == 1 ? 4.0f : 3.5f;
+      immUniformColor3f(0.03f, 0.06f, 0.10f);
+      imm_draw_circle_fill_2d(pos, p.x, p.y, (size + 1.5f) * U.pixelsize, 16);
+      if (hot || part == 1) {
+        immUniformColor3f(1.0f, hot ? 0.5f : 1.0f, hot ? 0.04f : 1.0f);
+      }
+      else {
+        path_handle_color(type);
+      }
+      imm_draw_circle_fill_2d(pos, p.x, p.y, size * U.pixelsize, 16);
+    }
+  }
+  immUnbindProgram();
+}
+
+static int path_select(bContext *C, wmGizmo *gz, const int mouse[2])
+{
+  CurveTarget target;
+  const Nurb *nu = active_path(C, &target);
+  int best = -1;
+  float radius = 10 * U.pixelsize;
+  if (nu) {
+    for (const int part : {1, 0, 2}) {
+      for (const int i : IndexRange(nu->pntsu)) {
+        if (nu->bezt[i].hide) {
+          continue;
+        }
+        const float2 p = path_screen(*gz, target.transform, nu->bezt[i].vec[part]);
+        const float distance = math::distance(float2(int2(mouse)), p);
+        if (distance < radius) {
+          radius = distance;
+          best = 3 * i + part;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+static wmOperatorStatus path_invoke(bContext *C, wmGizmo *gz, const wmEvent *event)
+{
+  CurveTarget target;
+  const Nurb *nu = active_path(C, &target);
+  const int index = gz->highlight_part / 3;
+  if (!nu || gz->highlight_part < 0 || index >= nu->pntsu || nu->bezt[index].hide ||
+      !(gz->matrix_space[0][0] > 0.0f))
+  {
+    return OPERATOR_CANCELLED;
+  }
+  auto *drag = MEM_new<CurveDrag>(__func__);
+  drag->target = target;
+  drag->index = index;
+  drag->part = gz->highlight_part % 3;
+  WM_event_drag_start_mval(event, CTX_wm_region(C), drag->mouse);
+  drag->initial = nu->bezt[index];
+  gz->interaction_data = drag;
+  return OPERATOR_RUNNING_MODAL;
+}
+
+static bool path_move(bContext *C, const CurveDrag &drag, const float2 delta)
+{
+  CurveTarget target;
+  ID *id;
+  const Nurb *nu = active_path(C, &target, &id);
+  if (!nu || target != drag.target || !is_finite_v2(delta)) {
+    return false;
+  }
+  BezTriple &point = nu->bezt[drag.index];
+  PointerRNA ptr = RNA_pointer_create_discrete(id, RNA_BezierSplinePoint, &point);
+  const char *names[] = {"handle_left", "co", "handle_right"};
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, names[drag.part]);
+  if (!prop || !RNA_property_editable(&ptr, prop) || point.hide) {
+    return false;
+  }
+  BezTriple candidate = drag.initial;
+  const float3 offset(target.transform.local_delta(delta), 0.0f);
+  if (drag.part == 1) {
+    for (float *co : candidate.vec) {
+      add_v3_v3(co, offset);
+    }
+  }
+  else if (!math::is_zero(delta)) {
+    /* Use the same partial-selection test and alignment order as a native
+     * curve transform. Do not modify the 3D editor's selection flags. */
+    BEZT_DESEL_ALL(&candidate);
+    (drag.part == 0 ? candidate.f1 : candidate.f3) |= BEZT_FLAG_SELECT;
+    BKE_nurb_bezt_handle_test(&candidate, BEZT_FLAG_SELECT, NURB_HANDLE_TEST_EACH, false);
+    add_v3_v3(candidate.vec[drag.part], offset);
+    const bool cyclic = nu->flagu & CU_NURB_CYCLIC;
+    BezTriple *prev = drag.index ? &point - 1 : cyclic ? &nu->bezt[nu->pntsu - 1] : nullptr;
+    BezTriple *next = drag.index + 1 < nu->pntsu ? &point + 1 : cyclic ? nu->bezt : nullptr;
+    BKE_nurb_handle_calc(&candidate, prev, next, false, 0);
+  }
+  for (const float *co : candidate.vec) {
+    if (!is_finite_v3(co)) {
+      return false;
+    }
+  }
+  point.h1 = candidate.h1;
+  point.h2 = candidate.h2;
+  for (const int i : IndexRange(3)) {
+    copy_v3_v3(point.vec[i], candidate.vec[i]);
+  }
+  RNA_property_update(C, &ptr, prop);
+  WM_event_add_notifier(C, NC_NODE | NA_EDITED, nullptr);
+  return true;
+}
+
+static wmOperatorStatus path_modal(bContext *C, wmGizmo *gz, const wmEvent *event,
+                                    eWM_GizmoFlagTweak /*flags*/)
+{
+  const auto &drag = *static_cast<const CurveDrag *>(gz->interaction_data);
+  const float2 delta = float2(int2(event->mval) - drag.mouse) / gz->matrix_space[0][0];
+  return path_move(C, drag, delta) ? OPERATOR_RUNNING_MODAL : OPERATOR_CANCELLED;
+}
+
+static void path_exit(bContext *C, wmGizmo *gz, const bool cancel)
+{
+  if (cancel && gz->interaction_data) {
+    path_move(C, *static_cast<const CurveDrag *>(gz->interaction_data), float2(0));
+  }
+}
+
+void path_type(wmGizmoType *type)
+{
+  type->idname = "GIZMO_GT_curve_2d";
+  type->struct_size = sizeof(wmGizmo);
+  type->draw = path_draw;
+  type->test_select = path_select;
+  type->invoke = path_invoke;
+  type->modal = path_modal;
+  type->exit = path_exit;
+}
+
+static void path_group(wmGizmoGroupType *group)
+{
+  group->name = "Curve Path";
+  group->flag |= WM_GIZMOGROUPTYPE_PERSISTENT;
+  group->poll = [](const bContext *C, wmGizmoGroupType *) { return active_path(C) != nullptr; };
+  group->setup = [](const bContext *, wmGizmoGroup *gzgroup) {
+    wmGizmo *gz = WM_gizmo_new("GIZMO_GT_curve_2d", gzgroup, nullptr);
+    WM_gizmo_set_flag(gz, WM_GIZMO_DRAW_MODAL, true);
+    gizmo_group_enable_undo(gzgroup);
+  };
+  group->setup_keymap = WM_gizmogroup_setup_keymap_generic_maybe_drag;
+}
+
+void path_group_node(wmGizmoGroupType *group)
+{
+  path_group(group);
+  group->idname = "NODE_GGT_curve_2d";
+  group->draw_prepare = bbox_draw_prepare_space_node;
+}
+
+void path_group_image(wmGizmoGroupType *group)
+{
+  path_group(group);
+  group->idname = "IMAGE_GGT_curve_2d";
+  group->draw_prepare = bbox_draw_prepare_space_image;
 }
 
 static void gizmo_node_box_mask_prop_matrix_get(const wmGizmo *gz,
@@ -1427,14 +1766,21 @@ void viewer_refresh(const bContext *C, wmGizmoGroup *gzgroup)
   BKE_image_release_ibuf(ima, ibuf, lock);
 }
 
+struct TranslateWidgetGroup : NodeBBoxWidgetGroup {
+  /* A refresh or undo can replace the active node during a drag. Do not retain an external
+   * node or socket pointer in the gizmo. */
+  uint32_t tree_uid = 0;
+  int32_t node_id = 0;
+  bool external = false;
+};
+
 static void gizmo_node_translate_prop_offset_get(const wmGizmo *gz,
                                                  wmGizmoProperty *gz_prop,
                                                  void *value_p)
 {
   float *gz_offset = static_cast<float(*)>(value_p);
   BLI_assert(gz_prop->type->array_length == 3);
-  NodeBBoxWidgetGroup *translate_group = static_cast<NodeBBoxWidgetGroup *>(
-      gz->parent_gzgroup->customdata);
+  auto *translate_group = static_cast<TranslateWidgetGroup *>(gz->parent_gzgroup->customdata);
   const float2 offset = translate_group->state.offset;
   const bNode *node = static_cast<const bNode *>(gz_prop->custom_func.user_data);
 
@@ -1455,8 +1801,7 @@ static void gizmo_node_translate_prop_offset_set(const wmGizmo *gz,
 {
   const float *gz_offset = static_cast<const float(*)>(value_p);
   BLI_assert(gz_prop->type->array_length == 3);
-  NodeBBoxWidgetGroup *translate_group = static_cast<NodeBBoxWidgetGroup *>(
-      gz->parent_gzgroup->customdata);
+  auto *translate_group = static_cast<TranslateWidgetGroup *>(gz->parent_gzgroup->customdata);
   const float2 offset = translate_group->state.offset;
   bNode *node = static_cast<bNode *>(gz_prop->custom_func.user_data);
 
@@ -1469,9 +1814,106 @@ static void gizmo_node_translate_prop_offset_set(const wmGizmo *gz,
   gizmo_node_bbox_update(translate_group);
 }
 
+struct ExternalTranslateInput {
+  PointerRNA ptr;
+  PropertyRNA *prop;
+};
+
+static bool external_translate_inputs(const bContext *C,
+                                      bNodeTree &tree,
+                                      bNode &node,
+                                      ExternalTranslateInput (&inputs)[2])
+{
+  /* RNA_property_animated checks the active action and drivers, but not all NLA strips. */
+  std::string bindings[3];
+  if (!qx::has_translate_gizmo(node, bindings) || node.is_muted() ||
+      !BKE_id_is_editable(CTX_data_main(C), &tree.id) ||
+      (tree.adt && tree.adt->nla_tracks.first()))
+  {
+    return false;
+  }
+
+  tree.ensure_topology_cache();
+  const bNodeSocket *image = bke::node_find_socket(node, SOCK_IN, UString(bindings[0]));
+  if (!image || image->type != SOCK_RGBA || !image->is_available()) {
+    return false;
+  }
+  for (const int i : IndexRange(2)) {
+    bNodeSocket *socket = bke::node_find_socket(node, SOCK_IN, UString(bindings[i + 1]));
+    if (!socket || socket->type != SOCK_FLOAT || !socket->default_value ||
+        !socket->is_available() || socket->is_directly_linked())
+    {
+      return false;
+    }
+    ExternalTranslateInput &input = inputs[i];
+    input.ptr = RNA_pointer_create_discrete(&tree.id, RNA_NodeSocket, socket);
+    input.prop = RNA_struct_find_property(&input.ptr, "default_value");
+    if (!input.prop || RNA_property_type(input.prop) != PROP_FLOAT ||
+        RNA_property_array_check(input.prop) || !RNA_property_editable(&input.ptr, input.prop) ||
+        RNA_property_animated(&input.ptr, input.prop))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool external_translate_resolve(const TranslateWidgetGroup &group,
+                                       ExternalTranslateInput (&inputs)[2])
+{
+  const bContext *C = group.update_data.context;
+  const SpaceNode *snode = CTX_wm_space_node(C);
+  if (!snode && CTX_wm_space_image(C)) {
+    snode = find_active_node_editor(C);
+  }
+  bNodeTree *tree = snode ? snode->edittree : nullptr;
+  if (!tree || tree->id.session_uid != group.tree_uid) {
+    return false;
+  }
+  bNode *node = bke::node_get_active(*tree);
+  return node && node->identifier == group.node_id &&
+         external_translate_inputs(C, *tree, *node, inputs);
+}
+
+static void external_translate_get(const wmGizmo * /*gz*/, wmGizmoProperty *prop, void *value)
+{
+  const auto &group = *static_cast<TranslateWidgetGroup *>(prop->custom_func.user_data);
+  float *offset = static_cast<float *>(value);
+  zero_v3(offset);
+  ExternalTranslateInput inputs[2];
+  if (external_translate_resolve(group, inputs)) {
+    for (const int i : IndexRange(2)) {
+      offset[i] = RNA_property_float_get(&inputs[i].ptr, inputs[i].prop) + group.state.offset[i];
+    }
+    if (!is_finite_v2(offset)) {
+      zero_v3(offset);
+    }
+  }
+}
+
+static void external_translate_set(const wmGizmo * /*gz*/,
+                                   wmGizmoProperty *prop,
+                                   const void *value)
+{
+  const auto &group = *static_cast<TranslateWidgetGroup *>(prop->custom_func.user_data);
+  const float2 offset = float2(static_cast<const float *>(value)) - group.state.offset;
+  ExternalTranslateInput inputs[2];
+  if (!is_finite_v2(offset) || !external_translate_resolve(group, inputs)) {
+    return;
+  }
+
+  /* Validate both axes before modifying either. Notify only after writing the pair. */
+  for (const int i : IndexRange(2)) {
+    RNA_property_float_set(&inputs[i].ptr, inputs[i].prop, offset[i]);
+  }
+  for (ExternalTranslateInput &input : inputs) {
+    RNA_property_update(group.update_data.context, &input.ptr, input.prop);
+  }
+}
+
 void translate_setup(const bContext * /*C*/, wmGizmoGroup *gzgroup)
 {
-  NodeBBoxWidgetGroup *translate_group = MEM_new<NodeBBoxWidgetGroup>(__func__);
+  TranslateWidgetGroup *translate_group = MEM_new<TranslateWidgetGroup>(__func__);
 
   translate_group->state.dims = GIZMO_NODE_DEFAULT_DIMS;
   translate_group->state.offset = float2(0.0f);
@@ -1482,7 +1924,7 @@ void translate_setup(const bContext * /*C*/, wmGizmoGroup *gzgroup)
 
   gzgroup->customdata = translate_group;
   gzgroup->customdata_free = [](void *customdata) {
-    MEM_delete(static_cast<NodeBBoxWidgetGroup *>(customdata));
+    MEM_delete(static_cast<TranslateWidgetGroup *>(customdata));
   };
 
   gizmo_group_enable_undo(gzgroup);
@@ -1491,7 +1933,9 @@ void translate_setup(const bContext * /*C*/, wmGizmoGroup *gzgroup)
 static const eval_log::ImageInfoLog *gizmo_input_image_log(const SpaceNode &snode,
                                                            const bNode &node)
 {
-  const bNodeSocket *image_input = bke::node_find_socket(node, SOCK_IN, "Image"_ustr);
+  std::string bindings[3];
+  const auto id = qx::has_translate_gizmo(node, bindings) ? UString(bindings[0]) : "Image"_ustr;
+  const bNodeSocket *image_input = bke::node_find_socket(node, SOCK_IN, id);
   if (!image_input) {
     return nullptr;
   }
@@ -1532,8 +1976,34 @@ static void gizmo_node_translate_foreach_rna_prop(
 void translate_refresh(const bContext *C, wmGizmoGroup *gzgroup)
 {
   Main *bmain = CTX_data_main(C);
-  NodeBBoxWidgetGroup *translate_group = static_cast<NodeBBoxWidgetGroup *>(gzgroup->customdata);
+  auto *translate_group = static_cast<TranslateWidgetGroup *>(gzgroup->customdata);
   wmGizmo *gz = translate_group->border;
+
+  SpaceNode *snode = CTX_wm_space_node(C);
+  if (!snode) {
+    snode = find_active_node_editor(C);
+  }
+  bNodeTree *tree = snode ? snode->edittree : nullptr;
+  bNode *node = tree ? bke::node_get_active(*tree) : nullptr;
+  const bool external = node && node->is_type("CompositorNodeQXExternal"_ustr);
+  ExternalTranslateInput inputs[2];
+  if (!node || (!external && !node->is_type("CompositorNodeTranslate"_ustr)) ||
+      (external && !external_translate_inputs(C, *tree, *node, inputs)))
+  {
+    WM_gizmo_set_flag(gz, WM_GIZMO_HIDDEN, true);
+    return;
+  }
+
+  if ((external || translate_group->external) &&
+      (tree->id.session_uid != translate_group->tree_uid ||
+       node->identifier != translate_group->node_id || external != translate_group->external))
+  {
+    if (gizmo_is_interacting(*gz)) {
+      WM_gizmo_set_flag(gz, WM_GIZMO_HIDDEN, true);
+      return;
+    }
+    translate_group->state.offset = float2(0.0f);
+  }
 
   void *lock;
   Image *ima = BKE_image_ensure_viewer(bmain, IMA_TYPE_COMPOSITE, "Viewer Node");
@@ -1546,42 +2016,52 @@ void translate_refresh(const bContext *C, wmGizmoGroup *gzgroup)
   }
 
   translate_group->state.dims = node_gizmo_safe_calc_dims(ibuf, GIZMO_NODE_DEFAULT_DIMS);
-
-  SpaceNode *snode = find_active_node_editor(C);
-  BLI_assert(snode != nullptr);
-
-  bNode *node = bke::node_get_active(*snode->edittree);
+  BKE_image_release_ibuf(ima, ibuf, lock);
+  WM_gizmo_set_flag(gz, WM_GIZMO_HIDDEN, false);
 
   if (should_sync_gizmo_state_from_log(*snode, *node, *gz)) {
     translate_group->state.offset = translate_gizmo_input_offset(*snode, *node);
   }
   translate_group->update_data.context = const_cast<bContext *>(C);
-  bNodeSocket *source_input = bke::node_find_socket(*node, SOCK_IN, "X"_ustr);
-  translate_group->update_data.ptr = RNA_pointer_create_discrete(
-      reinterpret_cast<ID *>(snode->edittree), RNA_NodeSocket, source_input);
-  translate_group->update_data.prop = RNA_struct_find_property(&translate_group->update_data.ptr,
-                                                               "enabled");
-  BLI_assert(translate_group->update_data.prop != nullptr);
+  translate_group->external = external;
+  translate_group->tree_uid = tree->id.session_uid;
+  translate_group->node_id = node->identifier;
 
   wmGizmoPropertyFnParams params{};
-  params.value_get_fn = gizmo_node_translate_prop_offset_get;
-  params.value_set_fn = gizmo_node_translate_prop_offset_set;
-  params.range_get_fn = nullptr;
-  params.user_data = node;
-  params.foreach_rna_prop_fn = gizmo_node_translate_foreach_rna_prop;
+  if (external) {
+    /* The extension binds only the two static offsets. Do not auto-key them. */
+    params.value_get_fn = external_translate_get;
+    params.value_set_fn = external_translate_set;
+    params.user_data = translate_group;
+  }
+  else {
+    bNodeSocket *source_input = bke::node_find_socket(*node, SOCK_IN, "X"_ustr);
+    translate_group->update_data.ptr = RNA_pointer_create_discrete(
+        &tree->id, RNA_NodeSocket, source_input);
+    translate_group->update_data.prop = RNA_struct_find_property(&translate_group->update_data.ptr,
+                                                                 "enabled");
+    BLI_assert(translate_group->update_data.prop != nullptr);
+
+    params.value_get_fn = gizmo_node_translate_prop_offset_get;
+    params.value_set_fn = gizmo_node_translate_prop_offset_set;
+    params.user_data = node;
+    params.foreach_rna_prop_fn = gizmo_node_translate_foreach_rna_prop;
+  }
   WM_gizmo_target_property_def_func(gz, "offset", &params);
-
   WM_gizmo_set_flag(gz, WM_GIZMO_DRAW_MODAL, true);
-
-  BKE_image_release_ibuf(ima, ibuf, lock);
 }
 
-static bool show_translate_gizmo(const SpaceNode &snode)
+static bool show_translate_gizmo(const bContext *C, const SpaceNode &snode)
 {
   bNodeTree *node_tree = snode.edittree;
   BLI_assert(node_tree != nullptr);
 
   bNode *node = bke::node_get_active(*node_tree);
+
+  if (node && node->is_type("CompositorNodeQXExternal"_ustr)) {
+    ExternalTranslateInput inputs[2];
+    return external_translate_inputs(C, *node_tree, *node, inputs);
+  }
 
   if (!node || !node->is_type("CompositorNodeTranslate"_ustr)) {
     return false;
@@ -1606,7 +2086,7 @@ bool translate_poll_space_node(const bContext *C, wmGizmoGroupType * /*gzgt*/)
     return false;
   }
 
-  return show_translate_gizmo(*snode);
+  return show_translate_gizmo(C, *snode);
 }
 
 bool translate_poll_space_image(const bContext *C, wmGizmoGroupType * /*gzgt*/)
@@ -1625,7 +2105,7 @@ bool translate_poll_space_image(const bContext *C, wmGizmoGroupType * /*gzgt*/)
     return false;
   }
 
-  return show_translate_gizmo(*snode);
+  return show_translate_gizmo(C, *snode);
 }
 
 static bool show_transform_gizmo(const SpaceNode &snode)
@@ -2095,7 +2575,7 @@ bool node_has_gizmo(const bNode &node)
          node.is_type("CompositorNodeGlare"_ustr) ||
          node.is_type("CompositorNodeCornerPin"_ustr) ||
          node.is_type("CompositorNodeSplit"_ustr) ||
-         node.is_type("CompositorNodeTranslate"_ustr) ||
+         node.is_type("CompositorNodeTranslate"_ustr) || qx::has_translate_gizmo(node) ||
          node.is_type("CompositorNodeTransform"_ustr) ||
          node.is_type("CompositorNodeScale"_ustr) || node.is_type("CompositorNodeViewer"_ustr);
 }

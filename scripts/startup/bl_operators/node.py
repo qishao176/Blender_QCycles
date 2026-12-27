@@ -1607,8 +1607,48 @@ class NODE_FH_image_node(FileHandler):
         )
 
 
+class NODE_OT_new_bezier_path(Operator):
+    """Create a 2D Bezier curve for this compositor node"""
+    bl_idname = "node.new_bezier_path"
+    bl_label = "New Bezier Path"
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        node = getattr(context, "node", None)
+        return (getattr(node, "bl_idname", None) == "CompositorNodeBezierPath" and
+                node.id_data.is_editable and not node.is_property_readonly("object"))
+
+    def execute(self, context):
+        node = context.node
+        curve = bpy.data.curves.new(data_("Motion Path"), 'CURVE')
+        obj = None
+        try:
+            curve.dimensions = '2D'
+            spline = curve.splines.new('BEZIER')
+            spline.bezier_points.add(2)
+            render = context.scene.render
+            unit = min(render.resolution_x, render.resolution_y) * render.resolution_percentage / 100
+            for p, (x, y) in zip(spline.bezier_points, ((-0.3, -0.15), (0, 0.15), (0.3, -0.15))):
+                p.co = x * unit, y * unit, 0
+                p.handle_left_type = p.handle_right_type = 'AUTO'
+            obj = bpy.data.objects.new(curve.name, curve)
+            obj.hide_render = True
+            context.scene.collection.objects.link(obj)
+            node.object = obj
+        except Exception:
+            if obj is not None:
+                bpy.data.objects.remove(obj, do_unlink=True)
+            if not curve.users:
+                bpy.data.curves.remove(curve)
+            raise
+        node.show_curve_gizmo = True
+        return {'FINISHED'}
+
+
 classes = (
     NodeSetting,
+    NODE_OT_new_bezier_path,
 
     NODE_FH_image_node,
 

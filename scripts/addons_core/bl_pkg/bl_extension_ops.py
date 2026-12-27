@@ -762,6 +762,7 @@ def _preferences_install_post_enable_on_install(
         pkg_id_sequence_upgrade,
         # Upgraded packages restore their enabled state instead of enabling.
         pkg_id_sequence_asset_library_upgrade,
+        report,
         handle_error,
 ):
     import addon_utils
@@ -783,6 +784,9 @@ def _preferences_install_post_enable_on_install(
                 continue
 
             addon_module_name = "{:s}.{:s}.{:s}".format(_ext_base_pkg_idname, repo_item.module, pkg_id)
+            if not bpy.qcycles_nodes.is_trusted() and addon_utils._node_extension(addon_module_name):
+                report({'WARNING'}, iface_("Installed but inactive. Enable Trust Node Extensions in Preferences"))
+                continue
             addon_utils.enable(
                 addon_module_name,
                 default_set=True,
@@ -2643,6 +2647,7 @@ class EXTENSIONS_OT_package_install_marked(Operator, _ExtCmdMixIn):
                     # Installed packages are always excluded.
                     pkg_id_sequence_upgrade=[],
                     # `install_marked` filters out already-installed packages, so no upgrades occur here.
+                    report=self.report,
                     pkg_id_sequence_asset_library_upgrade=set(),
                     handle_error=handle_error,
                 )
@@ -3055,6 +3060,7 @@ class EXTENSIONS_OT_package_install_files(Operator, _ExtCmdMixIn):
                 pkg_manifest_local=pkg_manifest_local,
                 pkg_id_sequence=self.pkg_id_sequence,
                 pkg_id_sequence_upgrade=pkg_id_sequence_upgrade,
+                report=self.report,
                 pkg_id_sequence_asset_library_upgrade={
                     pkg_id for (repo_dir, pkg_id) in self._asset_library_restore
                     if repo_dir == self.repo_directory
@@ -3461,6 +3467,7 @@ class EXTENSIONS_OT_package_install(Operator, _ExtCmdMixIn):
                 pkg_manifest_local=pkg_manifest_local,
                 pkg_id_sequence=(self.pkg_id,),
                 pkg_id_sequence_upgrade=pkg_id_sequence_upgrade,
+                report=self.report,
                 pkg_id_sequence_asset_library_upgrade={
                     pkg_id for (repo_dir, pkg_id) in self._asset_library_restore
                     if repo_dir == self.repo_directory
@@ -3836,6 +3843,18 @@ class EXTENSIONS_OT_package_uninstall(Operator, _ExtCmdMixIn):
     repo_index: rna_prop_repo_index
 
     pkg_id: rna_prop_pkg_id
+
+    # A direct button in the node extensions list needs a confirmation step.
+    confirm_name: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        if not self.confirm_name:
+            return self.execute(context)
+        label = iface_("Uninstall", "Operator")
+        return context.window_manager.invoke_confirm(
+            self, event, title=f"{label} {self.confirm_name}", message=self.pkg_id,
+            confirm_text=label, translate=False,
+        )
 
     def exec_command_iter(self, is_modal):
         from . import bl_extension_utils

@@ -46,6 +46,7 @@
 #include "NOD_geometry_nodes_lazy_function.hh"
 #include "NOD_geometry_nodes_srna.hh"
 #include "NOD_node_declaration.hh"
+#include "NOD_qx.hh"
 #include "NOD_scene_compositor_effect_inputs_srna.hh"
 #include "NOD_shader.h"
 #include "NOD_socket.hh"
@@ -1633,6 +1634,15 @@ class NodeTreeMainUpdater {
     for (bNodeLink &link : ntree.links) {
       if (!link.fromsock->is_available() || !link.tosock->is_available()) {
         link.flag &= ~NODE_LINK_VALID;
+        continue;
+      }
+      if ((link.fromsock->type == SOCK_BUNDLE || link.tosock->type == SOCK_BUNDLE) &&
+          !nodes::qx::valid_private_link(link))
+      {
+        link.flag &= ~NODE_LINK_VALID;
+        ntree.runtime->link_errors.add(
+            NodeLinkKey{link},
+            NodeLinkError{TIP_("Missing or incompatible private node resource")});
         continue;
       }
       if (link.fromsock->type == SOCK_MENU && link.tosock->type == SOCK_MENU) {

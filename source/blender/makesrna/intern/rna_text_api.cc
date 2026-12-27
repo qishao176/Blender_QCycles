@@ -9,6 +9,7 @@
 #include <cstdlib>
 
 #include "RNA_define.hh"
+#include "WM_types.hh"
 
 #include "rna_internal.hh" /* own include */
 
@@ -16,12 +17,87 @@
 
 #  include "DNA_text_types.h"
 
+#  include "BKE_library.hh"
 #  include "BKE_text.h"
+#  include "BLT_translation.hh"
+#  include "QX_wire.hh"
 
 #  include "WM_api.hh"
-#  include "WM_types.hh"
 
 namespace blender {
+
+/* A view of the bound Text, not a second program stored in the node. The textbox
+ * commits once on confirmation. Leave larger programs to the full Text Editor. */
+static int rna_Text_qx_size(const Text &text)
+{
+  size_t bytes = 0;
+  for (const TextLine &line : text.lines) {
+    if (line.len < 0 || bytes + size_t(line.len) + 1 > qx_wire::max_program) {
+      return -1;
+    }
+    bytes += size_t(line.len) + 1;
+  }
+  return bytes ? int(bytes - 1) : 0;
+}
+
+static int rna_Text_qx_editable(const PointerRNA *ptr, const char ** /*r_info*/)
+{
+  const Text &text = *static_cast<const Text *>(ptr->data);
+  return ID_IS_EDITABLE(&text.id) && !ID_MISSING(&text.id) && !(text.flags & TXT_ISSCRIPT) &&
+                 rna_Text_qx_size(text) >= 0 ?
+             PROP_EDITABLE :
+             0;
+}
+
+static int rna_Text_qx_length(PointerRNA *ptr)
+{
+  const int length = rna_Text_qx_size(*static_cast<const Text *>(ptr->data));
+  return length < 0 ? 0 : length;
+}
+
+static void rna_Text_qx_get(PointerRNA *ptr, char *value)
+{
+  const Text &text = *static_cast<const Text *>(ptr->data);
+  if (rna_Text_qx_size(text) >= 0) {
+    for (const TextLine &line : text.lines) {
+      if (line.prev) {
+        *value++ = '\n';
+      }
+      if (line.len) {
+        memcpy(value, line.line, line.len);
+        value += line.len;
+      }
+    }
+  }
+  *value = '\0';
+}
+
+static void rna_Text_qx_set(PointerRNA *ptr, const char *value)
+{
+  if (!rna_Text_qx_editable(ptr, nullptr)) {
+    return;
+  }
+  /* The wire includes a final LF. Never truncate a pasted program. */
+  const size_t length = strlen(value);
+  if (length >= qx_wire::max_program) {
+    WM_global_report(RPT_ERROR, RPT_("Program exceeds 65535 bytes. Text left unchanged"));
+    return;
+  }
+  /* Do not reset the Text Editor cursor when confirming unchanged code. */
+  if (size_t(rna_Text_qx_length(ptr)) == length) {
+    std::string current(length, '\0');
+    rna_Text_qx_get(ptr, current.data());
+    if (current == value) {
+      return;
+    }
+  }
+  /* The native bulk replacement format terminates every line, even the last
+   * empty one. It clears selections and tags all dependent trees once. */
+  std::string lines(value);
+  lines.push_back('\n');
+  Text *text = static_cast<Text *>(ptr->data);
+  txt_from_buf_for_undo(text, lines.c_str(), lines.size());
+}
 
 static void rna_Text_clear(Text *text)
 {
@@ -39,6 +115,7 @@ static void rna_Text_from_string(Text *text, const char *str)
 {
   BKE_text_clear(text);
   BKE_text_write(text, str, strlen(str));
+  WM_main_add_notifier(NC_TEXT | NA_EDITED, text);
 }
 
 static void rna_Text_as_string(Text *text, const char **result, int *r_result_len)
@@ -70,6 +147,17 @@ void RNA_api_text(StructRNA *srna)
 {
   FunctionRNA *func;
   PropertyRNA *parm;
+
+  PropertyRNA *prop = RNA_def_property(srna, "qx_source", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop, "rna_Text_qx_get", "rna_Text_qx_length", "rna_Text_qx_set");
+  RNA_def_property_editable_func(prop, "rna_Text_qx_editable");
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop,
+                           "Node Source",
+                           "Shift+Enter inserts a line, Enter confirms and Esc cancels. "
+                           "All nodes sharing this Text use the same code");
+  RNA_def_property_update(prop, NC_TEXT | NA_EDITED, nullptr);
 
   func = RNA_def_function(srna, "clear", "rna_Text_clear");
   RNA_def_function_ui_description(func, "clear the text block");

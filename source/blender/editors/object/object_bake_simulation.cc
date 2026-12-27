@@ -33,6 +33,7 @@
 #include "BKE_lib_id.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
+#include "NOD_qx.hh"
 #include "BKE_modifier.hh"
 #include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
@@ -239,6 +240,7 @@ struct BakeGeometryNodesJob {
   Vector<NodeBakeRequest> bake_requests;
   wmOperator *op;
   std::string error_message;
+  bool guarded = false;
 };
 
 static void try_delete_bake(
@@ -313,9 +315,15 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
 
     request_bakes_in_modifier_cache(job);
 
-    BKE_scene_graph_update_for_newframe(job.depsgraph);
-
-    clear_requested_bakes_in_modifier_cache(job);
+    {
+      nodes::qx::Evaluation solve(job.guarded ? job.depsgraph : nullptr);
+      BKE_scene_graph_update_for_newframe(job.depsgraph);
+      clear_requested_bakes_in_modifier_cache(job);
+      if (solve.failed) {
+        job.error_message = "QCycles solve failed on bake frame " + std::to_string(frame.frame());
+        break;
+      }
+    }
 
     const std::string frame_file_name = bake::frame_to_file_name(frame);
 
@@ -377,6 +385,24 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
 
     worker_status->progress += progress_per_frame;
     worker_status->do_update = true;
+  }
+
+  if (job.guarded && job.error_message.empty()) {
+    for (NodeBakeRequest &request : job.bake_requests) {
+      const PackedBake *data = packed_data_by_bake.lookup_ptr(&request);
+      if (!data || data->meta_files.size() != request.frame_end - request.frame_start + 1) {
+        job.error_message = "Incomplete QCycles bake frame range";
+        break;
+      }
+    }
+  }
+  if (job.guarded && (!job.error_message.empty() || G.is_break || worker_status->stop)) {
+    if (job.error_message.empty()) {
+      job.error_message = "QCycles bake cancelled";
+    }
+    job.scene->r.cfra = old_frame;
+    DEG_time_tag_update(job.bmain);
+    return;
   }
 
   /* Update bake sizes. */
@@ -467,7 +493,12 @@ static void bake_geometry_nodes_endjob(void *customdata)
   if (!job.error_message.empty()) {
     for (NodeBakeRequest &request : job.bake_requests) {
       reset_old_bake_cache(request);
-      try_delete_bake(job.bmain, *request.object, *request.nmd, request.bake_id, job.op->reports);
+      if (job.guarded) {
+        DEG_id_tag_update(&request.object->id, ID_RECALC_GEOMETRY);
+      }
+      else {
+        try_delete_bake(job.bmain, *request.object, *request.nmd, request.bake_id, job.op->reports);
+      }
     }
     BKE_report(job.op->reports, RPT_ERROR, job.error_message.c_str());
   }
@@ -577,8 +608,24 @@ static wmOperatorStatus start_bake_job(bContext *C,
                                        const BakeRequestsMode mode)
 {
   Main *bmain = CTX_data_main(C);
+  bool guarded = false;
+  for (const NodeBakeRequest &request : requests) {
+    guarded |= nodes::qx::uses_extension(*request.object);
+  }
+  if (guarded) {
+    for (const NodeBakeRequest &request : requests) {
+      const NodesModifierBake *bake = request.nmd->find_bake(request.bake_id);
+      if (!bake || request.node_type != GEO_NODE_BAKE || request.path || bake->packed) {
+        BKE_report(op->reports, RPT_ERROR, "Use a new packed Bake node for QCycles geometry");
+        return OPERATOR_CANCELLED;
+      }
+    }
+  }
   for (NodeBakeRequest &request : requests) {
     reset_old_bake_cache(request);
+    if (guarded) {
+      continue;
+    }
     if (NodesModifierBake *bake = request.nmd->find_bake(request.bake_id)) {
       clear_data_block_references(*bake);
     }
@@ -590,6 +637,7 @@ static wmOperatorStatus start_bake_job(bContext *C,
   job->bmain = CTX_data_main(C);
   job->depsgraph = CTX_data_depsgraph_pointer(C);
   job->scene = CTX_data_scene(C);
+  job->guarded = guarded;
   job->bake_requests = std::move(requests);
   job->op = op;
   WM_locked_interface_set(job->wm, true);
@@ -598,8 +646,9 @@ static wmOperatorStatus start_bake_job(bContext *C,
     wmJobWorkerStatus worker_status{};
     bake_geometry_nodes_startjob(job, &worker_status);
     bake_geometry_nodes_endjob(job);
+    const bool failed = job->guarded && !job->error_message.empty();
     MEM_delete(job);
-    return OPERATOR_FINISHED;
+    return failed ? OPERATOR_CANCELLED : OPERATOR_FINISHED;
   }
 
   wmJob *wm_job = WM_jobs_get(job->wm,
@@ -1021,7 +1070,9 @@ static Vector<NodeBakeRequest> bake_single_node_gather_bake_request(bContext *C,
     request.frame_end = current_frame;
     /* Delete old bake because otherwise this wouldn't be a still frame bake. This is not done for
      * other bakes to avoid loosing data when starting a bake. */
-    try_delete_bake(bmain, *object, nmd, bake_id, op->reports);
+    if (!nodes::qx::uses_extension(*object)) {
+      try_delete_bake(bmain, *object, nmd, bake_id, op->reports);
+    }
   }
   else {
     const std::optional<IndexRange> frame_range = bake::get_node_bake_frame_range(

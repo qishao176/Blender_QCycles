@@ -1,0 +1,733 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include <algorithm>
+#include <string_view>
+
+#include "BKE_anonymous_attribute_id.hh"
+#include "BKE_attribute.hh"
+#include "BKE_compute_contexts.hh"
+#include "BKE_deform.hh"
+#include "BKE_mesh.hh"
+#include "BKE_node_runtime.hh"
+#include "BLI_listbase_iterator.hh"
+#include "BLT_translation.hh"
+#include "DEG_depsgraph.hh"
+#include "DEG_depsgraph_query.hh"
+#include "DNA_object_types.h"
+#include "DNA_text_types.h"
+#include "NOD_geometry_nodes_bundle.hh"
+#include "NOD_qx.hh"
+#include "QX_wire.hh"
+#include "RNA_access.hh"
+#include "UI_interface.hh"
+#include "UI_interface_layout.hh"
+#include "UI_resources.hh"
+#include "node_geometry_util.hh"
+
+namespace blender::nodes::node_geo_qx_external_cc {
+
+/* Host declarations and the saved layout agree even when the package is disabled. */
+static void declare(NodeDeclarationBuilder &b)
+{
+  const bNode *node = b.node_or_null();
+  if (qx::declare_schema(b, node, false)) {
+    return;
+  }
+  const int domain = node ? node->custom1 : 0;
+  const bool detail = domain == qx_wire::MeshDetail;
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+  b.add_default_layout();
+  b.add_input<decl::Geometry>("Geometry"_ustr);
+  b.add_output<decl::Geometry>("Geometry"_ustr).propagate_all_geometry().align_with_previous();
+  b.add_input<decl::Bool>("Selection"_ustr)
+      .default_value(true)
+      .hide_value()
+      .evaluated_geometry_field()
+      .available(!detail);
+  b.add_input<decl::Vector>("Offset"_ustr).subtype(PROP_TRANSLATION);
+  b.add_input<decl::String>("Bindings"_ustr)
+      .description("Comma-separated columns, e.g. f@weight, v@flow, rf@weight")
+      .available(!detail);
+  b.add_input<decl::Geometry>("Reference"_ustr)
+      .no_muted_links()
+      .description("Read-only mesh with the same element count on this domain")
+      .available(!detail);
+  if (detail) {
+    b.add_output<decl::Float>("Value"_ustr).no_muted_links();
+    b.add_output<decl::Vector>("Vector"_ustr).no_muted_links();
+    }
+}
+
+static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
+{
+  const auto &node = *static_cast<const bNode *>(ptr->data);
+  bool program = false;
+  const qx::Effect *descriptor = nullptr;
+  const auto module = qx::lookup(qx::binding(node, "qx_package"),
+                                 qx::binding(node, "qx_effect"),
+                                 program,
+                                 false,
+                                 &descriptor);
+  if (!module || !qx::matches(node, *descriptor) || descriptor->mesh_domain != node.custom1) {
+    layout.label(IFACE_("Missing extension"), ICON_ERROR);
+  }
+  if (program || node.id) {
+    template_id(&layout, C, ptr, "source", "TEXT_OT_new", "TEXT_OT_open", nullptr);
+    if (program && node.id && GS(node.id->name) == ID_TXT && !ID_MISSING(node.id)) {
+      PointerRNA text_ptr = RNA_id_pointer_create(node.id);
+      PropertyRNA *source = RNA_struct_find_property(&text_ptr, "qx_source");
+      if (source && RNA_property_editable(&text_ptr, source)) {
+        layout.textbox(C, &text_ptr, "qx_source", "", IFACE_("Enter code"), 4);
+      }
+      else {
+        layout.label(IFACE_("Use the Text Editor"), ICON_INFO);
+      }
+    }
+  }
+}
+
+static bool allowed_attribute(const Mesh &mesh, const StringRef name)
+{
+  /* Vertex groups use the same Point/Float accessors, but have separate edit semantics.
+   * Custom normals are interpreted by name even where they are not listed as built-ins. */
+  return name.size() < 64 && name != "custom_normal" && !bke::attribute_name_is_anonymous(name) &&
+         !mesh.attributes().is_builtin(name) && bke::allow_procedural_attribute_access(name) &&
+         BKE_defgroup_name_index(&mesh.vertex_group_names, name) == -1;
+}
+
+/* Parse the explicit socket contract only. Never inspect or execute the Text language here. */
+static bool parse_bindings(std::string_view text, qx_wire::MeshSchema &schema, bool program)
+{
+  while (!text.empty()) {
+    const size_t comma = text.find(',');
+    auto token = text.substr(0, comma);
+    while (!token.empty() && token.front() == ' ') {
+      token.remove_prefix(1);
+    }
+    while (!token.empty() && token.back() == ' ') {
+      token.remove_suffix(1);
+    }
+    if (schema.columns == qx_wire::max_columns) {
+      return false;
+    }
+    auto &col = schema.bindings[schema.columns];
+    if (token.starts_with("r")) {
+      col.reference = 1;
+      token.remove_prefix(1);
+    }
+    col.width = token.starts_with("f@") ? 1 : token.starts_with("v@") ? 3 : 0;
+    if (!col.width) {
+      return false;
+    }
+    const auto name = token.substr(2);
+    constexpr auto chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+    if (name.empty() || name.size() >= sizeof(col.name) || name.starts_with("ref_") ||
+        name.find('\0') != std::string_view::npos ||
+        (program && ((name.front() >= '0' && name.front() <= '9') ||
+                     name.find_first_not_of(chars) != std::string_view::npos)))
+    {
+      return false;
+    }
+    if (name == "P" && (!col.reference || schema.domain != qx_wire::MeshPoint || col.width != 3)) {
+      return false;
+    }
+    for (const auto reserved :
+         {"ptnum", "primnum", "vtxnum", "offset", "numpt", "numprim", "numvtx", "value", "vector"})
+    {
+      if (name == reserved) {
+        return false;
+      }
+    }
+    for (uint32_t i = 0; i < schema.columns; i++) {
+      const auto &other = schema.bindings[i];
+      if (other.reference == col.reference && name == other.name) {
+        return false;
+      }
+    }
+    memcpy(col.name, name.data(), name.size());
+    schema.columns++;
+    if (comma == std::string_view::npos) {
+      break;
+    }
+    text.remove_prefix(comma + 1);
+    if (text.empty()) {
+      return false;
+    }
+  }
+  return qx_wire::mesh_shape(schema).output != 0;
+}
+
+template<typename T>
+static bool read_column(const Mesh &mesh, const StringRef name, const int count, float *dst)
+{
+  const auto reader = mesh.attributes().lookup<T>(name);
+  if (!reader || reader.varray.size() != count) {
+    return false;
+  }
+  if (reader.varray.is_span()) {
+    memcpy(dst, reader.varray.get_internal_span().data(), sizeof(T) * count);
+  }
+  else {
+    for (int i = 0; i < count; i++) {
+      const T value = reader.varray[i];
+      memcpy(dst + size_t(i) * (sizeof(T) / sizeof(float)), &value, sizeof(T));
+    }
+  }
+  return true;
+}
+
+template<typename T>
+static void copy_selected(const float *src, MutableSpan<T> dst, const IndexMask &mask)
+{
+  if (mask.size() == dst.size()) {
+    memcpy(dst.data(), src, sizeof(T) * dst.size());
+  }
+  else {
+    mask.foreach_index([&](const int i) {
+      memcpy(&dst[i], src + size_t(i) * (sizeof(T) / sizeof(float)), sizeof(T));
+    });
+  }
+}
+
+template<typename T>
+static bool write_column(Mesh &mesh,
+                         const StringRef name,
+                         const bke::AttrDomain domain,
+                         const int count,
+                         const float *src,
+                         const IndexMask &mask)
+{
+  auto writer = mesh.attributes_for_write().lookup_or_add_for_write_span<T>(name, domain);
+  if (!writer) {
+    return false;
+  }
+  const bool valid = writer.domain == domain && writer.span.size() == count;
+  if (valid) {
+    copy_selected<T>(src, writer.span, mask);
+  }
+  writer.finish();
+  return valid;
+}
+
+/* The bundle may survive in a viewer/log. Its weak reference cannot prolong
+ * Worker storage beyond the modifier evaluation or be serialized as a handle. */
+struct PrivateItem final : BundleItemInternalValueMixin {
+  qx_wire::Ticket ticket{};
+  std::weak_ptr<qx::ResourceLease> lease;
+  std::weak_ptr<qx::Package> package;
+  std::string type;
+  uint64_t epoch = 0;
+  StringRefNull type_name() const override
+  {
+    return type;
+  }
+  void delete_self() override
+  {
+    delete this;
+  }
+};
+static const BundleKey private_key = *BundleKey::from_str("Resource");
+
+/* Geometry is a native GeometrySet in the tree. Only the position view crosses
+ * this adapter. Outputs inherit their declared source, including other components. */
+static std::string execute_schema(GeoNodeExecParams &params,
+                                  const qx::Effect &effect,
+                                  const qx::Module &package,
+                                  qx::Evaluation &scope,
+                                  qx::Batch &batch)
+{
+  using namespace qx_wire;
+  const auto &ports = effect.ports;
+  const size_t size = ports.size();
+  if (effect.preview) {
+    const auto *data = params.user_data()->call_data->modifier_data;
+    const auto *context = dynamic_cast<const bke::GeometryNodesModifierComputeContext *>(
+        params.user_data()->compute_context);
+    if (context && data && data->self_object) {
+      batch.preview = qx::preview_for(
+          package,
+          int(DEG_get_original_id(&data->self_object->id)->session_uid),
+          context->modifier_uid(),
+          params.node());
+    }
+    if (!batch.preview.session) {
+      for (const auto &port : ports) {
+        if (port.output) {
+          params.set_output(UString(port.id),
+                            params.extract_input<GeometrySet>(UString(port.source)));
+          break;
+        }
+      }
+      return {};
+    }
+    if (!data->depsgraph || qx::Evaluation::get(data->depsgraph) ||
+        !DEG_is_active(data->depsgraph) || DEG_get_mode(data->depsgraph) != DAG_EVAL_VIEWPORT)
+    {
+      return "STOP_PREVIEW_BEFORE_OUTPUT";
+    }
+  }
+  std::vector<GeometrySet> geometry(size);
+  const Mesh *primary = nullptr;
+  batch.count = 1;
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (p.output || p.type != Positions) {
+      continue;
+    }
+    geometry[i] = params.extract_input<GeometrySet>(UString(p.id));
+    const Mesh *mesh = geometry[i].get_mesh();
+    if (!mesh || mesh->verts_num <= 0) {
+      return "UNSUPPORTED_EMPTY_MESH";
+    }
+    if (!primary) {
+      primary = mesh;
+      batch.count = mesh->verts_num;
+    }
+    else if (mesh->verts_num != primary->verts_num) {
+      return "REFERENCE_MISMATCH";
+    }
+  }
+  qx::Plan plan(effect);
+  for (const auto &p : ports) {
+    const bool column = p.type == Positions || p.varying;
+    if (!plan.add(column ? MeshVertices : Single,
+                  column ? batch.count : 1,
+                  !p.output || params.output_is_required(UString(p.id))))
+    {
+      return "BAD_INPUT_LAYOUT";
+    }
+  }
+  if (effect.triangles) {
+    const int64_t triangles = int64_t(primary->corners_num) - 2 * int64_t(primary->faces_num);
+    if (triangles <= 0 || uint64_t(triangles) > (SIZE_MAX - plan.input_bytes) / 12) {
+      return "BAD_TRIANGLES";
+    }
+    batch.triangle_count = triangles;
+    plan.input_bytes += triangles * 12;
+  }
+  qx::Reservation lease;
+  if (!plan.reserve(package, lease)) {
+    return "BUDGET_EXCEEDED";
+  }
+  std::vector<std::unique_ptr<float[]>> storage(size);
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (p.output) {
+      continue;
+    }
+    if (p.type == Positions) {
+      plan.inputs[i] = reinterpret_cast<const float *>(
+          geometry[i].get_mesh()->vert_positions().data());
+      continue;
+    }
+    const auto &plane = plan.planes[i];
+    storage[i].reset(new (std::nothrow) float[plane.count * (plane.stride / 4)]);
+    float *dst = storage[i].get();
+    if (!dst) {
+      return "HOST_CPU_OOM";
+    }
+    plan.inputs[i] = dst;
+    const UString id(p.id);
+    if (p.type == Private) {
+      const auto bundle = params.extract_input<BundlePtr>(id);
+      if (!bundle || bundle->is_empty()) {
+        params.set_default_remaining_outputs();
+        return {};
+      }
+      const auto item = bundle->lookup<ImplicitSharingPtr<PrivateItem>>(private_key);
+      if (!item || !*item || (*item)->type != p.private_type ||
+          (*item)->package.lock() != package || (*item)->lease.expired() ||
+          !qx::current(package, (*item)->epoch))
+      {
+        return "STALE_RESOURCE";
+      }
+      plan.private_epoch = (*item)->epoch;
+      memcpy(dst, &(*item)->ticket, sizeof(Ticket));
+    }
+    else if (p.varying) {
+      const bke::MeshFieldContext context(*primary, bke::AttrDomain::Point);
+      fn::FieldEvaluator evaluator(context, primary->verts_num);
+      if (p.type == Scalar) {
+        evaluator.add_with_destination(params.extract_input<Field<float>>(id),
+                                       MutableSpan<float>(dst, primary->verts_num));
+      }
+      else {
+        evaluator.add_with_destination(
+            params.extract_input<Field<float3>>(id),
+            MutableSpan<float3>(reinterpret_cast<float3 *>(dst), primary->verts_num));
+      }
+      evaluator.evaluate();
+    }
+    else if (p.type == Scalar) {
+      *dst = params.extract_input<float>(id);
+    }
+    else {
+      const float3 value = params.extract_input<float3>(id);
+      memcpy(dst, &value, sizeof(value));
+    }
+  }
+  std::unique_ptr<int[]> indices;
+  if (effect.triangles) {
+    const Span<int3> tris = primary->corner_tris();
+    const Span<int> verts = primary->corner_verts();
+    if (uint64_t(tris.size()) != batch.triangle_count) {
+      return "BAD_TRIANGLES";
+    }
+    indices.reset(new (std::nothrow) int[3 * batch.triangle_count]);
+    if (!indices) {
+      return "HOST_CPU_OOM";
+    }
+    size_t i = 0;
+    for (const int3 &tri : tris) {
+      for (int j = 0; j < 3; j++) {
+        const int c = tri[j];
+        if (c < 0 || c >= verts.size() || verts[c] < 0 || verts[c] >= primary->verts_num) {
+          return "BAD_TRIANGLES";
+        }
+        indices[i++] = verts[c];
+      }
+    }
+    batch.triangles = indices.get();
+  }
+  batch.plan = &plan;
+  qx::Candidate result;
+  if (auto error = qx::run(package, batch, lease, result); !error.empty()) {
+    return error;
+  }
+  if (!result.warning.empty()) {
+    params.error_message_add(NodeWarningType::Warning, result.warning);
+  }
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (plan.planes[i].access != 2 || p.type != Positions) {
+      continue;
+    }
+    geometry[i] = geometry[p.source_index];
+    const float *dst = result.data.get() + plan.planes[i].offset / 4;
+    const size_t bytes = batch.count * sizeof(float3);
+    if (memcmp(geometry[i].get_mesh()->vert_positions().data(), dst, bytes) != 0) {
+      Mesh *mesh = geometry[i].get_mesh_for_write();
+      memcpy(mesh->vert_positions_for_write().data(), dst, bytes);
+      mesh->tag_positions_changed();
+    }
+  }
+  std::vector<BundlePtr> bundles;
+  if (result.resources) {
+    scope.retain(result.resources);
+    bundles.resize(size);
+    for (size_t i = 0; i < size; i++) {
+      const auto &plane = plan.planes[i];
+      if (plane.access != 2 || plane.type != Private) {
+        continue;
+      }
+      auto *item = new (std::nothrow) PrivateItem();
+      if (!item) {
+        return "HOST_CPU_OOM";
+      }
+      item->type = ports[i].private_type;
+      item->lease = result.resources;
+      item->package = package;
+      item->epoch = result.epoch;
+      memcpy(&item->ticket, result.data.get() + plane.offset / 4, sizeof(Ticket));
+      bundles[i] = Bundle::create();
+      bundles[i].ensure_mutable_inplace().add_new(private_key,
+                                                  ImplicitSharingPtr<PrivateItem>(item));
+    }
+  }
+  if (scope.failed || !qx::current(package, result.epoch)) {
+    return "CANCELLED";
+  }
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (plan.planes[i].access != 2) {
+      continue;
+    }
+    const UString id(p.id);
+    const float *value = result.data.get() + plan.planes[i].offset / 4;
+    if (p.type == Private) {
+      params.set_output(id, std::move(bundles[i]));
+    }
+    else if (p.type == Positions) {
+      params.set_output(id, std::move(geometry[i]));
+    }
+    else if (p.type == Scalar) {
+      params.set_output(id, float(value[0]));
+    }
+    else {
+      params.set_output(id, float3(value));
+    }
+  }
+  return {};
+}
+
+static void execute(GeoNodeExecParams params)
+{
+  const bNode &node = params.node();
+  GeometrySet geometry;
+  if (!(node.custom2 & 1)) {
+    geometry = params.extract_input<GeometrySet>("Geometry"_ustr);
+  }
+  auto *scope = qx::Evaluation::get(params.user_data()->call_data);
+  auto fail = [&](const std::string &message) {
+    if (scope) {
+      scope->failed = true;
+    }
+    params.error_message_add(NodeWarningType::Error, message);
+    if (!(node.custom2 & 1)) {
+      params.set_output("Geometry"_ustr, std::move(geometry));
+    }
+    params.set_default_remaining_outputs();
+  };
+  /* Treat incompatible connections as unconnected, even when the saved
+   * consumer's package is missing. No dispatch or failure of sibling branches. */
+  if (node.custom2 & 1) {
+    for (const bNodeSocket *socket : node.input_sockets()) {
+      if (socket->type == SOCK_BUNDLE &&
+          !std::ranges::any_of(socket->directly_linked_links(), [](const bNodeLink *link) {
+            return (link->flag & NODE_LINK_VALID) && link->is_used();
+          }))
+      {
+        params.set_default_remaining_outputs();
+        return;
+      }
+    }
+  }
+  if (!qx::trusted()) {
+    return fail("Node extensions are disabled. Enable Trust Node Extensions in Preferences");
+  }
+  if (!scope) {
+    return fail("This node requires a stateless Geometry Nodes modifier");
+  }
+  if (scope->failed) {
+    return fail("An earlier node failed in this modifier");
+  }
+  const Depsgraph *graph = params.user_data()->call_data->modifier_data->depsgraph;
+  if (graph && DEG_get_mode(graph) == DAG_EVAL_RENDER) {
+    const auto *phase = qx::Evaluation::get(graph);
+    if (!phase || !phase->allow_solve) {
+      return fail("Render-time resampling requires precomputed geometry");
+    }
+  }
+  qx::Batch batch{};
+  batch.effect = qx::binding(node, "qx_effect");
+  bool program = false;
+  const qx::Effect *descriptor = nullptr;
+  const auto module = qx::lookup(
+      qx::binding(node, "qx_package"), batch.effect, program, false, &descriptor);
+  if (!module || !qx::matches(node, *descriptor) || descriptor->mesh_domain != node.custom1) {
+    return fail("Missing or incompatible QCycles node package");
+  }
+  auto reject = [&](const char *reason) {
+    qx::host_error(module, batch.effect, reason);
+    fail(reason);
+  };
+  if (!descriptor->ports.empty()) {
+    const auto error = execute_schema(params, *descriptor, module, *scope, batch);
+    if (!error.empty()) {
+      reject(error.c_str());
+    }
+    return;
+  }
+  const Mesh *mesh = geometry.get_mesh();
+  const bool detail = node.custom1 == qx_wire::MeshDetail;
+  const auto domain = node.custom1 == qx_wire::MeshFace   ? bke::AttrDomain::Face :
+                      node.custom1 == qx_wire::MeshCorner ? bke::AttrDomain::Corner :
+                                                            bke::AttrDomain::Point;
+  const int n = detail ? 1 : (mesh ? mesh->attributes().domain_size(domain) : 0);
+  if (!n) {
+    params.set_output("Geometry"_ustr, std::move(geometry));
+    return;
+  }
+  const float3 offset = params.extract_input<float3>("Offset"_ustr);
+  memcpy(batch.offset, &offset, sizeof(batch.offset));
+  batch.count = n;
+  if (program) {
+    /* The Wrangle v1 index and count registers are f32. */
+    if (n > (1 << 24)) {
+      return reject("UNSUPPORTED: inexact Wrangle indices");
+    }
+    if (!node.id || GS(node.id->name) != ID_TXT || ID_MISSING(node.id)) {
+      return reject("MISSING_TEXT: a Text source is required");
+    }
+    const Text &text = *reinterpret_cast<const Text *>(node.id);
+    for (const TextLine &line : text.lines) {
+      if (line.len < 0 || batch.source.size() + size_t(line.len) + 1 > qx_wire::max_program) {
+        return reject("SOURCE_TOO_LARGE");
+      }
+      batch.source.append(line.line, line.len);
+      batch.source.push_back('\n');
+    }
+  }
+  qx_wire::MeshSchema schema{};
+  schema.domain = node.custom1 ? node.custom1 : qx_wire::MeshPoint;
+  batch.mesh = &schema;
+  qx::Reservation lease;
+  if (detail) {
+    if (!qx::fits_mesh(module, n, schema, &lease)) {
+      return reject("BUDGET_EXCEEDED");
+    }
+    /* Detail is one invocation with native single outputs, never a synthetic mesh domain. */
+    constexpr int exact_integer_limit = 1 << 24;
+    if (mesh && (mesh->verts_num > exact_integer_limit || mesh->faces_num > exact_integer_limit ||
+                 mesh->corners_num > exact_integer_limit))
+    {
+      return reject("DETAIL_COUNT_OVERFLOW: element counts must be exact in float32");
+    }
+    const float counts[4] = {mesh ? float(mesh->verts_num) : 0.0f,
+                             mesh ? float(mesh->faces_num) : 0.0f,
+                             mesh ? float(mesh->corners_num) : 0.0f,
+                             0.0f};
+    const uint8_t selected = 1;
+    batch.data = counts;
+    batch.selection = &selected;
+    qx::Candidate result;
+    if (const auto error = qx::run(module, batch, lease, result); !error.empty()) {
+      return fail(error);
+    }
+    if (!qx::current(module, result.epoch) || scope->failed) {
+      return fail("CANCELLED");
+    }
+    if (!result.warning.empty()) {
+      params.error_message_add(NodeWarningType::Warning, result.warning);
+    }
+    params.set_output("Value"_ustr, result.data[0]);
+    params.set_output("Vector"_ustr, float3(result.data[1], result.data[2], result.data[3]));
+    params.set_output("Geometry"_ustr, std::move(geometry));
+    return;
+  }
+
+  if (!parse_bindings(params.extract_input<std::string>("Bindings"_ustr), schema, program)) {
+    return reject("INVALID_BINDING: expected f@name, v@name, rf@name or rv@name");
+  }
+  if (!qx::fits_mesh(module, n, schema, &lease)) {
+    return reject("BUDGET_EXCEEDED");
+  }
+  GeometrySet reference = params.extract_input<GeometrySet>("Reference"_ustr);
+  static_assert(sizeof(float3) == 3 * sizeof(float));
+  const Mesh *other = reference.get_mesh();
+  const auto shape = qx_wire::mesh_shape(schema);
+  const bool point = domain == bke::AttrDomain::Point;
+  const size_t lanes = shape.input - (point ? 3 : 0);
+  std::unique_ptr<float[]> snapshot;
+  if (lanes) {
+    snapshot.reset(new (std::nothrow) float[lanes * n]);
+    if (!snapshot) {
+      return reject("HOST_CPU_OOM");
+    }
+  }
+  float *cursor = snapshot.get();
+  /* The immutable Mesh remains alive until the worker has finished. Copy its
+   * positions straight into the input section, without a second host snapshot. */
+  batch.data = point ? reinterpret_cast<const float *>(mesh->vert_positions().data()) : cursor;
+  batch.columns = cursor;
+  for (uint32_t i = 0; i < schema.columns; i++) {
+    const auto &col = schema.bindings[i];
+    const Mesh *owner = col.reference ? other : mesh;
+    if (!owner || owner->attributes().domain_size(domain) != n) {
+      return reject("REFERENCE_MISMATCH: a mesh with the same domain size is required");
+    }
+    const StringRef name(col.name);
+    if (col.reference && name == "P") {
+      memcpy(cursor, owner->vert_positions().data(), sizeof(float3) * n);
+      cursor += 3 * size_t(n);
+      continue;
+    }
+    if (!allowed_attribute(*owner, name)) {
+      return reject("INVALID_BINDING: protected attribute or vertex group");
+    }
+    const auto meta = owner->attributes().lookup_meta_data(name);
+    const auto type = col.width == 1 ? bke::AttrType::Float : bke::AttrType::Float3;
+    if (meta && (meta->domain != domain || meta->data_type != type)) {
+      return reject("INVALID_BINDING: attribute domain or type mismatch");
+    }
+    if (!meta) {
+      if (col.reference) {
+        return reject("REFERENCE_MISSING: expected an existing attribute");
+      }
+      memset(cursor, 0, sizeof(float) * n * col.width);
+    }
+    else {
+      params.used_named_attribute(name, NamedAttributeUsage::Read);
+      const bool ok = col.width == 1 ? read_column<float>(*owner, name, n, cursor) :
+                                       read_column<float3>(*owner, name, n, cursor);
+      if (!ok) {
+        return reject("INVALID_BINDING: cannot read attribute");
+      }
+    }
+    cursor += col.width * size_t(n);
+  }
+
+  const bke::MeshFieldContext context(*mesh, domain);
+  fn::FieldEvaluator fields(context, n);
+  fields.set_selection(params.extract_input<Field<bool>>("Selection"_ustr));
+  fields.evaluate();
+  const IndexMask mask = fields.get_evaluated_selection_as_mask();
+  std::unique_ptr<uint8_t[]> selection(new (std::nothrow) uint8_t[n]());
+  if (!selection) {
+    return reject("HOST_CPU_OOM");
+  }
+  if (mask.size() == n) {
+    memset(selection.get(), 1, n);
+  }
+  else {
+    mask.foreach_index([&](const int i) { selection[i] = 1; });
+  }
+  batch.selection = selection.get();
+  qx::Candidate result;
+  if (const auto error = qx::run(module, batch, lease, result); !error.empty()) {
+    return fail(error);
+  }
+
+  if (!result.warning.empty()) {
+    params.error_message_add(NodeWarningType::Warning, result.warning);
+  }
+  /* The output layout and mask come only from the host. All writers target a private
+   * candidate so a later column failure cannot publish an earlier column or position. */
+  GeometrySet candidate = geometry;
+  Mesh &dst = *candidate.get_mesh_for_write();
+  const float *values = result.data.get();
+  if (point) {
+    if (memcmp(values, batch.data, sizeof(float3) * n) != 0) {
+      copy_selected<float3>(values, dst.vert_positions_for_write(), mask);
+      dst.tag_positions_changed();
+    }
+    values += 3 * size_t(n);
+  }
+  for (uint32_t i = 0; i < schema.columns; i++) {
+    const auto &col = schema.bindings[i];
+    if (col.reference) {
+      continue;
+    }
+    const StringRef name(col.name);
+    const bool ok = col.width == 1 ? write_column<float>(dst, name, domain, n, values, mask) :
+                                     write_column<float3>(dst, name, domain, n, values, mask);
+    if (!ok) {
+      return reject("INVALID_BINDING: cannot write attribute");
+    }
+    params.used_named_attribute(name, NamedAttributeUsage::Write);
+    values += col.width * size_t(n);
+  }
+  if (!qx::current(module, result.epoch) || scope->failed) {
+    return fail("CANCELLED");
+  }
+  params.set_output("Geometry"_ustr, std::move(candidate));
+}
+
+static void node_register()
+{
+  static bke::bNodeType type;
+  geo_node_type_base(&type, "GeometryNodeQXExternal"_ustr);
+  type.ui_name = "QCycles Extension";
+  type.ui_description = "Run an enabled QCycles mesh extension";
+  type.nclass = NODE_CLASS_GEOMETRY;
+  type.geometry_node_execute = execute;
+  type.declare = declare;
+  /* Only a registered descriptor can provide a valid package/effect pair. */
+  type.gather_link_search_ops = nullptr;
+  type.draw_buttons = draw;
+  bke::node_register_type(type);
+}
+NOD_REGISTER_NODE(node_register)
+
+}  // namespace blender::nodes::node_geo_qx_external_cc

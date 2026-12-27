@@ -3852,6 +3852,16 @@ struct GeometryNodesLazyFunctionBuilder {
       if (link->is_muted()) {
         continue;
       }
+      /* Private links use the same native Bundle socket, so type conversion
+       * alone cannot discard a mismatched or unavailable package. */
+      if (!(link->flag & NODE_LINK_VALID) &&
+          ((link->fromsock->type == SOCK_BUNDLE &&
+            link->fromnode->is_type("GeometryNodeQXExternal"_ustr)) ||
+           (link->tosock->type == SOCK_BUNDLE &&
+            link->tonode->is_type("GeometryNodeQXExternal"_ustr))))
+      {
+        continue;
+      }
       if (!link->is_available()) {
         continue;
       }

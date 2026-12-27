@@ -1,0 +1,580 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Host-owned registration for QCycles geometry and compositor extensions. Never import package code here."""
+
+import _bpy
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import sys
+
+PROTOCOL = 1
+FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
+                      "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
+                      "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
+                      "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1"})
+_COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
+_modules = {}
+_TEMPLATES = {
+    # Wire template index, native tree, permanent node type.
+    "mesh_point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "layers": (7, "CompositorNodeTree", "CompositorNodeQXExternal"),
+    "color": (2, "CompositorNodeTree", "CompositorNodeQXExternal"),
+    "mesh_point_text": (3, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "mesh_face_text": (4, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "mesh_corner_text": (5, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "mesh_detail_text": (6, "GeometryNodeTree", "GeometryNodeQXExternal"),
+}
+
+
+TEMPLATES = frozenset(_TEMPLATES)
+
+
+def _label(value):
+    return (isinstance(value, str) and value.isprintable() and value == value.strip()
+            and value not in {".", ".."} and not set(value).intersection("/\\")
+            and 0 < len(value.encode()) < 64)
+
+
+def _package_info(root, ident):
+    import tomllib
+    path = root / "blender_manifest.toml"
+    if path.is_file() and path.resolve().parent == root and path.stat().st_size <= 65536:
+        with path.open("rb") as manifest:
+            info = tomllib.load(manifest)
+            name = info.get("name")
+            return name if _label(name) else ident, info.get("tagline")
+    return ident, None
+
+
+def _check(ok, detail):
+    if not ok:
+        raise ValueError("QCycles: " + detail)
+
+
+def _identifier(value):
+    return isinstance(value, str) and re.fullmatch("[a-z][a-z0-9_]{0,39}", value)
+
+
+def _version(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", value)
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    _check(len(result) == len(pairs), "duplicate descriptor key")
+    return result
+
+
+def _invalidate():
+    import bpy
+    for tree in bpy.data.node_groups:
+        if tree.bl_idname in {"GeometryNodeTree", "CompositorNodeTree"} and any(
+                n.bl_idname in {"GeometryNodeQXExternal", "CompositorNodeQXExternal"} for n in tree.nodes):
+            # Revalidate saved private links when a package disappears or returns.
+            for node in tree.nodes:
+                if node.bl_idname == "GeometryNodeQXExternal" and any(
+                        socket.type == "BUNDLE" for socket in (*node.inputs, *node.outputs)):
+                    node.socket_value_update(bpy.context)
+                    break
+            tree.update_tag()
+
+
+def _schedule_update():
+    import bpy
+    # Registration runs with restricted bpy.data. Never enter a depsgraph from register().
+    if not bpy.app.timers.is_registered(_invalidate):
+        bpy.app.timers.register(_invalidate)
+
+
+def _description(text):
+    return (isinstance(text, str) and text.isprintable() and text == text.strip()
+            and 0 < len(text.encode("utf8")) <= 1024)
+
+
+def _node_tip(key, effect):
+    from bpy.app.translations import pgettext_tip
+    for package in _modules.values():
+        if package["key"] == key:
+            for node in package["nodes"]:
+                if node["id"] == effect:
+                    if "description" in node:
+                        return pgettext_tip(node["description"], "QX.Description." + key + "." + effect)
+                    return pgettext_tip(node["label"], "QX." + key)
+    return ""
+
+
+def _translations(data, key, tagline):
+    """Only translate this package's existing display strings, never menu paths or host text."""
+    catalog = data.pop("translations", {})
+    _check(isinstance(catalog, dict), "translations")
+    descriptions = {"description:" + n["id"]: n for n in data["nodes"] if "description" in n}
+    labels = {data["menu_label"]}
+    if isinstance(tagline, str) and tagline:
+        labels.add(tagline)
+    for node in data["nodes"]:
+        labels.update(node["submenu"])
+        labels.add(node["label"])
+    result = {}
+    context = "QX." + key
+    for language, entries in catalog.items():
+        _check(re.fullmatch(r"[a-z]{2,3}(_[A-Za-z0-9]{2,8}){0,2}", language), "translation locale")
+        _check(isinstance(entries, dict), "translation entries")
+        messages = {}
+        for label, value in entries.items():
+            if label in descriptions and label not in labels:
+                node = descriptions[label]
+                _check(_description(value), "invalid description translation")
+                messages["QX.Description." + key + "." + node["id"], node["description"]] = value
+            elif label.startswith("diagnostic:") and label not in labels:
+                source = label.removeprefix("diagnostic:")
+                _check(bool(re.fullmatch(r"[ -~]{1,255}", source)) and source == source.strip()
+                       and isinstance(value, str) and value.isprintable() and 0 < len(value.encode()) <= 255,
+                       "invalid diagnostic translation")
+                messages["QX.Diagnostic." + key, source] = value
+            else:
+                _check(label in labels and _label(value), "unknown or invalid translated label")
+                messages[context, label] = value
+        # A user rename must not match another effect's translated title.
+        for node in data["nodes"]:
+            if node["label"] in entries:
+                messages[context + "." + node["id"], node["label"]] = entries[node["label"]]
+        result[language] = messages
+    return result
+
+
+# Advertise only native shapes with an implemented snapshot adapter. The compact
+# host string is saved on the node so reopening never depends on an installed ZIP.
+SOCKET_SCHEMA = {
+    "GeometryNodeTree": {"NodeSocketBundle": ("SINGLE",), "NodeSocketGeometry": ("SINGLE",), "NodeSocketFloat": ("SINGLE", "FIELD"),
+                         "NodeSocketVector": ("SINGLE", "FIELD")},
+    "CompositorNodeTree": {name: ("SINGLE", "DYNAMIC")
+                           for name in ("NodeSocketFloat", "NodeSocketVector", "NodeSocketColor")},
+}
+
+
+def _schema(node):
+    import math
+    s = node["schema"]
+    _check(isinstance(s, dict) and set(s) == {"version", "tree", "inputs", "outputs"}
+           and type(s["version"]) is int and s["version"] == 1, "UNSUPPORTED_SCHEMA")
+    tree = s["tree"]
+    _check(isinstance(tree, str) and tree in SOCKET_SCHEMA, "UNSUPPORTED_TREE")
+    comp = tree == "CompositorNodeTree"
+    lines = ["1C" if comp else "1G"]
+    inputs, seen, bypass = {}, set(), set()
+    for side in ("inputs", "outputs"):
+        output = side == "outputs"
+        _check(isinstance(s[side], list) and s[side], "schema requires inputs and outputs")
+        for port in s[side]:
+            required = {"id", "name", "type", "structure"}
+            private = isinstance(port, dict) and port.get("type") == "NodeSocketBundle"
+            if private:
+                required |= {"private_type", "version"}
+            _check(isinstance(port, dict) and required <= port.keys()
+                   and port.keys() <= required | ({"from", "mute"} if output else {"default"}), "port fields")
+            ident, name, typ, shape = (port[k] for k in ("id", "name", "type", "structure"))
+            _check(_identifier(ident) and ident not in seen and _label(name), "port ID or name")
+            seen.add(ident)
+            _check(isinstance(typ, str) and shape in SOCKET_SCHEMA[tree].get(typ, ())
+                   and not (output and shape == "FIELD"), "UNSUPPORTED_SOCKET or structure")
+            if private:
+                _check(_identifier(port["private_type"]) and type(port["version"]) is int
+                       and 1 <= port["version"] <= 0xffffffff and "default" not in port,
+                       "invalid private type or version")
+                typ += "#" + port["private_type"] + "@" + str(port["version"])
+            geometry = typ == "NodeSocketGeometry"
+            source, mute = port.get("from", "-"), port.get("mute", "-")
+            if output:
+                _check((isinstance(source, str) and inputs.get(source) == typ) if geometry else "from" not in port,
+                       "geometry output requires a source")
+                if "mute" in port:
+                    _check(isinstance(mute, str) and inputs.get(mute) == typ, "invalid mute path")
+                    bypass.add(mute)
+                    _check(len(bypass) == 1, "UNSUPPORTED multiple mute sources")
+            else:
+                inputs[ident] = typ
+            width = 0 if private else {"NodeSocketFloat": 1, "NodeSocketVector": 3, "NodeSocketColor": 4,
+                     "NodeSocketGeometry": 0}[typ]
+            _check(not geometry or "default" not in port, "geometry has no default")
+            values = port.get("default", 0 if width == 1 else [0] * width)
+            if width == 1:
+                values = [values]
+            _check(isinstance(values, list) and len(values) == width and
+                   all(type(v) in {float, int} and abs(v) <= 3.40282346e38 and math.isfinite(v) for v in values),
+                   "invalid socket default")
+            defaults = " ".join(format(v, ".9g") for v in values + [0] * (4 - width))
+            lines.append(f"{side[0]} {ident} {typ} {shape} {source} {mute} {defaults} {name}")
+    if any(p["structure"] == "FIELD" for p in s["inputs"]):
+        _check("NodeSocketGeometry" in inputs.values(), "FIELD requires a mesh input")
+    if node.get("gizmo") == {"type": "curve_2d"}:
+        _check(comp, "UNSUPPORTED_GIZMO")
+        lines[0] = "1B"
+    elif node.get("gizmo", "none") != "none":
+        gizmo = node["gizmo"]
+        _check(comp and isinstance(gizmo, dict) and gizmo.keys() == {"type", "image", "x", "y"}
+               and gizmo["type"] == "translate", "UNSUPPORTED_GIZMO")
+        image, x, y = (gizmo[k] for k in ("image", "x", "y"))
+        fixed = {p["id"] for p in s["inputs"] if p["type"] == "NodeSocketFloat" and p["structure"] == "SINGLE"}
+        _check(all(map(_identifier, (image, x, y))) and inputs.get(image) == "NodeSocketColor"
+               and x != y and {x, y} <= fixed, "invalid translate binding")
+        lines[0] += f" {image} {x} {y}"
+    if "preview" in node:
+        mode = node["preview"]
+        _check(not comp and mode in ("mesh", "triangles")
+               and list(inputs.values()).count("NodeSocketGeometry") == 1
+               and not any(t.startswith("NodeSocketBundle") for t in inputs.values())
+               and len(s["outputs"]) == 1 and s["outputs"][0]["type"] == "NodeSocketGeometry",
+               "UNSUPPORTED_PREVIEW")
+        lines[0] = "1T" if mode == "triangles" else "1P"
+    return tree, "\n".join(lines) + "\n"
+
+
+def _policy(name, default, minimum=1):
+    value = int(os.environ.get("QCYCLES_NODE_" + name, default))
+    _check(minimum <= value <= 0x7fffffff, "invalid host policy " + name)
+    return value
+
+
+def is_trusted():
+    """User preference for node packages, independent of file script permissions."""
+    import bpy
+    return bpy.context.preferences.extensions.use_node_extensions
+
+
+def _package_descriptor(directory):
+    """Identify the SDK descriptor without importing the package."""
+    path = Path(directory) / "nodes.json"
+    try:
+        if not path.is_file():
+            return None
+        size = path.stat().st_size
+        if path.is_symlink() or size > _policy("MANIFEST_KIB", 1024) * 1024:
+            return {}  # Do not import a package with an unreadable descriptor.
+        with path.open("rb") as stream:
+            data = json.loads(stream.read(size + 1))
+        return data if isinstance(data, dict) and {"worker", "protocol", "nodes"} <= data.keys() else None
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _panel_labels(directory, info):
+    # Cache only plain labels. A suspended package cannot register translations.
+    data = _package_descriptor(directory)
+    if data is None:
+        return None
+    labels = {}
+    menu = data.get("menu_label", info["name"])
+    catalog = data.get("translations")
+    if _label(menu) and isinstance(catalog, dict):
+        for language, entries in catalog.items():
+            if isinstance(entries, dict):
+                labels[language] = {key: entries[key] for key in (menu, info["description"])
+                                    if _label(entries.get(key))}
+    return menu if _label(menu) else info["name"], labels
+
+
+def _sync_trust():
+    # Loading preferences replaces UserDef without running individual RNA updates.
+    _bpy._qx_sync_trust()
+    if not is_trusted():
+        _suspend()
+
+
+def _suspend():
+    import addon_utils
+    _stop_previews()
+    for owner in tuple(_modules):
+        if addon_utils.check(owner)[1]:
+            addon_utils.disable(owner, default_set=False, refresh_handled=True)
+        else:
+            unregister_node_module(owner)
+
+
+def _installed():
+    """Use the same non-executable manifest cache as Preferences > Add-ons."""
+    import addon_utils
+    import bpy
+    language = bpy.app.translations.locale if bpy.context.preferences.view.use_translate_interface else None
+    for mod in addon_utils.modules(refresh=False):
+        name = mod.__name__
+        if not addon_utils.check_extension(name):
+            continue
+        if not hasattr(mod, "_qx_nodes"):
+            mod._qx_nodes = _panel_labels(Path(mod.__file__).parent, addon_utils.module_bl_info(mod))
+        if mod._qx_nodes is None and name not in _modules:
+            continue
+        info = addon_utils.module_bl_info(mod).copy()
+        if mod._qx_nodes:
+            title, labels = mod._qx_nodes
+            entries = labels.get(language, {})
+            info["name"] = entries.get(title, info["name"])
+            info["description"] = entries.get(info["description"], info["description"])
+        yield name, info, _modules.get(name)
+
+
+def register_node_module(owner, filename):
+    """Read nodes.json next to the extension's __init__.py. No executable paths from a .blend."""
+    _check(is_trusted(), "NODE_EXTENSIONS_DISABLED")
+    root = Path(filename).resolve(strict=True).parent
+    descriptor = (root / "nodes.json").resolve(strict=True)
+    _check(descriptor.parent == root and descriptor.stat().st_size <= _policy("MANIFEST_KIB", 1024) * 1024, "invalid manifest")
+    data = json.loads(descriptor.read_text("utf8"), object_pairs_hook=_unique)
+    optional = {"menu_label", "translations", "max_children", "worker_memory_mb", "timeout_ms"}
+    _check(set(data) - optional == {"id", "version", "protocol", "platform", "worker",
+                                    "dependencies", "nodes", "budget_mb"}, "descriptor fields")
+    _check(type(data["protocol"]) is int and data["protocol"] == PROTOCOL, "UNSUPPORTED_PROTOCOL")
+    _check(sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
+           and data["platform"] == "windows-x64", "UNSUPPORTED_PLATFORM")
+    ident = data["id"]
+    _check(_identifier(ident) and ident == owner.split(".")[-1] and _version(data["version"]), "identity")
+    _check(owner not in _modules and all(item["id"] != ident for item in _modules.values()), "duplicate package")
+    _check(re.fullmatch(r"[a-zA-Z0-9_-]{1,60}\.exe", data["worker"]), "unsafe worker path")
+    exe = (root / data["worker"]).resolve(strict=True)
+    _check(exe.parent == root and exe.is_file(), "worker outside package")
+    _check(isinstance(data["dependencies"], dict) and all(map(_identifier, data["dependencies"])), "dependencies")
+    dep = ""
+    if data["dependencies"]:
+        dep = os.environ.get("QCYCLES_NODE_DEPS", "")
+        _check(dep and Path(dep).is_absolute(), "set QCYCLES_NODE_DEPS")
+        dep = Path(dep).resolve(strict=True)
+        for name, version in data["dependencies"].items():
+            _check(_identifier(name) and _version(version), "invalid dependency")
+            entry = (dep / name / version).resolve(strict=True)
+            _check(entry.is_relative_to(dep) and entry.is_dir(), "missing dependency " + name)
+    memory = data.setdefault("worker_memory_mb", 512)
+    _check(type(memory) is int and 1 <= memory <= 0x7fffffff, "invalid worker_memory_mb")
+    children = data.get("max_children", 0)
+    _check(type(children) is int and 0 <= children < 0x7fffffff
+           and children <= _policy("MAX_CHILDREN", 0x7ffffffe, 0), "invalid max_children")
+    timeout = data.setdefault("timeout_ms", 0)
+    _check(type(timeout) is int and 0 <= timeout <= 0x7fffffff, "invalid timeout_ms")
+    _check(type(data["budget_mb"]) is int and 1 <= data["budget_mb"] <= 0x7fffffff, "limits")
+    _check(isinstance(data["nodes"], list) and data["nodes"], "nodes")
+    name, tagline = _package_info(root, ident)
+    data.setdefault("menu_label", name)
+    _check(_label(data["menu_label"]), "package menu label")
+    effects = {}
+    for node in data["nodes"]:
+        layout = "schema" if "schema" in node else "template"
+        _check(set(node) - {"description", "submenu", "compute", "gpu_compositor", "gizmo", "preview"} == {"id", "label", layout}
+               and _identifier(node["id"]) and node["id"] not in effects, "node identity")
+        _check(_label(node["label"]), "node label")
+        if "description" in node:
+            _check(_description(node["description"]), "node description")
+        path = node.setdefault("submenu", [])
+        _check(isinstance(path, list) and len(path) <= 4 and all(map(_label, path)), "relative submenu")
+        code = ""
+        if layout == "schema":
+            node["tree"], code = _schema(node)
+            kind = 9 if node["tree"] == "CompositorNodeTree" else 8
+        else:
+            _check("preview" not in node and node["template"] in _TEMPLATES, "node template")
+            kind, node["tree"], _ = _TEMPLATES[node["template"]]
+        if kind in {2, 7, 9}:
+            _check(isinstance(node.get("compute"), str) and node["compute"] in _COMPUTE,
+                   "compositor requires compute cpu, gpu or prefer_gpu")
+            _check(node.get("gpu_compositor") in ("stage", "reject"), "compositor requires gpu_compositor stage or reject")
+            allowed_gizmos = ("none", "translate") if kind == 2 else ("none",)
+            _check(kind == 9 or node.get("gizmo", "none") in allowed_gizmos, "unsupported gizmo")
+        else:
+            _check(not {"compute", "gpu_compositor", "gizmo"}.intersection(node), "compositor-only declaration")
+        effects[node["id"]] = (kind, _COMPUTE.get(node.get("compute"), 0),
+                              node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate", code,
+                               node.get("description", ""))
+    key = ident + "@" + data["version"]
+    messages = _translations(data, key, tagline)
+    import bpy
+    registered = False
+    _check(_bpy._qx_install(key, str(exe), str(dep), [(k, *v) for k, v in effects.items()],
+                            data["timeout_ms"], data["budget_mb"], children, memory), "registration or limits")
+    try:
+        if messages:
+            bpy.app.translations.register("QX." + key, messages)
+            registered = True
+        data["key"] = key
+        _modules[owner] = data
+        _schedule_update()
+    except BaseException:
+        _modules.pop(owner, None)
+        _bpy._qx_remove(key)
+        if registered:
+            bpy.app.translations.unregister("QX." + key)
+        raise
+    return key
+
+
+def unregister_node_module(owner):
+    data = _modules.pop(owner, None)
+    if data:
+        import bpy
+        stop_preview(data["key"])
+        _bpy._qx_remove(data["key"])
+        bpy.app.translations.unregister("QX." + data["key"])
+        _schedule_update()
+
+
+def packages():
+    from copy import deepcopy
+    return tuple(deepcopy(v) for v in _modules.values())
+
+
+def _menus(tree_type):
+    """Only host-owned package roots. Each subtree is filtered for the active editor."""
+    for data in packages():
+        nodes = [node for node in data["nodes"] if node["tree"] == tree_type]
+        if nodes:
+            yield data["key"], data["menu_label"], nodes
+
+
+def status(key):
+    return _bpy._qx_status(key)
+
+
+def cancel(key):
+    _bpy._qx_cancel(key)
+
+
+# Preview clocks are transient UI state. A pulse authorizes at most one new
+# Worker update, even if Blender evaluates the same object more than once.
+_previews = {}
+
+
+def preview_active(key):
+    return key in _previews
+
+
+def preview_matches(obj, modifier, node):
+    item = _previews.get(node.get("qx_package"))
+    return bool(item and item[0] == obj and item[2] == modifier and item[3] == node)
+
+
+def stop_preview(key):
+    """Discard this package's interactive state and release its supervised job."""
+    _end_preview(key, False)
+
+
+def _end_preview(key, in_timer):
+    import bpy
+    item = _previews.pop(key, None)
+    if not item:
+        return
+    obj, pulse = item[:2]
+    _bpy._qx_cancel(key)
+    if not in_timer and bpy.app.timers.is_registered(pulse):
+        bpy.app.timers.unregister(pulse)
+    if not _previews:
+        for handlers in _preview_handlers():
+            if _stop_previews in handlers:
+                handlers.remove(_stop_previews)
+    try:
+        obj.update_tag()
+    except (ReferenceError, RuntimeError):
+        pass
+
+
+def _preview_handlers():
+    import bpy
+    h = bpy.app.handlers
+    return h.load_pre, h.undo_pre, h.redo_pre
+
+
+def _stop_previews(*args):
+    for key in tuple(_previews):
+        stop_preview(key)
+
+
+def start_preview(obj, modifier, node, *, hz=30):
+    """Explicit preview of one top-level modifier node. Never advances scene time."""
+    import bpy
+    import math
+    _check(is_trusted(), "NODE_EXTENSIONS_DISABLED")
+    _check(type(hz) in (int, float) and math.isfinite(hz) and hz > 0, "preview frequency")
+    key = node.get("qx_package")
+    _check(not bpy.app.is_job_running("RENDER") and not preview_active(key)
+           and modifier.id_data == obj and modifier.type == 'NODES' and modifier.show_viewport
+           and modifier.node_group == node.id_data and not node.mute
+           and node.bl_idname == 'GeometryNodeQXExternal', "invalid or busy preview target")
+    spec = next((n for d in _modules.values() if d["key"] == key
+                 for n in d["nodes"] if n["id"] == node.get("qx_effect")), None)
+    _check(spec and spec.get("preview") and node.get("qx_schema") == _schema(spec)[1],
+           "unregistered preview node")
+    uid, mid, name = obj.session_uid, modifier.persistent_uid, node.name
+    layer = bpy.context.view_layer
+    tree = node.id_data
+    session = 0
+
+    def pulse():
+        nonlocal session
+        if key not in _previews or _previews[key][1] != pulse:
+            return None
+        try:
+            # Keep the session visible to the render guard until the job exits.
+            if bpy.app.is_job_running("RENDER"):
+                return 0.1
+            if (bpy.context.view_layer != layer or
+                    node.mute or node.name != name or modifier.node_group != tree or
+                    not modifier.show_viewport or obj.session_uid != uid or
+                    modifier.persistent_uid != mid or node.get("qx_package") != key or
+                    node.get("qx_effect") != spec["id"] or not obj.visible_get(view_layer=layer)):
+                return finish()
+            session = _bpy._qx_preview(key, session, uid, mid, name)
+            if not session:
+                return finish()
+            obj.update_tag()
+            layer.update()
+            state = status(key)
+            if not state["preview_ready"] or not state["pid"]:
+                return finish()
+            return 1.0 / hz
+        except (ReferenceError, RuntimeError, AttributeError, KeyError):
+            return finish()
+        except Exception:
+            finish()
+            raise
+
+    def finish():
+        # A timer removes itself by returning None.
+        if key in _previews and _previews[key][1] == pulse:
+            _end_preview(key, True)
+        return None
+
+    if not _previews:
+        for handlers in _preview_handlers():
+            handlers.append(_stop_previews)
+    _previews[key] = (obj, pulse, modifier, node)
+    bpy.app.timers.register(pulse, first_interval=0.0)
+
+
+def new(tree, key, effect):
+    spec = next((n for d in _modules.values() if d["key"] == key
+                 for n in d["nodes"] if n["id"] == effect), None)
+    _check(spec, "unregistered node")
+    _check(tree.bl_idname == spec["tree"], "wrong editor for this node")
+    node = tree.nodes.new("GeometryNodeQXExternal" if spec["tree"] == "GeometryNodeTree"
+                          else "CompositorNodeQXExternal")
+    try:
+        node["qx_package"] = key
+        node["qx_effect"] = effect
+        kind = _TEMPLATES[spec["template"]][0] if "template" in spec else None
+        if kind is None:
+            node["qx_schema"] = _schema(spec)[1]
+            node.qx_has_schema = True
+        elif kind == 7:
+            node.qx_layers = True
+        elif kind >= 3:
+            node.qx_mesh_domain = kind - 2
+        if spec.get("gizmo") == "translate":
+            node.qx_translate = True
+        # Match native nodes. The data name is assigned once, the displayed
+        # label follows the interface language without renaming animation paths.
+        from bpy.app.translations import pgettext_data
+        node.name = pgettext_data(spec["label"], "QX." + key + "." + effect)
+        node.label = spec["label"]
+        node.width = 340 if spec.get("template", "").endswith("_text") else 200
+        tree.update_tag()
+        return node
+    except BaseException:
+        tree.nodes.remove(node)
+        raise

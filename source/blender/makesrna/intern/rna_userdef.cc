@@ -55,6 +55,11 @@ const EnumPropertyItem rna_enum_preference_section_items[] = {
      "Browse, install and manage extensions from remote and local repositories"},
     RNA_ENUM_ITEM_SEPR,
     {USER_SECTION_ADDONS, "ADDONS", 0, "Add-ons", "Manage add-ons installed via Extensions"},
+    {USER_SECTION_QCYCLES_NODES,
+     "QCYCLES_NODES",
+     0,
+     "Node Extensions",
+     "Enable or disable installed node packages and inspect Worker diagnostics"},
     {USER_SECTION_ASSETS,
      "ASSETS",
      0,
@@ -283,6 +288,8 @@ static const EnumPropertyItem rna_enum_preferences_extension_repo_source_type_it
 #  include "BKE_sound.hh"
 
 #  include "DEG_depsgraph.hh"
+
+#  include "NOD_qx.hh"
 
 #  include "GPU_capabilities.hh"
 #  include "GPU_select.hh"
@@ -708,6 +715,19 @@ static void rna_userdef_extension_repo_source_set(PointerRNA *ptr, int value)
   BKE_callback_exec_null(bmain, BKE_CB_EVT_EXTENSION_REPOS_UPDATE_PRE);
   repo->source = eUserExtensionRepo_Source(value);
   BKE_callback_exec_null(bmain, BKE_CB_EVT_EXTENSION_REPOS_UPDATE_POST);
+}
+
+static void rna_userdef_node_extension_trust_update(Main *bmain,
+                                                    Scene * /*scene*/,
+                                                    PointerRNA * /*ptr*/)
+{
+  USERDEF_TAG_DIRTY;
+  /* Close the execution gate even if Python handlers are unavailable. */
+  const bool allow = U.extension_flag & USER_EXTENSION_FLAG_TRUST_NODES;
+  if (nodes::qx::trusted() != allow) {
+    nodes::qx::set_trusted(allow);
+    BKE_callback_exec_null(bmain, BKE_CB_EVT_NODE_EXTENSION_TRUST);
+  }
 }
 
 static void rna_userdef_script_autoexec_update(Main * /*bmain*/,
@@ -7938,6 +7958,16 @@ static void rna_def_userdef_extensions(BlenderRNA *brna)
       prop,
       "Online Access",
       "The user has been shown the \"Online Access\" prompt and made a choice");
+
+  prop = RNA_def_property(srna, "use_node_extensions", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "extension_flag", USER_EXTENSION_FLAG_TRUST_NODES);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop,
+      "Trust Node Extensions",
+      "Allow enabled node packages to run their registration code and process "
+      "node inputs from any project, independently of Python auto-execution");
+  RNA_def_property_update(prop, 0, "rna_userdef_node_extension_trust_update");
 
   rna_def_userdef_filepaths_extension_repo(brna);
 

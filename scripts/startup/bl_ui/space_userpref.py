@@ -2467,6 +2467,132 @@ class AddOnPanel:
     bl_context = "addons"
 
 
+class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
+    bl_label = "Node Extensions"
+    bl_context = "qcycles_nodes"
+
+    def draw(self, context):
+        import addon_utils
+        prefs = context.preferences.extensions
+        self.layout.prop(prefs, "use_node_extensions")
+        if not prefs.use_node_extensions:
+            self.layout.label(text="Selected packages are paused until node extensions are trusted", icon='LOCKED')
+        row = self.layout.row()
+        row.operator("extensions.package_install_files", text="Install from Disk", icon='IMPORT')
+        op = row.operator("wm.context_set_enum", text="Manage Add-ons", icon='PREFERENCES')
+        op.data_path = "preferences.active_section"
+        op.value = "ADDONS"
+        self.layout.label(text="Drop an extension ZIP into Blender and confirm installation", icon='INFO')
+        repos = {repo.module: repo for repo in prefs.repos if repo.enabled}
+        packages = list(bpy.qcycles_nodes._installed())
+        if not packages:
+            self.layout.label(text="No node extensions installed")
+        for owner, manifest, package in packages:
+            selected, loaded = addon_utils.check(owner)
+            box = self.layout.box()
+            row = box.row(align=True)
+            expanded = manifest["show_expanded"]
+            row.operator(
+                "preferences.addon_expand",
+                icon='DISCLOSURE_TRI_DOWN' if expanded else 'DISCLOSURE_TRI_RIGHT', emboss=False,
+            ).module = owner
+            toggle = row.row(align=True)
+            toggle.enabled = prefs.use_node_extensions or selected
+            toggle.operator(
+                "preferences.addon_disable" if selected or loaded else "preferences.addon_enable",
+                icon='CHECKBOX_HLT' if selected or loaded else 'CHECKBOX_DEHLT', text="", emboss=False,
+            ).module = owner
+            key = package["key"] if package else ""
+            title = iface_(package["menu_label"], "QX." + key) if package else manifest["name"]
+            version = ".".join(map(str, manifest["version"]))
+            row.label(text=f"{title}   {version}", translate=False)
+            info = bpy.qcycles_nodes.status(key) if package else None
+            if info:
+                effect, _, reason = info["message"].partition(" ")
+                reason = reason or effect or "Idle"
+                code, _, detail = reason.partition(" ")
+                if code in {"WARNING", "COMPUTATION_FAILED"}:
+                    source, suffix, value = detail.partition(" code=")
+                    detail = iface_(source, "QX.Diagnostic." + key) + suffix + value
+                if code == "WARNING":
+                    row.label(text=detail, icon='STATUS_WARNING', translate=False)
+                elif code not in {"Idle", "OK", "RUNNING"}:
+                    error = row.row()
+                    error.alert = True
+                    error.label(text=detail or iface_(code, "QX"), icon='ERROR', translate=False)
+            elif not prefs.use_node_extensions and selected:
+                row.label(icon='LOCKED', text="")
+            elif prefs.use_node_extensions and (selected or loaded):
+                row.label(text="No nodes registered", icon='ERROR')
+
+            # Bind to the installed extension, even while suspended or not registered.
+            _, repo_module, pkg_id = owner.split(".", 2)
+            repo = repos.get(repo_module)
+            if repo:
+                action = row.row(align=True)
+                action.alignment = 'RIGHT'
+                if not repo.use_remote_url and repo.source == 'SYSTEM':
+                    action.operator("extensions.package_uninstall_system", text="Uninstall", icon='TRASH')
+                else:
+                    action.operator_context = 'INVOKE_DEFAULT'
+                    op = action.operator("extensions.package_uninstall", text="Uninstall", icon='TRASH')
+                    op.repo_index = -1
+                    op.repo_directory = repo.directory
+                    op.pkg_id = pkg_id
+                    op.confirm_name = title
+            if not expanded:
+                continue
+
+            box.label(text=manifest["description"], translate=False)
+            box.label(text=f"{manifest['author']}   ·   {owner}", translate=False)
+            if not info:
+                continue
+            translation_context = "QX." + key
+            active = ""
+            box.separator()
+            for node in package["nodes"]:
+                editor = iface_("Geometry Nodes") if node["tree"] == "GeometryNodeTree" else iface_("Compositor")
+                title = iface_(node["label"], translation_context)
+                if node["id"] == effect:
+                    active = title
+                path = " / ".join([*(iface_(item, translation_context) for item in node["submenu"]), title])
+                line = box.row()
+                line.label(text=f"{editor}   ·   {path}", translate=False)
+                if node["tree"] == "CompositorNodeTree":
+                    policy = [iface_(node["compute"], "QX"),
+                              iface_("GPU compositor {}").format(iface_(node["gpu_compositor"], "QX"))]
+                    gizmo = node.get("gizmo", "none")
+                    if gizmo != "none":
+                        policy.append(iface_(gizmo["type"] if isinstance(gizmo, dict) else gizmo, "QX"))
+                    line.label(text="   ·   ".join(policy), translate=False)
+
+            box.separator()
+            line = box.row()
+            line.label(text="Diagnostics")
+            status = iface_("Warning") if code == "WARNING" else iface_(code, "QX")
+            line.label(text=(active + "   " + status).strip(), translate=False)
+            if detail:
+                box.label_multiline(text=detail, translate=False)
+            if info["pid"]:
+                box.label(text=key + "   PID " + str(info["pid"]), translate=False)
+            if info["requests"]:
+                box.label(text=iface_("Generation {}   Requests {}   Last batch {} B").format(
+                    info["generation"], info["requests"], info["bytes"]), translate=False)
+            if info["width"]:
+                backend = iface_("GPU staging") if info["gpu_staging"] else iface_("Host memory")
+                box.label(text="{}   {} × {}   {}   ·   {}".format(
+                    iface_(info["shape"], "QX"), info["width"], info["height"], backend,
+                    iface_("Worker request {}").format(info["backend"])), translate=False)
+                if info["fallback"]:
+                    box.label(text=iface_("CPU fallback after {}").format(
+                        iface_(info["fallback"], "QX")), translate=False)
+            box.label(text=iface_("Worker group limit {} MiB   Staging {} MiB").format(
+                package["worker_memory_mb"], package["budget_mb"]), translate=False)
+            if package["dependencies"]:
+                deps = ", ".join(f"{k} {v}" for k, v in package["dependencies"].items())
+                box.label(text=iface_("Dependencies {}").format(deps), translate=False)
+
+
 class USERPREF_PT_addons(AddOnPanel, Panel):
     bl_label = "Add-ons"
     bl_options = {'HIDE_HEADER'}
@@ -3106,6 +3232,7 @@ class USERPREF_PT_experimental_tweaks(ExperimentalPanel, Panel):
 # Order of registration defines order in UI,
 # so dynamically generated classes are "injected" in the intended order.
 classes = (
+    USERPREF_PT_qcycles_nodes,
     USERPREF_PT_theme_user_interface,
     *ThemeGenericClassGenerator.generate_panel_classes_for_wcols(),
     USERPREF_HT_header,

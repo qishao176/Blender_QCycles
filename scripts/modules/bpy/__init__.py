@@ -83,6 +83,8 @@ def main():
     utils.load_scripts(extensions=False)
 
 
+from . import qcycles_nodes
+
 main()
 
 del main

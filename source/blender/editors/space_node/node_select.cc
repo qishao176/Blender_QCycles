@@ -1421,7 +1421,14 @@ void NODE_OT_select_same_type_step(wmOperatorType *ot)
 
 static std::string node_find_create_node_label(const bNodeTree &ntree, const bNode &node)
 {
-  std::string label = bke::node_label(ntree, node);
+  std::string label = node_editor_label(ntree, node);
+  if (node.label[0] && label != node.label) {
+    /* Keep the original title searchable on a localized UI. */
+    if (label == node.name || STREQ(node.label, node.name)) {
+      return fmt::format("{} / {}", label, node.label);
+    }
+    label = fmt::format("{} / {}", label, node.label);
+  }
   if (label == node.name) {
     return label;
   }

@@ -1,0 +1,44 @@
+{
+  "id": "qx_trajectory",
+  "version": "0.1.0",
+  "platform": "windows-x64",
+  "protocol": 1,
+  "worker": "worker.exe",
+  "dependencies": {},
+  "budget_mb": 16,
+  "menu_label": "Procedural Motion",
+  "translations": {
+    "zh_HANS": {
+      "Procedural Motion": "程序化运动",
+      "Generate motion from frequency and phase without a curve data-block": "用频率与相位生成轨迹，无需曲线数据块",
+      "Lissajous Trajectory": "李萨如轨迹",
+      "description:lissajous": "为进度添加关键帧。用每轴振幅、周期数与相位角生成位置，X、Y 可直接连接变换",
+      "diagnostic:Trajectory is outside the finite float range": "轨迹坐标超出了有限浮点数范围"
+    }
+  },
+  "nodes": [
+    {
+      "id": "lissajous",
+      "label": "Lissajous Trajectory",
+      "description": "Animate progress and set the amplitude, cycles and phase for each axis to generate motion",
+      "compute": "cpu",
+      "gpu_compositor": "stage",
+      "schema": {
+        "version": 1,
+        "tree": "CompositorNodeTree",
+        "inputs": [
+          {"id":"progress","name":"进度","type":"NodeSocketFloat","structure":"SINGLE","default":0},
+          {"id":"center","name":"中心","type":"NodeSocketVector","structure":"SINGLE","default":[0,0,0]},
+          {"id":"amplitude","name":"振幅","type":"NodeSocketVector","structure":"SINGLE","default":[260,135,0]},
+          {"id":"cycles","name":"周期数","type":"NodeSocketVector","structure":"SINGLE","default":[1,2,0]},
+          {"id":"phase","name":"相位（度）","type":"NodeSocketVector","structure":"SINGLE","default":[0,0,0]}
+        ],
+        "outputs": [
+          {"id":"position","name":"位置","type":"NodeSocketVector","structure":"SINGLE"},
+          {"id":"x","name":"X","type":"NodeSocketFloat","structure":"SINGLE"},
+          {"id":"y","name":"Y","type":"NodeSocketFloat","structure":"SINGLE"}
+        ]
+      }
+    }
+  ]
+}

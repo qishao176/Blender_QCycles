@@ -1,0 +1,40 @@
+{
+  "id": "qx_path2d",
+  "version": "0.1.0",
+  "platform": "windows-x64",
+  "protocol": 1,
+  "worker": "worker.exe",
+  "dependencies": {},
+  "budget_mb": 64,
+  "menu_label": "Motion Graphics",
+  "translations": {
+    "zh_HANS": {
+      "Motion Graphics": "运动图形",
+      "Animate pixel coordinates on a cubic Bezier path": "用二维贝塞尔曲线驱动像素坐标动画",
+      "Bezier Path": "贝塞尔路径（扩展）",
+      "description:path": "引用一条二维贝塞尔曲线。在查看器上拖动锚点，用进度采样矢量位置，X、Y 可直接驱动变换"
+    }
+  },
+  "nodes": [
+    {
+      "id": "path",
+      "label": "Bezier Path",
+      "description": "Sample a 2D Curve in pixels. Drag anchors in the Viewer and connect X and Y to Transform",
+      "compute": "cpu",
+      "gpu_compositor": "stage",
+      "gizmo": {"type": "curve_2d"},
+      "schema": {
+        "version": 1,
+        "tree": "CompositorNodeTree",
+        "inputs": [
+          {"id":"progress","name":"进度","type":"NodeSocketFloat","structure":"SINGLE","default":0.5}
+        ],
+        "outputs": [
+          {"id":"position","name":"位置","type":"NodeSocketVector","structure":"SINGLE"},
+          {"id":"x","name":"X","type":"NodeSocketFloat","structure":"SINGLE"},
+          {"id":"y","name":"Y","type":"NodeSocketFloat","structure":"SINGLE"}
+        ]
+      }
+    }
+  ]
+}

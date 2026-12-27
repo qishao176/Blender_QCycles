@@ -87,6 +87,8 @@ set(SRC
   nodes/node_composite_normal.cc
   nodes/node_composite_normalize.cc
   nodes/node_composite_pixelate.cc
+  nodes/node_composite_qx_curve_position.cc
+  nodes/node_composite_qx_external.cc
   nodes/node_composite_plane_track_deform.cc
   nodes/node_composite_posterize.cc
   nodes/node_composite_relative_to_pixel.cc
@@ -153,6 +155,12 @@ list(APPEND LIB
 
 blender_add_lib(bf_nodes_composite "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
 target_link_libraries(bf_nodes_compositor_generated bf_nodes_composite)
+
+# Test-only injection points. No .blend or package can enable them in production builds.
+if(WITH_QX_GPU_FAULT_TESTS)
+  set_source_files_properties(nodes/node_composite_qx_external.cc PROPERTIES
+    COMPILE_DEFINITIONS "WITH_QX_GPU_FAULT_TESTS")
+endif()
 
 blender_set_target_unity_build(bf_nodes_composite 10)
 

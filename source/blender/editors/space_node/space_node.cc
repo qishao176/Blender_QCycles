@@ -63,6 +63,7 @@
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
 
+#include "NOD_compositor_gizmos.hh"
 #include "WM_api.hh"
 #include "WM_types.hh"
 
@@ -780,6 +781,13 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
 
   /* preview renders */
   switch (wmn->category) {
+    case NC_TEXT:
+      if (wmn->action == NA_EDITED &&
+          any_node_uses_id(snode->edittree, static_cast<const ID *>(wmn->reference)))
+      {
+        ED_area_tag_redraw(area);
+      }
+      break;
     case NC_SCENE:
       switch (wmn->data) {
         case ND_NODES: {
@@ -1488,6 +1496,8 @@ static void node_widgets()
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_backdrop_box_mask);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_backdrop_ellipse_mask);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_backdrop_split);
+  WM_gizmotype_append(nodes::gizmos::path_type);
+  WM_gizmogrouptype_append_and_link(gzmap_type, nodes::gizmos::path_group_node);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_compositor_translate);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_compositor_transform);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_compositor_scale);

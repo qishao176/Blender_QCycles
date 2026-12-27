@@ -81,9 +81,17 @@ nodes::eval_log::NodesEvalLog *Context::nodes_evaluation_log() const
 
 void Context::evaluate_operation_post() const {}
 
+void Context::fail_evaluation()
+{
+  evaluation_failed_ = true;
+  if (RenderContext *render = this->render_context()) {
+    render->evaluation_failed = true;
+  }
+}
+
 bool Context::is_canceled() const
 {
-  return false;
+  return evaluation_failed_;
 }
 
 float Context::get_render_percentage() const

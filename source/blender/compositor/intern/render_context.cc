@@ -231,6 +231,9 @@ FileOutput &RenderContext::get_file_output(std::string path,
 
 void RenderContext::save_file_outputs(Scene *scene)
 {
+  if (evaluation_failed) {
+    return;
+  }
   for (std::unique_ptr<FileOutput> &file_output : file_outputs_.values()) {
     file_output->save(scene);
   }

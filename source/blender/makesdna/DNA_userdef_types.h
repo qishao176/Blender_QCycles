@@ -73,6 +73,7 @@ ENUM_OPERATORS(eUserPref_AssetFlag)
 /** #UserDef.extension_flag */
 enum eUserPref_ExtensionFlag : char {
   USER_EXTENSION_FLAG_ONLINE_ACCESS_HANDLED = 1 << 0,
+  USER_EXTENSION_FLAG_TRUST_NODES = 1 << 1,
 };
 ENUM_OPERATORS(eUserPref_ExtensionFlag)
 
@@ -838,6 +839,7 @@ enum eUserPref_Section : char {
   USER_SECTION_EXTENSIONS = 17,
   USER_SECTION_DEVELOPER_TOOLS = 18,
   USER_SECTION_ASSETS = 19,
+  USER_SECTION_QCYCLES_NODES = 20,
 };
 
 /** #UserDef_SpaceData.flag (State of the user preferences UI). */

@@ -76,6 +76,9 @@ set(SRC
   intern/compositor_nodes_caller_ui.cc
   intern/compositor_nodes_srna.cc
   intern/dependencies.cc
+  intern/qx_worker.cc
+  NOD_qx.hh
+  QX_wire.hh
   intern/eval_log.cc
   intern/geometry_nodes_bundle.cc
   intern/geometry_nodes_caller_ui.cc
@@ -124,6 +127,7 @@ set(SRC
   NOD_caller_ui.hh
   NOD_common.hh
   NOD_composite.hh
+  NOD_compositor_curve.hh
   NOD_compositor_gizmos.hh
   NOD_compositor_nodes_caller_ui.hh
   NOD_compositor_nodes_srna.hh

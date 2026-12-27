@@ -78,6 +78,7 @@
 #include "NOD_geometry_nodes_execute.hh"
 #include "NOD_geometry_nodes_lazy_function.hh"
 #include "NOD_geometry_nodes_srna.hh"
+#include "NOD_qx.hh"
 
 #include "AS_asset_catalog.hh"
 #include "AS_asset_catalog_path.hh"
@@ -966,6 +967,11 @@ static wmOperatorStatus run_node_group_exec(bContext *C, wmOperator *op)
 
   const bNodeTree *node_tree_orig = get_node_group(*C, *op->type, op->reports);
   if (!node_tree_orig) {
+    return OPERATOR_CANCELLED;
+  }
+
+  if (nodes::qx::usage(*node_tree_orig).external) {
+    BKE_report(op->reports, RPT_ERROR, "QCycles extensions cannot run as tools");
     return OPERATOR_CANCELLED;
   }
 

@@ -34,6 +34,11 @@
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_text.h"
+#include "BKE_global.hh"
+#include "BLI_threads.hh"
+#include "BLI_listbase_iterator.hh"
+#include "DNA_node_types.h"
+#include "DEG_depsgraph.hh"
 
 #include "BLO_read_write.hh"
 
@@ -720,6 +725,21 @@ int txt_get_span(const TextLine *from, const TextLine *to)
 
 static void txt_make_dirty(Text *text)
 {
+  /* Text IDs have no depsgraph component. Invalidate only trees that bind this Text.
+   * The editor, text undo and RNA writes all pass here. */
+  if (ID_REAL_USERS(text) > 0 && BLI_thread_is_main() && G_MAIN) {
+    for (bNodeTree &tree : G_MAIN->nodetrees) {
+      if (tree.type != NTREE_GEOMETRY) {
+        continue;
+      }
+      for (const bNode &node : tree.nodes) {
+        if (node.id == &text->id && STREQ(node.idname, "GeometryNodeQXExternal")) {
+          DEG_id_tag_update(&tree.id, ID_RECALC_SYNC_TO_EVAL | ID_RECALC_NTREE_OUTPUT);
+          break;
+        }
+      }
+    }
+  }
   text->flags |= TXT_ISDIRTY;
 #ifdef WITH_PYTHON
   if (text->compiled) {

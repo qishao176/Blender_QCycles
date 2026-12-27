@@ -1,0 +1,10 @@
+schema_version = "1.0.0"
+id = "qx_path2d"
+version = "0.1.0"
+name = "Motion Graphics"
+tagline = "Animate pixel coordinates on a cubic Bezier path"
+maintainer = "Node SDK Examples"
+type = "add-on"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-2.0-or-later"]
+platforms = ["windows-x64"]

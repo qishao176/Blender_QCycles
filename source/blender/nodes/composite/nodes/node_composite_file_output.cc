@@ -55,6 +55,7 @@
 
 #include "NOD_compositor_file_output.hh"
 #include "NOD_node_extra_info.hh"
+#include "NOD_qx.hh"
 #include "NOD_socket_items_blend.hh"
 #include "NOD_socket_items_ops.hh"
 #include "NOD_socket_items_ui.hh"
@@ -512,6 +513,19 @@ class FileOutputOperation : public NodeOperation {
     }
     const NodeCompositorFileOutput &storage = node_storage(this->node());
 
+    /* Deep writes bypass RenderContext staging and cannot be rolled back if a later
+     * extension fails. Reject the combination before opening the file. */
+    for (const SceneCompositorEffect &effect : this->context().get_scene().compositor_effects) {
+      if (bke::compositor::is_effect_enabled(effect, bke::compositor::ExecutionMode::Render) &&
+          effect.node_group && qx::usage(*effect.node_group).external)
+      {
+        this->context().fail_evaluation();
+        const char *reason = "Direct Deep EXR output cannot be combined with QCycles image nodes";
+        this->add_warning(nodes::NodeWarningType::Error, reason);
+        BKE_report(render_context->reports, RPT_ERROR, reason);
+        return;
+      }
+    }
     const auto sources = bke::compositor::deep_output_sources_from_node(
         this->node(), this->context().get_scene(), input);
     if (sources.is_empty()) {

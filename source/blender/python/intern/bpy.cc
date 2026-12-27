@@ -20,6 +20,8 @@
 #include "BLI_string_utils.hh"
 #include "BLI_utildefines.hh"
 
+#include "DNA_userdef_types.h"
+
 #include "BKE_appdir.hh"
 #include "BKE_blender_version.h"
 #include "BKE_bpath.hh"
@@ -62,6 +64,8 @@
 #ifdef WITH_FREESTYLE
 #  include "BPy_Freestyle.h"
 #endif
+
+#include "NOD_qx.hh"
 
 namespace blender {
 
@@ -677,7 +681,157 @@ static PyObject *bpy_wm_capabilities(PyObject *self)
 #  endif
 #endif
 
+static PyObject *qx_sync_trust(PyObject *, PyObject *)
+{
+  nodes::qx::set_trusted(U.extension_flag & USER_EXTENSION_FLAG_TRUST_NODES);
+  Py_RETURN_NONE;
+}
+
+static PyObject *qx_install(PyObject *, PyObject *args)
+{
+  const char *key, *path, *deps;
+  PyObject *items;
+  int timeout, budget, max_children = 0, worker_memory_mb = 512;
+  if (!PyArg_ParseTuple(args,
+                        "sssO!ii|ii",
+                        &key,
+                        &path,
+                        &deps,
+                        &PyList_Type,
+                        &items,
+                        &timeout,
+                        &budget,
+                        &max_children,
+                        &worker_memory_mb))
+  {
+    return nullptr;
+  }
+  std::vector<nodes::qx::Effect> effects;
+  for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
+    const char *id;
+    int kind, compute, stage, translate;
+    const char *schema = "", *description = "";
+    PyObject *item = PyList_GET_ITEM(items, i);
+    if (!PyTuple_Check(item) ||
+        !PyArg_ParseTuple(
+            item, "siipp|ss", &id, &kind, &compute, &stage, &translate, &schema, &description) ||
+        kind < 0 || kind == 1 || kind > 9 || ((kind >= 8) != bool(*schema)) || compute < 0 ||
+        compute > 2 || (kind != 2 && translate) ||
+        (kind != 2 && kind != 7 && kind != 9 && (compute || stage)))
+    {
+      PyErr_SetString(PyExc_TypeError, "Invalid external node descriptor");
+      return nullptr;
+    }
+    effects.push_back({id,
+                       kind >= 3 && kind <= 6,
+                       kind == 2 || kind == 7 || kind == 9,
+                       nodes::qx::Compute(compute),
+                       bool(stage),
+                       bool(translate),
+                       kind >= 3 && kind <= 6 ? kind - 2 : 0,
+                       kind == 7,
+                       schema,
+                       description});
+  }
+  return PyBool_FromLong(nodes::qx::install(
+      key, path, deps, std::move(effects), timeout, budget, max_children, worker_memory_mb));
+}
+
+static PyObject *qx_remove(PyObject *, PyObject *arg)
+{
+  const char *key = PyUnicode_AsUTF8(arg);
+  if (!key) {
+    return nullptr;
+  }
+  nodes::qx::remove(key);
+  Py_RETURN_NONE;
+}
+
+static PyObject *qx_preview(PyObject *, PyObject *args)
+{
+  const char *key, *name;
+  unsigned long long session;
+  int object, modifier;
+  if (!PyArg_ParseTuple(args, "sKiis", &key, &session, &object, &modifier, &name)) {
+    return nullptr;
+  }
+  return PyLong_FromUnsignedLongLong(
+      nodes::qx::preview_tick(key, session, object, modifier, name));
+}
+
+static PyObject *qx_cancel(PyObject *, PyObject *arg)
+{
+  const char *key = PyUnicode_AsUTF8(arg);
+  if (!key) {
+    return nullptr;
+  }
+  nodes::qx::cancel(key);
+  Py_RETURN_NONE;
+}
+
+static PyObject *qx_status(PyObject *, PyObject *arg)
+{
+  const char *key = PyUnicode_AsUTF8(arg);
+  if (!key) {
+    return nullptr;
+  }
+  const auto s = nodes::qx::status(key);
+  return Py_BuildValue("{sO,sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss,sK,sK,sK,sK,sK,sK,sK,sK,sK,sK}",
+                       "preview_ready",
+                       s.preview_ready ? Py_True : Py_False,
+                       "pid",
+                       s.pid,
+                       "generation",
+                       s.generation,
+                       "requests",
+                       s.requests,
+                       "bytes",
+                       s.bytes,
+                       "compilations",
+                       s.compilations,
+                       "message",
+                       s.message.c_str(),
+                       "shape",
+                       s.shape.c_str(),
+                       "width",
+                       s.width,
+                       "height",
+                       s.height,
+                       "gpu_staging",
+                       s.gpu_staging ? Py_True : Py_False,
+                       "backend",
+                       s.backend.c_str(),
+                       "fallback",
+                       s.fallback.c_str(),
+                       "input_maps",
+                       s.input_maps,
+                       "output_maps",
+                       s.output_maps,
+                       "input_hits",
+                       s.input_hits,
+                       "idle_bytes",
+                       s.idle_bytes,
+                       "input_bytes_total",
+                       s.input_bytes_total,
+                       "output_bytes_total",
+                       s.output_bytes_total,
+                       "allocation_ns",
+                       s.allocation_ns,
+                       "packing_ns",
+                       s.packing_ns,
+                       "exchange_ns",
+                       s.exchange_ns,
+                       "validation_ns",
+                       s.validation_ns);
+}
+
 static PyMethodDef bpy_methods[] = {
+    {"_qx_sync_trust", qx_sync_trust, METH_NOARGS, nullptr},
+    {"_qx_install", qx_install, METH_VARARGS, nullptr},
+    {"_qx_remove", qx_remove, METH_O, nullptr},
+    {"_qx_status", qx_status, METH_O, nullptr},
+    {"_qx_preview", qx_preview, METH_VARARGS, nullptr},
+    {"_qx_cancel", qx_cancel, METH_O, nullptr},
     {"script_paths",
      reinterpret_cast<PyCFunction>(bpy_script_paths),
      METH_NOARGS,

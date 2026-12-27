@@ -423,6 +423,96 @@ class NODE_MT_lpe_tools(node_add_menu.AddNodeMenu):
         draw_lpe_nodes(self, self.layout, 'TOOLS')
 
 
+class NODE_OT_qcycles_add(bpy.types.Operator):
+    bl_idname = "node.qcycles_add"
+    bl_label = "Add QCycles Node"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    package: bpy.props.StringProperty()
+    effect: bpy.props.StringProperty()
+
+    @classmethod
+    def description(cls, context, properties):
+        return bpy.qcycles_nodes._node_tip(properties.package, properties.effect)
+
+    @classmethod
+    def poll(cls, context):
+        space = context.space_data
+        return space and space.type == 'NODE_EDITOR' and space.tree_type in {
+            'GeometryNodeTree', 'CompositorNodeTree'}
+
+    def execute(self, context):
+        space = context.space_data
+        tree = space.edit_tree
+        if not tree or not tree.is_editable:
+            return {'CANCELLED'}
+        try:
+            node = bpy.qcycles_nodes.new(tree, self.package, self.effect)
+        except ValueError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        for other in tree.nodes:
+            other.select = other == node
+        node.location = space.cursor_location
+        tree.nodes.active = node
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        context.space_data.cursor_location_from_region(event.mouse_region_x, event.mouse_region_y)
+        result = self.execute(context)
+        if result == {'FINISHED'}:
+            bpy.ops.node.translate_attach_remove_on_cancel('INVOKE_DEFAULT')
+        return result
+
+
+def _qcycles_menu(layout, key, path, label):
+    # Limit the context to this entry, including when search traverses the menu.
+    row = layout.row()
+    row.context_string_set("qx_path", "/".join([key, *path]))
+    row.menu("NODE_MT_qcycles", text=iface_(label, "QX." + key), translate=False)
+
+
+def _qcycles_roots(layout, tree_type, *, is_search=False):
+    packages = list(bpy.qcycles_nodes._menus(tree_type))
+    if packages:
+        layout.separator()
+    for key, label, nodes in packages:
+        if is_search:
+            # Search visits the shared menu type only once. Include every
+            # package path here without flattening the actual Add menu.
+            for node in nodes:
+                path = [label, *node["submenu"], node["label"]]
+                title = " ▸ ".join(iface_(part, "QX." + key) for part in path)
+                op = layout.operator("node.qcycles_add", text=title, translate=False)
+                op.package, op.effect = key, node["id"]
+        else:
+            _qcycles_menu(layout, key, [], label)
+
+
+class NODE_MT_qcycles(Menu):
+    bl_label = "Node Extension"
+
+    def draw(self, context):
+        key, *path = getattr(context, "qx_path", "").split("/")
+        seen = set()
+        for package, _label, nodes in bpy.qcycles_nodes._menus(context.space_data.tree_type):
+            if package != key:
+                continue
+            for node in nodes:
+                sub = node["submenu"]
+                if sub[:len(path)] != path:
+                    continue
+                if len(sub) > len(path):
+                    label = sub[len(path)]
+                    if label not in seen:
+                        _qcycles_menu(self.layout, key, [*path, label], label)
+                        seen.add(label)
+                    continue
+                title = iface_(node["label"], "QX." + key)
+                op = self.layout.operator("node.qcycles_add", text=title, translate=False)
+                op.package, op.effect = key, node["id"]
+
+
 class NODE_MT_add(node_add_menu.AddNodeMenu):
     bl_space_type = 'NODE_EDITOR'
     bl_label = "Add"
@@ -444,8 +534,10 @@ class NODE_MT_add(node_add_menu.AddNodeMenu):
         snode = context.space_data
         if snode.tree_type == 'GeometryNodeTree':
             layout.menu_contents("NODE_MT_geometry_node_add_all")
+            _qcycles_roots(layout, snode.tree_type, is_search=getattr(context, "is_menu_search", False))
         elif snode.tree_type == 'CompositorNodeTree':
             layout.menu_contents("NODE_MT_compositor_node_add_all")
+            _qcycles_roots(layout, snode.tree_type, is_search=getattr(context, "is_menu_search", False))
         elif snode.tree_type == 'ShaderNodeTree':
             layout.menu_contents("NODE_MT_shader_node_add_all")
         elif snode.tree_type == 'TextureNodeTree':
@@ -1367,6 +1459,8 @@ class NODE_AST_compositor(bpy.types.AssetShelf):
 
 
 classes = (
+    NODE_OT_qcycles_add,
+    NODE_MT_qcycles,
     NODE_HT_header,
     NODE_MT_lpe_input,
     NODE_MT_lpe_output,

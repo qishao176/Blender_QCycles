@@ -99,6 +99,7 @@
 #include "NOD_geometry_nodes_gizmos.hh"
 #include "NOD_node_declaration.hh"
 #include "NOD_node_extra_info.hh"
+#include "NOD_qx.hh"
 #include "NOD_sync_sockets.hh"
 #include "NOD_trace_values.hh"
 
@@ -2135,12 +2136,54 @@ static nodes::NodeWarningType node_error_highest_priority(const WarningsRange &w
   return highest_priority_type;
 }
 
-static std::string node_errors_tooltip_fn(const Span<nodes::NodeWarning> warnings)
+static bool is_qx_extension(const bNode &node)
+{
+  return STREQ(node.idname, "GeometryNodeQXExternal") ||
+         STREQ(node.idname, "CompositorNodeQXExternal");
+}
+
+/* Only the package's original label is registered for this effect. Never rewrite a saved
+ * label, even when the language changes or the extension is missing. */
+std::string node_editor_label(const bNodeTree &ntree, const bNode &node)
+{
+  if (node.label[0] && is_qx_extension(node) && BLT_translate_iface()) {
+    const std::string context = "QX." + nodes::qx::binding(node, "qx_package") + "." +
+                                nodes::qx::binding(node, "qx_effect");
+    return CTX_IFACE_(context.c_str(), node.label);
+  }
+  return bke::node_label(ntree, node);
+}
+
+/* Evaluation can run off the main thread. Translate only when drawing the tooltip.
+ * Resolve literal diagnostics only in the originating package's own vocabulary. */
+static std::string qx_warning_tooltip(const std::string &message, const std::string &context)
+{
+  const size_t split = message.find(' ');
+  if (split != std::string::npos) {
+    const std::string code = message.substr(0, split);
+    if (code == "WARNING" || code == "COMPUTATION_FAILED") {
+      const size_t suffix = message.find(" code=", split + 1);
+      const std::string detail = message.substr(split + 1, suffix - (split + 1));
+      const std::string prefix = code == "WARNING" ? "" :
+                                                    std::string(CTX_TIP_("QX", code.c_str())) + " ";
+      return prefix + CTX_TIP_(context.c_str(), detail.c_str()) +
+             (suffix == std::string::npos ? "" : message.substr(suffix));
+    }
+    if (ELEM(StringRef(code), "INVALID_PROGRAM", "WORKER_EXIT")) {
+      return CTX_TIP_("QX", code.c_str()) + message.substr(split);
+    }
+  }
+  return CTX_TIP_("QX", message.c_str());
+}
+
+static std::string node_errors_tooltip_fn(const Span<nodes::NodeWarning> warnings,
+                                          const std::string &context)
 {
   std::string complete_string;
 
   for (const nodes::NodeWarning &warning : warnings.drop_back(1)) {
-    complete_string += warning.message;
+    complete_string += context.empty() ? warning.message :
+                                         qx_warning_tooltip(warning.message, context);
     /* Adding the period is not ideal for multi-line messages, but it is consistent
      * with other tooltip implementations in Blender, so it is added here. */
     complete_string += '.';
@@ -2148,7 +2191,8 @@ static std::string node_errors_tooltip_fn(const Span<nodes::NodeWarning> warning
   }
 
   /* Let the tooltip system automatically add the last period. */
-  complete_string += warnings.last().message;
+  complete_string += context.empty() ? warnings.last().message :
+                                       qx_warning_tooltip(warnings.last().message, context);
 
   return complete_string;
 }
@@ -2213,9 +2257,16 @@ static void node_add_error_message_button(const TreeDrawContext &tree_draw_ctx,
 
     ui::Button *but = add_error_message_button(
         block, rect, nodes::node_warning_type_icon(display_type), icon_offset);
+    std::string context;
+    if (is_qx_extension(node)) {
+      context = "QX.Diagnostic." + nodes::qx::binding(node, "qx_package");
+    }
+    else if (STR_ELEM(node.idname, "CompositorNodeQXCurvePosition", "CompositorNodeBezierPath")) {
+      context = "QX";
+    }
     button_func_quick_tooltip_set(
-        but, [warnings = Array<nodes::NodeWarning>(warnings)](const ui::Button * /*but*/) {
-          return node_errors_tooltip_fn(warnings);
+        but, [warnings = Array<nodes::NodeWarning>(warnings), context](const ui::Button * /*but*/) {
+          return node_errors_tooltip_fn(warnings, context);
         });
     return;
   }
@@ -2838,13 +2889,29 @@ static ColorTheme4f node_header_color_get(const bNodeTree &ntree,
   return color_header;
 }
 
+static std::string node_header_description(const bNode &node)
+{
+  if (is_qx_extension(node)) {
+    const std::string key = nodes::qx::binding(node, "qx_package");
+    const std::string id = nodes::qx::binding(node, "qx_effect");
+    const nodes::qx::Effect *effect = nullptr;
+    bool program = false;
+    const auto module = nodes::qx::lookup(
+        key, id, program, STREQ(node.idname, "CompositorNodeQXExternal"), &effect);
+    if (module && !effect->description.empty() && nodes::qx::matches(node, *effect)) {
+      const std::string context = "QX.Description." + key + "." + id;
+      return CTX_TIP_(context.c_str(), effect->description.c_str());
+    }
+  }
+  return node.typeinfo->ui_description_fn ? TIP_(node.typeinfo->ui_description_fn(node)) :
+                                           TIP_(node.typeinfo->ui_description);
+}
+
 static void node_header_custom_tooltip(const bNodeTree &ntree, const bNode &node, ui::Button &but)
 {
   button_func_tooltip_custom_set_cpp(
       but, [&node, &ntree](bContext & /*C*/, ui::TooltipData &data) {
-        const std::string description = node.typeinfo->ui_description_fn ?
-                                            TIP_(node.typeinfo->ui_description_fn(node)) :
-                                            TIP_(node.typeinfo->ui_description);
+        const std::string description = node_header_description(node);
         const bool have_description = !description.empty();
         if (have_description) {
           tooltip_text_field_add(
@@ -3135,7 +3202,7 @@ static void node_draw_basis(const bContext &C,
     block_emboss_set(&block, ui::EmbossType::Emboss);
   }
 
-  const std::string showname = bke::node_label(ntree, node);
+  const std::string showname = node_editor_label(ntree, node);
 
   ui::Button *but = uiDefBut(&block,
                              ui::ButtonType::Label,
@@ -3345,7 +3412,7 @@ static void node_draw_collapsed(const bContext &C,
     block_emboss_set(&block, ui::EmbossType::Emboss);
   }
 
-  const std::string showname = bke::node_label(ntree, node);
+  const std::string showname = node_editor_label(ntree, node);
 
   ui::Button *but = uiDefBut(&block,
                              ui::ButtonType::Label,
