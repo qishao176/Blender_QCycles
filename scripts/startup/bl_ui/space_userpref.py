@@ -2468,14 +2468,13 @@ class AddOnPanel:
 
 
 class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
-    bl_label = "QCycles Node Extensions"
+    bl_label = "Node Extensions"
     bl_context = "qcycles_nodes"
 
     def draw(self, context):
         import addon_utils
         prefs = context.preferences.extensions
         self.layout.prop(prefs, "use_node_extensions")
-        self.layout.label(text="Applies to all files, independently of Auto Run Python Scripts", icon='INFO')
         if not prefs.use_node_extensions:
             self.layout.label(text="Selected packages are paused until node extensions are trusted", icon='LOCKED')
         row = self.layout.row()

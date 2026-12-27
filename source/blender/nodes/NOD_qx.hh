@@ -36,7 +36,7 @@ struct Effect {
   bool stage, translate;
   int mesh_domain = 0;
   bool layers = false;
-  std::string schema;
+  std::string schema, description;
   std::vector<Port> ports;
   std::vector<qx_wire::SocketPlane> layout;
   bool preview = false, triangles = false;

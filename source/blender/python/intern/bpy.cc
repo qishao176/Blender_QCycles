@@ -710,10 +710,11 @@ static PyObject *qx_install(PyObject *, PyObject *args)
   for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
     const char *id;
     int kind, compute, stage, translate;
-    const char *schema = "";
+    const char *schema = "", *description = "";
     PyObject *item = PyList_GET_ITEM(items, i);
     if (!PyTuple_Check(item) ||
-        !PyArg_ParseTuple(item, "siipp|s", &id, &kind, &compute, &stage, &translate, &schema) ||
+        !PyArg_ParseTuple(
+            item, "siipp|ss", &id, &kind, &compute, &stage, &translate, &schema, &description) ||
         kind < 0 || kind == 1 || kind > 9 || ((kind >= 8) != bool(*schema)) || compute < 0 ||
         compute > 2 || (kind != 2 && translate) ||
         (kind != 2 && kind != 7 && kind != 9 && (compute || stage)))
@@ -729,7 +730,8 @@ static PyObject *qx_install(PyObject *, PyObject *args)
                        bool(translate),
                        kind >= 3 && kind <= 6 ? kind - 2 : 0,
                        kind == 7,
-                       schema});
+                       schema,
+                       description});
   }
   return PyBool_FromLong(nodes::qx::install(
       key, path, deps, std::move(effects), timeout, budget, max_children, worker_memory_mb));

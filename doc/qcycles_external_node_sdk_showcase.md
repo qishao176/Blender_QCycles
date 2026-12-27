@@ -334,6 +334,10 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 | 停在当前帧交互求解 | `preview` 和 `mesh_preview_v1` | 加入显式启动、目标检查和停止流程。同一 tick 重复读取不可推进。历史状态由包负责。见[求解与工具](qcycles_external_node_sdk_contract.md#求解与工具) |
 | 新拓扑、外部延迟 Field、任意 ID、合成私有类型、跨进程显存共享 | 当前通用声明未实现 | 先评估能否用已有原生节点预处理或显式转换。否则需增加宿主传输适配、能力协商和回归，改 JSON 不能获得这些能力 |
 
+### 自定义每个节点的悬停说明
+
+基础示例省略可选说明。在支持 `node_description_v1` 的宿主中，将该名称加入 register 的 required 集合。在 `gain` 节点对象中添加 `"description":"Scale linear RGB while preserving alpha"`，并在 `translations.zh_HANS` 下添加 `"description:gain":"调整线性 RGB 增益，保留透明度"`。重新打包安装。分别悬停节点标题和 Shift A 中的菜单项，切换工具提示翻译核对中英文。不同算法应说明输入条件、实际作用和输出，具体错误保留给运行时诊断。参阅[节点说明](qcycles_external_node_sdk_contract.md#节点说明)。
+
 ### 改包名、添加效果、更新版本
 
 1. 复制示例到新目录。同步修改 TOML 和 JSON 的 ID、Worker 的 `qx_intro@0.1.0` 以及测试脚本中的 key。`pack.py` 自动使用新的 ID 命名 ZIP。改菜单名、简介或标题时同步改翻译键，删掉已不存在的原文。端口名暂不能加入包词表。

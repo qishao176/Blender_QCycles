@@ -30,6 +30,7 @@
 | --- | --- |
 | `id`、`label` | 必填。效果 ID 写入 Task.effect，标题可翻译。不要把本地化文字写入协议 |
 | `schema` 或 `template` | 必须二选一。前者的对象用下文端口规则，检查 `socket_schema_v1`。后者是[专用适配器](#专用数据适配器)名称字符串，须存在于 `api.TEMPLATES` |
+| `description` | 可选，节点工具提示，使用时检查 `node_description_v1`。详见[节点说明](#节点说明) |
 | `submenu` | 可选，相对包根的标题数组，默认空。树类型由声明决定，无需再填顶层 tree |
 | `compute`、`gpu_compositor` | 所有合成节点必填，几何禁止。见[设备策略](#合成器设备策略与-color-模板) |
 | `gizmo` | 仅合成。省略时无操控器。schema 用绑定对象，color 模板用字符串，详见下文。检查 `translate_v1` |
@@ -154,6 +155,12 @@ Private 平面只传一个 Ticket，依次为四个小端 uint64，分别是生�
 - `node.name` 只在新建时按节点的专属翻译上下文和 Blender 的新数据名称偏好赋值，重名由 Blender 添加唯一后缀。切换语言、禁用包和重开都不批量重命名节点。引用时避免把名称当作包或算法标识。
 - `node.label`、`qx_package`、`qx_effect`、`qx_path`、socket 标识、Text 源码和属性名保持原值。`packages()` 返回原文描述，不包含译文字典。脚本使用稳定 ID 和原始端口名称。
 - 宿主按 Blender 的界面与工具提示开关分别翻译显示文字和警告。宿主的 `QX` 诊断上下文不向包开放。对于带详情的 `INVALID_PROGRAM`、`WORKER_EXIT`，只翻译代码部分，保留行号、索引等详情。Worker 消息按纯文本处理，`status()` 保留经边界检查的原文。
+
+### 节点说明
+
+在每个节点对象中写 `"description":"Scale linear RGB while preserving alpha"`，在 `translations.zh_HANS` 中写 `"description:gain":"调整线性 RGB 增益，保留透明度"`。冒号后使用本包实际的效果 ID。注册前检查 `node_description_v1`。原文和译文均为 1 至 1024 字节可打印 UTF-8 单行文本，不含首尾空白。没有原文、效果 ID 不匹配或字段值非法时拒绝登记。避免用 `description:` 前缀命名普通标题。
+
+节点标题悬停和 Shift A 添加菜单按 `QX.Description.<包键>.<效果ID>` 查找，受工具提示翻译开关控制。相同原文可按效果分别翻译。说明只保存在已注册描述中，不写入工程、不参与端口快照，也不启动 Worker。节点重命名不影响说明。没有专用说明时标题悬停使用宿主类型的通用提示，菜单使用本节点标题。清单 tagline 仅描述整个包。运行时问题由 Worker 的 diagnostic 单独报告。
 
 ### 节点警告与错误详情
 

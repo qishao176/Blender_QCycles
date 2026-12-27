@@ -38,6 +38,8 @@ def register():
         raise RuntimeError("UNSUPPORTED_HOST: QCycles node template unavailable")
     if "color" in required and not {"color_device_v1", "translate_v1"}.issubset(getattr(api, "FEATURES", ())):
         raise RuntimeError("UNSUPPORTED_HOST: missing color capabilities")
+    if NEEDS_DESCRIPTION and "node_description_v1" not in api.FEATURES:
+        raise RuntimeError("UNSUPPORTED_HOST: per-node tooltips unavailable")
     if HAS_TRANSLATIONS and "label_translations_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: node label translations unavailable")
     api.register_node_module(__name__, __file__)
@@ -215,6 +217,29 @@ platforms = ["windows-x64"]
             "qx_private": "在同包节点间共享临时采样数据",
         }[ident]
         spec["translations"] = {"zh_HANS": {**labels_zh[ident], tagline: description}}
+    tips = {
+        "gain": ("Scale linear RGB while preserving alpha", "调整线性 RGB 增益，保留透明度"),
+        "invert_rgb": ("Invert RGB without changing alpha", "反转 RGB，保留透明度"),
+        "marker": ("Place a marker at the X and Y pixel offsets", "在指定的 X、Y 像素偏移位置标记一点"),
+        "gpu_gain": ("Scale RGB on the GPU with equivalent CPU fallback", "在 GPU 上调整 RGB 增益，允许等价 CPU 回退"),
+        "mesh_wrangle": ("Run a Text program per selected mesh point", "对选中的网格点逐点执行文本程序，可写位置和绑定属性"),
+        "face_wrangle": ("Run a Text program per selected face", "对选中的面逐面执行文本程序，写入绑定的面属性"),
+        "corner_wrangle": ("Run a Text program per selected face corner", "对选中的面角逐个执行文本程序，写入绑定的面角属性"),
+        "detail_wrangle": ("Run a Text program once and return a value and vector", "对整个网格执行一次文本程序，输出数值和向量"),
+        "depth_mix": ("Mix images with depth, mask and vector inputs", "结合深度、遮罩和向量输入混合两张图像"),
+        "make_samples": ("Create private samples for this package", "在本包进程中生成私有采样数据"),
+        "read_samples": ("Read samples created by this package", "读取本包生成的私有采样数据"),
+        "offset": ("Move mesh points by a vector", "按向量偏移网格点，保留其他属性"),
+        "double": ("Double a scalar", "将输入的数值乘以二"),
+        "blend_points": ("Mix matching vertices from two meshes", "按点序混合两份网格的顶点位置"),
+        "blend_planes": ("Mix two images and output weight and flow", "混合两张图像，输出权重、颜色和位移向量"),
+        "combine_planes": ("Combine color, amount and flow into an image", "将颜色、强度和位移向量合成为图像"),
+    }
+    if ident in labels_zh:
+        for node in spec["nodes"]:
+            if node["id"] in tips:
+                node["description"], zh = tips[node["id"]]
+                spec["translations"]["zh_HANS"]["description:" + node["id"]] = zh
     exe = out / (ident + ".exe")
     subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/MT", "/W4",
                     "/I" + str(root / "source/blender/nodes"), *flags,
@@ -225,6 +250,7 @@ platforms = ["windows-x64"]
         zip_file.writestr("blender_manifest.toml", manifest)
         required = sorted({node["template"] for node in spec["nodes"] if "template" in node})
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
+        init = init.replace("NEEDS_DESCRIPTION", str(any("description" in n for n in spec["nodes"])))
         init = init.replace("NEEDS_POLICY", str(spec["budget_mb"] > 512))
         init = init.replace("NEEDS_SCHEMA", str(ident.startswith(("qx_schema", "qx_private", "qx_preview"))))
         init = init.replace("NEEDS_PREVIEW", str(ident == "qx_preview"))

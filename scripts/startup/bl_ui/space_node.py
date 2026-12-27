@@ -432,6 +432,10 @@ class NODE_OT_qcycles_add(bpy.types.Operator):
     effect: bpy.props.StringProperty()
 
     @classmethod
+    def description(cls, context, properties):
+        return bpy.qcycles_nodes._node_tip(properties.package, properties.effect)
+
+    @classmethod
     def poll(cls, context):
         space = context.space_data
         return space and space.type == 'NODE_EDITOR' and space.tree_type in {

@@ -13,7 +13,7 @@ PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
-                      "node_trust_v1", "worker_warning_v1"})
+                      "node_trust_v1", "worker_warning_v1", "node_description_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -88,10 +88,28 @@ def _schedule_update():
         bpy.app.timers.register(_invalidate)
 
 
+def _description(text):
+    return (isinstance(text, str) and text.isprintable() and text == text.strip()
+            and 0 < len(text.encode("utf8")) <= 1024)
+
+
+def _node_tip(key, effect):
+    from bpy.app.translations import pgettext_tip
+    for package in _modules.values():
+        if package["key"] == key:
+            for node in package["nodes"]:
+                if node["id"] == effect:
+                    if "description" in node:
+                        return pgettext_tip(node["description"], "QX.Description." + key + "." + effect)
+                    return pgettext_tip(node["label"], "QX." + key)
+    return ""
+
+
 def _translations(data, key, tagline):
     """Only translate this package's existing display strings, never menu paths or host text."""
     catalog = data.pop("translations", {})
     _check(isinstance(catalog, dict), "translations")
+    descriptions = {"description:" + n["id"]: n for n in data["nodes"] if "description" in n}
     labels = {data["menu_label"]}
     if isinstance(tagline, str) and tagline:
         labels.add(tagline)
@@ -105,7 +123,11 @@ def _translations(data, key, tagline):
         _check(isinstance(entries, dict), "translation entries")
         messages = {}
         for label, value in entries.items():
-            if label.startswith("diagnostic:") and label not in labels:
+            if label in descriptions and label not in labels:
+                node = descriptions[label]
+                _check(_description(value), "invalid description translation")
+                messages["QX.Description." + key + "." + node["id"], node["description"]] = value
+            elif label.startswith("diagnostic:") and label not in labels:
                 source = label.removeprefix("diagnostic:")
                 _check(bool(re.fullmatch(r"[ -~]{1,255}", source)) and source == source.strip()
                        and isinstance(value, str) and value.isprintable() and 0 < len(value.encode()) <= 255,
@@ -333,9 +355,11 @@ def register_node_module(owner, filename):
     effects = {}
     for node in data["nodes"]:
         layout = "schema" if "schema" in node else "template"
-        _check(set(node) - {"submenu", "compute", "gpu_compositor", "gizmo", "preview"} == {"id", "label", layout}
+        _check(set(node) - {"description", "submenu", "compute", "gpu_compositor", "gizmo", "preview"} == {"id", "label", layout}
                and _identifier(node["id"]) and node["id"] not in effects, "node identity")
         _check(_label(node["label"]), "node label")
+        if "description" in node:
+            _check(_description(node["description"]), "node description")
         path = node.setdefault("submenu", [])
         _check(isinstance(path, list) and len(path) <= 4 and all(map(_label, path)), "relative submenu")
         code = ""
@@ -354,7 +378,8 @@ def register_node_module(owner, filename):
         else:
             _check(not {"compute", "gpu_compositor", "gizmo"}.intersection(node), "compositor-only declaration")
         effects[node["id"]] = (kind, _COMPUTE.get(node.get("compute"), 0),
-                              node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate", code)
+                              node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate", code,
+                               node.get("description", ""))
     key = ident + "@" + data["version"]
     messages = _translations(data, key, tagline)
     import bpy

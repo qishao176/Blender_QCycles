@@ -2889,13 +2889,29 @@ static ColorTheme4f node_header_color_get(const bNodeTree &ntree,
   return color_header;
 }
 
+static std::string node_header_description(const bNode &node)
+{
+  if (is_qx_extension(node)) {
+    const std::string key = nodes::qx::binding(node, "qx_package");
+    const std::string id = nodes::qx::binding(node, "qx_effect");
+    const nodes::qx::Effect *effect = nullptr;
+    bool program = false;
+    const auto module = nodes::qx::lookup(
+        key, id, program, STREQ(node.idname, "CompositorNodeQXExternal"), &effect);
+    if (module && !effect->description.empty() && nodes::qx::matches(node, *effect)) {
+      const std::string context = "QX.Description." + key + "." + id;
+      return CTX_TIP_(context.c_str(), effect->description.c_str());
+    }
+  }
+  return node.typeinfo->ui_description_fn ? TIP_(node.typeinfo->ui_description_fn(node)) :
+                                           TIP_(node.typeinfo->ui_description);
+}
+
 static void node_header_custom_tooltip(const bNodeTree &ntree, const bNode &node, ui::Button &but)
 {
   button_func_tooltip_custom_set_cpp(
       but, [&node, &ntree](bContext & /*C*/, ui::TooltipData &data) {
-        const std::string description = node.typeinfo->ui_description_fn ?
-                                            TIP_(node.typeinfo->ui_description_fn(node)) :
-                                            TIP_(node.typeinfo->ui_description);
+        const std::string description = node_header_description(node);
         const bool have_description = !description.empty();
         if (have_description) {
           tooltip_text_field_add(

@@ -128,6 +128,10 @@ def localized(keys, nodes):
         trust = "Node extensions are disabled. Enable Trust Node Extensions in Preferences"
         assert tr.pgettext_tip(trust, "QX") == ("节点扩展已关闭。请在偏好设置中开启“信任节点扩展”" if zh else trust)
         assert iface("Trust Node Extensions") == ("信任节点扩展" if zh else "Trust Node Extensions")
+        tip = space_node.NODE_OT_qcycles_add.description(
+            None, SimpleNamespace(package=keys["qx_image"], effect="gain"))
+        assert tip == ("调整线性 RGB 增益，保留透明度" if zh else "Scale linear RGB while preserving alpha"), tip
+        assert iface("Node Extensions") == ("节点扩展" if zh else "Node Extensions")
         warning = tr.pgettext_tip("INVALID_PROGRAM", "QX")
         assert warning == ("程序编译失败（INVALID_PROGRAM）" if zh else "INVALID_PROGRAM"), warning
 
@@ -162,6 +166,7 @@ def localized(keys, nodes):
     renamed.id_data.nodes.remove(renamed)
     owner = "bl_ext.user_default.qx_image"
     assert bpy.ops.preferences.addon_disable(module=owner) == {"FINISHED"}
+    assert bpy.qcycles_nodes._node_tip(key, "gain") == ""
     assert iface("Gain", "QX." + key + ".gain") == "Gain"
     assert iface("Channels", "QX." + key) == "Channels"
     assert iface("Depth Mix", "QX." + keys["qx_layers"]) == "深度混合"

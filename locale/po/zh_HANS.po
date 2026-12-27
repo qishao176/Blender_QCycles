@@ -167960,9 +167960,6 @@ msgstr "安装完成，尚未启用。请在偏好设置中开启“信任节点
 msgid "No node extensions installed"
 msgstr "尚未安装节点扩展"
 
-msgid "Applies to all files, independently of Auto Run Python Scripts"
-msgstr "对所有文件生效，与“自动运行 Python 脚本”相互独立"
-
 msgid "Selected packages are paused until node extensions are trusted"
 msgstr "已选插件已暂停，开启信任后恢复"
 
@@ -167971,9 +167968,6 @@ msgstr "未注册节点"
 
 msgid "Enable or disable installed node packages and inspect Worker diagnostics"
 msgstr "管理已安装的节点扩展，查看节点与计算进程诊断"
-
-msgid "QCycles Node Extensions"
-msgstr "QCycles 节点扩展"
 
 msgid "Node Extension"
 msgstr "节点扩展"
