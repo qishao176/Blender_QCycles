@@ -114,16 +114,23 @@ ccl_device_inline void sort_shadow_intersections(IntegratorShadowState state, ui
 ccl_device bool integrate_intersect_shadow_transparent(KernelGlobals kg,
                                                        IntegratorShadowState state,
                                                        const ccl_private Ray *ray,
-                                                       const uint visibility,
-                                                       const bool keep_opaque_reference)
+                                                       const uint visibility)
 {
   /* Limit the number hits to the max transparent bounces allowed and the size that we
    * have available in the integrator state. */
-  const uint max_transparent_hits = integrate_shadow_max_transparent_hits(kg, state);
+  /* An opaque scene still needs the any-hit filter to skip selected casters. Give
+   * that traversal no transparent bounces, including at nested dielectric boundaries. */
+  const uint max_transparent_hits = kernel_data.integrator.transparent_shadows ?
+                                        integrate_shadow_max_transparent_hits(kg, state) :
+                                        0;
   uint num_hits = 0;
   float3 throughput = one_float3();
+  const int rule = lpe_shadow_is_reference(kg, state) ?
+                       kernel_data.film.lpe_state_offset +
+                           INTEGRATOR_STATE(state, shadow_path, lpe_shadow_rule) :
+                       -1;
   scene_intersect_shadow_all(
-      kg, state, ray, visibility, max_transparent_hits, &num_hits, &throughput);
+      kg, state, ray, visibility, max_transparent_hits, rule, &num_hits, &throughput);
 
   const bool opaque_hit = is_zero(throughput);
 
@@ -131,8 +138,7 @@ ccl_device bool integrate_intersect_shadow_transparent(KernelGlobals kg,
    * intersections and shader evaluation.
    * The hypothesis here is that the majority of the shadow rays do not hit anything, and the
    * kernel is memory-bound. Try to avoid unnecessary access and writes to the global memory. */
-  /* The LPE reference records the incident light before an opaque caster blocks it. */
-  if (!isequal(throughput, one_float3()) && !(opaque_hit && keep_opaque_reference)) {
+  if (!isequal(throughput, one_float3())) {
     INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) *= throughput;
   }
 
@@ -153,54 +159,61 @@ ccl_device bool integrate_intersect_shadow_transparent(KernelGlobals kg,
 }
 #endif
 
-ccl_device uint64_t lpe_cast_shadow(KernelGlobals kg,
-                                IntegratorShadowState state,
-                                const ccl_private Ray *ray,
-                                const uint visibility)
+/* Capture the start of a matched camera shadow ray after light shader evaluation.
+ * A non-empty mask survives transparent hit pages and cache retries. The final intersection
+ * slot doubles as the ray origin's self ID and is overwritten by a full page. */
+ccl_device_inline bool lpe_shadow_begin(KernelGlobals kg,
+                                        IntegratorShadowState state,
+                                        const ccl_private Ray *ray)
 {
-  if (!kernel_data.film.lpe_shadow_count || INTEGRATOR_STATE(state, shadow_path, bounce) != 0 ||
+  if (INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask)) {
+    return true;
+  }
+  if (INTEGRATOR_STATE(state, shadow_path, lpe_reference_weight) == 0.0f ||
+      INTEGRATOR_STATE(state, shadow_path, bounce) != 0 ||
       (INTEGRATOR_STATE(state, shadow_path, flag) & PATH_RAY_SHADOW_FOR_AO))
-    return 0;
-  const float reference_weight = INTEGRATOR_STATE(state, shadow_path, lpe_reference_weight);
-  if (reference_weight == 0.0f) return 0;
-  /* Casters must be skipped in distance order. Opaque-shadow traversal may return
-   * any blocker, which would let a farther selected hit hide a nearer independent
-   * blocker when tmin advances. Shadow-visible objects carry both visibility bits. */
-  constexpr uint closest_shadow_mask = PATH_RAY_VISIBILITY_SHADOW_TRANSPARENT |
-                                       SHADOW_CATCHER_VISIBILITY_SHIFT(PATH_RAY_VISIBILITY_SHADOW_TRANSPARENT);
-  const uint probe_visibility = visibility & closest_shadow_mask;
-  uint64_t accepted = 0;
-  for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
+  {
+    return false;
+  }
+  uint64_t mask = 0;
+  for (int i = 0; i < kernel_data.film.lpe_state_count; ++i) {
     const ccl_global KernelLPEState *rule = &kernel_data_fetch(
         lpe_states, kernel_data.film.lpe_state_offset + i);
-    if (!lpe_shadow_rule_matches(kg, state, rule)) {
-      continue;
+    if (lpe_shadow_rule_matches(kg, state, rule)) {
+      mask |= uint64_t(1) << i;
     }
-    Ray probe = *ray;
-    /* A light with Cast Shadow disabled has an empty ray interval and is unoccluded. */
-    bool reference_visible = true;
-    /* Ignore only the selected caster for this visibility query. All other
-     * geometry and the real shadow path keep their original visibility. */
-    while (probe.tmin < probe.tmax) {
-      Intersection isect;
-      if (!scene_intersect(kg, &probe, probe_visibility, &isect)) {
-        break;
-      }
-      const int caster = rule->selector == 2 ?
-          (intersection_get_shader(kg, &isect) & SHADER_MASK) : isect.object;
-      /* Some closest-hit backends only skip the originating primitive. Match the shadow
-       * traversal's exclusion of the sampled emissive triangle at the far endpoint too. */
-      if (!intersection_skip_self_shadow(probe.self, isect.object, isect.prim) &&
-          !lpe_selection_contains(kg, rule->selection_offset, rule->selection_count, caster))
-      {
-        reference_visible = false;
-        break;
-      }
-      probe.tmin = intersection_t_offset(isect.t);
-    }
-    if (reference_visible) accepted |= uint64_t(1) << i;
   }
-  return accepted;
+  if (!mask) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_weight) = 0.0f;
+    return false;
+  }
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = mask;
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_shadow_rule) = -1;
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_incident) = INTEGRATOR_STATE(
+      state, shadow_path, throughput);
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_tmin) = ray->tmin;
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_self_object) = ray->self.object;
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_self_prim) = ray->self.prim;
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_rng_offset) = INTEGRATOR_STATE(
+      state, shadow_path, rng_offset);
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_transparent_bounce) = INTEGRATOR_STATE(
+      state, shadow_path, transparent_bounce);
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_bounds_bounce) = INTEGRATOR_STATE(
+      state, shadow_path, volume_bounds_bounce);
+  if (kernel_data.kernel_features & KERNEL_FEATURE_LPE_SHADOW_MEDIA) {
+    for (int i = 0; i < kernel_data.volume_stack_size; ++i) {
+      const int object = INTEGRATOR_STATE_ARRAY(state, shadow_medium_stack, i, object);
+      INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_medium_stack, i, lpe_object) = object;
+      if (object == OBJECT_NONE) {
+        break;
+      }
+      INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_medium_stack, i, lpe_shader) =
+          INTEGRATOR_STATE_ARRAY(state, shadow_medium_stack, i, shader);
+      INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_medium_stack, i, lpe_count) =
+          INTEGRATOR_STATE_ARRAY(state, shadow_medium_stack, i, count);
+    }
+  }
+  return true;
 }
 
 ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowState state)
@@ -213,28 +226,29 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowSt
   integrator_state_read_shadow_ray_self(state, &ray);
   /* Compute visibility. */
   const uint visibility = integrate_intersect_shadow_visibility(state);
-  const uint64_t reference = kernel_data.film.lpe_shadow_count ?
-      lpe_cast_shadow(kg, state, &ray, visibility) : 0;
-  if (kernel_data.film.lpe_shadow_count)
-    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = reference;
+  const bool observed = kernel_data.film.lpe_shadow_count && lpe_shadow_begin(kg, state, &ray);
   const uint32_t path_flag = INTEGRATOR_STATE(state, shadow_path, flag);
 
 #ifdef __TRANSPARENT_SHADOWS__
-  /* TODO: compile different kernels depending on this? Especially for OptiX
-   * conditional trace calls are bad. */
-  const bool opaque_hit = (kernel_data.integrator.transparent_shadows) ?
-                              integrate_intersect_shadow_transparent(kg, state, &ray, visibility,
-                                                                     reference != 0) :
+  /* References need the native any-hit filter to skip selected casters even in an
+   * entirely opaque scene. Real shadow rays keep the scene's usual traversal. */
+  const bool use_all_hits = kernel_data.integrator.transparent_shadows ||
+                            lpe_shadow_is_reference(kg, state);
+  const bool opaque_hit = use_all_hits ?
+                              integrate_intersect_shadow_transparent(kg, state, &ray, visibility) :
                               integrate_intersect_shadow_opaque(kg, state, &ray, visibility);
 #else
   const bool opaque_hit = integrate_intersect_shadow_opaque(kg, state, &ray, visibility);
 #endif
 
   if (opaque_hit) {
-    if (reference) {
-      INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_weight) *= -1.0f;
-      integrator_shadow_path_next(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW,
-                                   DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+    if (observed) {
+      /* Even a completely blocked ray needs a reference, or may itself be a reference.
+       * Shading applies the same light tint and schedules the next rule in both cases. */
+      INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = zero_spectrum();
+      INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
+      integrator_shadow_path_next(
+          state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
       return;
     }
     const Spectrum shadow_color = integrator_shadow_color(

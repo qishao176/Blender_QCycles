@@ -68,6 +68,8 @@ CCL_NAMESPACE_BEGIN
 /* Mutually exclusive with MNEE. Keep these independent of the shader node masks. */
 #define KERNEL_FEATURE_PHOTON_CAUSTICS (1ULL << 35ULL)
 #define KERNEL_FEATURE_LIGHT_TRACING (1ULL << 36ULL)
+#define KERNEL_FEATURE_LPE_SHADOW (1ULL << 37ULL)
+#define KERNEL_FEATURE_LPE_SHADOW_MEDIA (1ULL << 38ULL)
 #if !defined(__KERNEL_GPU__) || defined(__KERNEL_CUDA__) || defined(__KERNEL_OPTIX__)
 #  define __PHOTON_CAUSTICS__
 #endif

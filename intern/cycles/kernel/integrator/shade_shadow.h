@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "kernel/film/lpe.h"
 #include "kernel/integrator/nested_dielectrics.h"
 
 #include "kernel/integrator/guiding.h"
@@ -140,12 +141,12 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
 
   /* AO rays do not carry illumination-path matcher state. */
   const bool surface_event = !(shadow_sd->shader_flag & SD_HAS_ONLY_VOLUME) &&
-                             !(INTEGRATOR_STATE(state, shadow_path, flag) & PATH_RAY_SHADOW_FOR_AO);
+                             !(INTEGRATOR_STATE(state, shadow_path, flag) & PATH_RAY_SHADOW_FOR_AO) &&
+                             !lpe_shadow_is_reference(kg, state);
   if (surface_event && lpe_query_enabled(kg)) {
     query_shadow_transparent(kg, state, shadow_sd->object, shadow_sd->shader);
   }
-  else if (surface_event && kernel_data.film.lpe_state_count)
-  {
+  else if (surface_event && kernel_data.film.lpe_state_count) {
     INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_diffuse) = lpe_transition(
         kg,
         INTEGRATOR_STATE(state, shadow_path, lpe_diffuse),
@@ -297,6 +298,69 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_shadow(
 }
 #endif /* __TRANSPARENT_SHADOWS__ */
 
+/* The real path contributes to the film exactly once. For each selected caster group, replay
+ * from the same incident light with that group excluded, then accumulate R and R - A. Never
+ * divide out a material's transparency: a fully blocked channel may still have a lit reference. */
+ccl_device_inline void lpe_shadow_finish(KernelGlobals kg,
+                                         IntegratorShadowState state,
+                                         ccl_global float *ccl_restrict render_buffer,
+                                         Spectrum result)
+{
+  const int current = INTEGRATOR_STATE(state, shadow_path, lpe_shadow_rule);
+  /* Match the per-sample clamp used by film_write_direct_light before undoing NEE MIS. */
+  film_clamp_light(kg, &result, INTEGRATOR_STATE(state, shadow_path, bounce));
+  uint64_t pending = INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask);
+  if (current < 0) {
+    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_actual) = result;
+  }
+  else {
+    const ccl_global KernelLPEState *rule = &kernel_data_fetch(
+        lpe_states, kernel_data.film.lpe_state_offset + current);
+    const float weight = INTEGRATOR_STATE(state, shadow_path, lpe_reference_weight);
+    const Spectrum actual = INTEGRATOR_STATE(state, shadow_path, lpe_actual);
+    ccl_global float *buffer = film_pass_pixel_render_buffer_shadow(kg, state, render_buffer);
+    film_write_pass_spectrum(buffer + rule->events, result * weight);
+    film_write_pass_spectrum(buffer + rule->pass_offset, (result - actual) * weight);
+    pending &= ~(uint64_t(1) << current);
+    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = pending;
+    if (!pending) {
+      integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+      return;
+    }
+  }
+  const int next = uint(pending) ? count_trailing_zeros(uint(pending)) :
+                                   32 + count_trailing_zeros(uint(pending >> 32));
+  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_shadow_rule) = next;
+  INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = INTEGRATOR_STATE(
+      state, shadow_path, lpe_incident);
+  INTEGRATOR_STATE_WRITE(state, shadow_ray, tmin) = INTEGRATOR_STATE(state, shadow_path, lpe_tmin);
+  INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_isect, INTEGRATOR_SHADOW_ISECT_SIZE - 1, object) =
+      INTEGRATOR_STATE(state, shadow_path, lpe_self_object);
+  INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_isect, INTEGRATOR_SHADOW_ISECT_SIZE - 1, prim) =
+      INTEGRATOR_STATE(state, shadow_path, lpe_self_prim);
+  INTEGRATOR_STATE_WRITE(state, shadow_path, rng_offset) = INTEGRATOR_STATE(
+      state, shadow_path, lpe_rng_offset);
+  INTEGRATOR_STATE_WRITE(state, shadow_path, transparent_bounce) = INTEGRATOR_STATE(
+      state, shadow_path, lpe_transparent_bounce);
+  INTEGRATOR_STATE_WRITE(state, shadow_path, volume_bounds_bounce) = INTEGRATOR_STATE(
+      state, shadow_path, lpe_bounds_bounce);
+  if (kernel_data.kernel_features & KERNEL_FEATURE_LPE_SHADOW_MEDIA) {
+    for (int i = 0; i < kernel_data.volume_stack_size; ++i) {
+      const int object = INTEGRATOR_STATE_ARRAY(state, shadow_medium_stack, i, lpe_object);
+      INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_medium_stack, i, object) = object;
+      if (object == OBJECT_NONE) {
+        break;
+      }
+      INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_medium_stack, i, shader) =
+          INTEGRATOR_STATE_ARRAY(state, shadow_medium_stack, i, lpe_shader);
+      INTEGRATOR_STATE_ARRAY_WRITE(state, shadow_medium_stack, i, count) =
+          INTEGRATOR_STATE_ARRAY(state, shadow_medium_stack, i, lpe_count);
+    }
+  }
+  integrator_shadow_path_next(
+      state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
+}
+
 ccl_device void integrator_shade_shadow(KernelGlobals kg,
                                         IntegratorShadowState state,
                                         ccl_global float *ccl_restrict render_buffer)
@@ -309,47 +373,8 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
       path_flag,
       kernel_data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR);
   const bool apply_shadow_color = !is_zero(shadow_color);
-  if (kernel_data.film.lpe_shadow_count) {
-    const uint64_t reference = INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask);
-    const bool tinted_reference = apply_shadow_color && !(path_flag & PATH_RAY_SHADOW_FOR_AO) &&
-                                  INTEGRATOR_STATE(state, shadow_path, bounce) == 0;
-    const float weight = (reference || tinted_reference) ?
-                             INTEGRATOR_STATE(state, shadow_path, lpe_reference_weight) :
-                             0.0f;
-    if (weight != 0.0f) {
-      ccl_global float *buffer = film_pass_pixel_render_buffer_shadow(kg, state, render_buffer);
-      const Spectrum contribution = INTEGRATOR_STATE(state, shadow_path, throughput) * fabsf(weight);
-      for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
-        const ccl_global KernelLPEState *rule = &kernel_data_fetch(
-            lpe_states, kernel_data.film.lpe_state_offset + i);
-        if (!(reference & (uint64_t(1) << i))) {
-          if (tinted_reference && lpe_shadow_rule_matches(kg, state, rule)) {
-            /* A different caster still blocks the reference ray. The tint survives that
-             * occlusion in both renders and belongs only in the reference denominator. */
-            const Spectrum incident = INTEGRATOR_STATE(state, shadow_path, unshadowed_throughput);
-            film_write_pass_spectrum(buffer + rule->events, incident * shadow_color * fabsf(weight));
-          }
-          continue;
-        }
-        film_write_pass_spectrum(buffer + rule->events, contribution);
-        if (weight < 0) {
-          film_write_pass_spectrum(buffer + rule->pass_offset,
-                                   contribution * (one_spectrum() - shadow_color));
-        }
-      }
-      INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = 0;
-      INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_weight) = 0.0f;
-      if (weight < 0) {
-        if (!apply_shadow_color) {
-          integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
-          return;
-        }
-        /* Resume the same opaque-hit tinting path as a render without an LPE observer. */
-        INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = zero_spectrum();
-        INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
-      }
-    }
-  }
+  const bool observed = kernel_data.film.lpe_shadow_count &&
+                        INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask);
   const uint packed_num_hits = INTEGRATOR_STATE(state, shadow_path, packed_num_hits);
   bool opaque = false;
 
@@ -363,11 +388,15 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
   }
   opaque = (result == TRANSPARENT_SHADOW_EVAL_OPAQUE);
   if (opaque && !apply_shadow_color) {
+    /* The native path terminates here without writing to the film. A watched ray
+     * still needs to record the absence of a contribution and trace its references. */
+    if (observed) {
+      lpe_shadow_finish(kg, state, render_buffer, zero_spectrum());
+      return;
+    }
     integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
     return;
   }
-
-  kernel_assert(result == TRANSPARENT_SHADOW_EVAL_CONTINUE);
 #endif
 
   if (!opaque && shadow_intersections_has_remaining(packed_num_hits)) {
@@ -395,8 +424,19 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
     }
   }
 
-  guiding_record_direct_light(kg, state);
-  film_write_direct_light(kg, state, render_buffer);
+  /* A reference only measures the shadow. It must not train guiding or contribute
+   * to Combined, light groups, ordinary LPE routes, or any other native pass. */
+  if (!observed || (!lpe_shadow_is_reference(kg, state) &&
+                    (apply_shadow_color ||
+                     !is_zero(Spectrum(INTEGRATOR_STATE(state, shadow_path, throughput))))))
+  {
+    guiding_record_direct_light(kg, state);
+    film_write_direct_light(kg, state, render_buffer);
+  }
+  if (observed) {
+    lpe_shadow_finish(kg, state, render_buffer, INTEGRATOR_STATE(state, shadow_path, throughput));
+    return;
+  }
   integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
 }
 

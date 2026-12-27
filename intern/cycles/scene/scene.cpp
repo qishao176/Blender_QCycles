@@ -386,10 +386,7 @@ static const char *lpe_shadow_surface_error(const Scene &scene)
     const auto &shaders = geometry->get_used_shaders();
     for (size_t slot = 0; slot < shaders.size(); ++slot) {
       const auto *shader = static_cast<const Shader *>(shaders[slot]);
-      const bool transparent = (object->get_visibility() & PATH_RAY_VISIBILITY_SHADOW) &&
-                               shader->get_use_transparent_shadow() &&
-                               shader->has_surface_transparent;
-      if (!transparent && !shader->has_surface_bssrdf && !shader->has_volume) {
+      if (!shader->has_surface_bssrdf && !shader->has_volume) {
         continue;
       }
       if (geometry->is_mesh() && !static_cast<const Mesh *>(geometry)->has_face_with_shader(slot)) {
@@ -397,10 +394,6 @@ static const char *lpe_shadow_surface_error(const Scene &scene)
       }
       if (shader->has_volume) {
         return "LPE: Selected caster shadows currently require a scene without participating media";
-      }
-      if (transparent) {
-        return "LPE: Selected caster shadows currently require opaque shadow "
-               "surfaces; transparent shadow attribution is not supported";
       }
       return "LPE: Selected caster shadows do not yet support subsurface receivers";
     }
@@ -1286,6 +1279,11 @@ void Scene::update_kernel_features()
   }
 
   kernel_features |= film->get_kernel_features(this);
+  if ((kernel_features & KERNEL_FEATURE_LPE_SHADOW) &&
+      (kernel_features & KERNEL_FEATURE_NESTED_DIELECTRICS))
+  {
+    kernel_features |= KERNEL_FEATURE_LPE_SHADOW_MEDIA;
+  }
   kernel_features |= integrator->get_kernel_features();
   kernel_features |= camera->get_kernel_features();
 

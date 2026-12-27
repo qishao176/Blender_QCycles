@@ -8,23 +8,15 @@
 
 #include "kernel/film/write.h"
 #include "kernel/film/lpe_query.h"
+#include "kernel/film/lpe_selection.h"
 
 CCL_NAMESPACE_BEGIN
 
-ccl_device_inline bool lpe_selection_contains(KernelGlobals kg,
-                                              const int offset,
-                                              const int count,
-                                              const int value)
+ccl_device_inline bool lpe_shadow_is_reference(KernelGlobals kg, ConstIntegratorShadowState state)
 {
-  if (count < 0) {
-    return true;
-  }
-  for (int i = 0; i < count; i++) {
-    if (kernel_data_fetch(lpe_selections, offset + i) == value) {
-      return true;
-    }
-  }
-  return false;
+  return kernel_data.film.lpe_shadow_count &&
+         INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask) &&
+         INTEGRATOR_STATE(state, shadow_path, lpe_shadow_rule) >= 0;
 }
 
 ccl_device_inline bool lpe_shadow_rule_matches(KernelGlobals kg,

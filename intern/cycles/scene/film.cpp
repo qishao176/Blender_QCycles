@@ -1047,6 +1047,13 @@ uint64_t Film::get_kernel_features(const Scene *scene) const
   uint64_t kernel_features = lpe_states.empty() && photon_lpe_states.empty() ?
                                  0 :
                                  KERNEL_FEATURE_NODE_AOV;
+  for (const KernelLPEState &state : lpe_states) {
+    if (state.flags & LPE_SHADOW) {
+      /* Reference rays use native all-hit traversal even with opaque casters only. */
+      kernel_features |= KERNEL_FEATURE_LPE_SHADOW | KERNEL_FEATURE_TRANSPARENT;
+      break;
+    }
+  }
 
   for (const Pass *pass : scene->passes) {
     if (!pass->is_written()) {

@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run in a fresh Blender window with --factory-startup -P cycles_lpe_scene_switch.py.
 
-Append -- --dlss for OptiX progressive reconstruction. The test closes its own window.
+Append -- --dlss for OptiX progressive reconstruction. Add --transparent to keep a
+selected shadow pass active while replacing scenes. The test closes its own window.
 """
 import os
+from pathlib import Path
 import sys
 import time
 import traceback
@@ -21,6 +23,7 @@ sync_viewer = viewport.sync_viewer
 sync = engine.sync
 events = []
 synced = set()
+transparent = '--transparent' in sys.argv
 
 
 def track_reset(renderer, data, depsgraph):
@@ -72,11 +75,40 @@ def configure(scene):
         assert c.preview_denoiser == 'DLSS' and c.dlss_progressive
 
 
+def add_transparent_shadow():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from cycles_lpe_passes import item_input
+    from cycles_sss_passes import material
+    cube = next(obj for obj in bpy.context.scene.objects if obj.type == 'MESH')
+    light = next(obj for obj in bpy.context.scene.objects if obj.type == 'LIGHT')
+    cube.data.materials.clear()
+    cube.data.materials.append(material('Tint', 'ShaderNodeBsdfTransparent', (0.2, 0.5, 0.8))[0])
+    bpy.ops.mesh.primitive_plane_add(size=20, location=(0, 0, -1.2))
+    tree = bpy.data.node_groups.new('Shadow during undo', 'LPENodeTree')
+    source = tree.nodes.new('LPENodeLight')
+    caster = tree.nodes.new('LPENodeObject')
+    receiver = tree.nodes.new('LPENodeObject')
+    item_input(source).default_value = light
+    item_input(caster).default_value = cube
+    item_input(receiver).default_value = bpy.context.object
+    output = tree.nodes.new('LPENodeOutput')
+    output.output_mode = 'ALWAYS'
+    output.path_items.clear()
+    output.path_items.new('TintedShadow')
+    tree.links.new(source.outputs['Total Light'], caster.inputs['Light Path'])
+    tree.links.new(caster.outputs['Shadow'], receiver.inputs['Light Path'])
+    tree.links.new(receiver.outputs['Total Light'], item_input(output))
+    bpy.context.view_layer.lpe_node_tree = tree
+    assert tree.state_count == 1 and not tree.state_error, tree.state_error
+
+
 def exercise():
     # Undo replaces datablocks. Resolve them again after every event loop turn.
     name = bpy.context.scene.name
     for _ in range(4):
         assert bpy.context.scene.name == name
+        if transparent:
+            assert viewport.catalog(bpy.context).get('LPE_TintedShadow'), 'Missing resident shadow pass'
         assert bpy.ops.scene.new(type='EMPTY') == {'FINISHED'}
         configure(bpy.context.scene)
         other = bpy.context.scene.name
@@ -115,12 +147,18 @@ def exercise():
     assert bpy.ops.ed.undo() == {'FINISHED'}
     yield 'undo delete'
     assert bpy.context.scene.objects
+    if transparent:
+        assert viewport.catalog(bpy.context).get('LPE_TintedShadow'), 'Missing shadow pass after undo'
+        tree = bpy.context.view_layer.lpe_node_tree
+        assert tree.state_count == 1 and not tree.state_error, tree.state_error
     assert bpy.ops.ed.redo() == {'FINISHED'}
     yield 'redo delete'
     assert not bpy.context.scene.objects
 
 
 configure(bpy.context.scene)
+if transparent:
+    add_transparent_shadow()
 next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D').spaces.active.shading.type = 'RENDERED'
 steps = exercise()
 deadline = time.monotonic() + 60

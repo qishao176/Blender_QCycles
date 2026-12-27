@@ -21,6 +21,7 @@
 #pragma once
 
 #include "kernel/bvh/util.h"
+#include "kernel/film/lpe_selection.h"
 #include "kernel/globals.h"
 #include "kernel/integrator/state.h"
 #include "kernel/integrator/state_util.h"
@@ -92,6 +93,8 @@ BVH_SHADOW_ALL_PAYLOAD_SUBCLASS(BVHShadowAllPayload, BVHPayload)
 #endif
 
   IntegratorShadowState state;
+  /* Index in lpe_states for a caster-excluding reference ray, -1 for normal shadows. */
+  int lpe_rule;
 
   /* The maximum number of transparent intersections to consider: if there are more intersections
    * than this value, all light is considered blocked. */
@@ -223,6 +226,16 @@ ccl_device_forceinline bool bvh_shadow_all_anyhit_filter(
   payload.throughput = zero_float3();
   return false;
 #else
+  /* Skip selected casters before an opaque early-out or a transparent bounce is consumed.
+   * In particular, the actual ray may have stopped before any surfaces were recorded. */
+  if (payload.lpe_rule >= 0) {
+    const ccl_global KernelLPEState *rule = &kernel_data_fetch(lpe_states, payload.lpe_rule);
+    const int caster = rule->selector == 2 ? (intersection_get_shader(kg, &isect) & SHADER_MASK) :
+                                            isect.object;
+    if (lpe_selection_contains(kg, rule->selection_offset, rule->selection_count, caster)) {
+      return true;
+    }
+  }
   /* Detect if this surface has a shader with transparent shadows. */
   /* TODO: optimize so primitive visibility flag indicates if the primitive has a transparent
    * shadow shader? */

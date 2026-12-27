@@ -18,6 +18,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--device', choices=['CPU', 'CUDA', 'OPTIX'], default='CPU')
 parser.add_argument('--world', action='store_true')
 parser.add_argument('--sky', action='store_true', help='Use a spatially varying World shader')
+parser.add_argument('--transparent', action='store_true', help='Use two closed, tinted transparent casters')
 parser.add_argument('--check-disabled', action='store_true',
                     help='Check neutral shadows when explicit World sampling is disabled')
 args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
@@ -51,6 +52,11 @@ bpy.ops.mesh.primitive_plane_add(size=20)
 receiver = bpy.context.object
 receiver_material = material.copy()
 receiver.data.materials.append(receiver_material)
+if args.transparent:
+    material.name = 'Colored transparent shell'
+    transparent = material.node_tree.nodes.new('ShaderNodeBsdfTransparent')
+    transparent.inputs['Color'].default_value = (0.2, 0.5, 0.8, 1)
+    material.node_tree.links.new(transparent.outputs[0], output.inputs['Surface'])
 casters = []
 for x in (-0.7, 0.7):
     bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=0.8, location=(x, 0, 0.9))
@@ -85,6 +91,7 @@ if args.world:
         world.node_tree.links.new(sky.outputs[0], world.node_tree.nodes['Background'].inputs['Color'])
     bpy.context.view_layer.world_override = world
 output = tree.nodes.new('LPENodeOutput')
+output.path_items.clear()
 
 
 def select(objects, upstream):
@@ -114,9 +121,7 @@ for index, (name, socket) in enumerate((('Selected', single.outputs['Shadow']),
                                       ('Serial', serial.outputs['Shadow']),
                                       ('Duplicate', duplicate.outputs[0]))):
     node = select([receiver], socket)
-    if index:
-        output.path_items.new(name)
-    output.path_items[index].name = name
+    output.path_items.new(name)
     tree.links.new(node.outputs['Total Light'], item_input(output, index))
 material_caster = tree.nodes.new('LPENodeMaterial')
 item_input(material_caster).default_value = material
@@ -139,6 +144,8 @@ with tempfile.TemporaryDirectory() as temporary:
     passes = render(Path(temporary), 'shadow_union')
     reference = passes['LPE_Selected']
     assert reference.min() < 0.95 and reference.max() > 0.99, (reference.min(), reference.max())
+    if args.transparent:
+        assert np.max(reference[:, :, 2] - reference[:, :, 0]) > 0.05
     for name in ('Merged', 'Serial', 'Duplicate', 'MaterialCasters', 'MaterialReceiver', 'MaterialBoth'):
         close(passes['LPE_' + name], reference, 'Shadow caster union ' + name)
     if args.world:

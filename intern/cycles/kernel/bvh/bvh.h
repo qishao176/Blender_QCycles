@@ -117,6 +117,7 @@ ccl_device_intersect void scene_intersect_shadow_all(KernelGlobals kg,
                                                      const ccl_private Ray *ray,
                                                      const uint visibility,
                                                      const uint max_transparent_hits,
+                                                     const int lpe_rule,
                                                      ccl_private uint *num_recorded_hits,
                                                      ccl_private float3 *throughput)
 {
@@ -145,6 +146,7 @@ ccl_device_intersect void scene_intersect_shadow_all(KernelGlobals kg,
 
   payload.state = state;
   payload.max_transparent_hits = max_transparent_hits;
+  payload.lpe_rule = lpe_rule;
   payload.max_record_isect_t = ray->tmax;
 
 #  ifdef __EMBREE__

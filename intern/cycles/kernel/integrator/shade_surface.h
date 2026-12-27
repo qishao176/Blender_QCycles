@@ -331,8 +331,6 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
         state, path, lpe_weight);
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_light_object) = OBJECT_NONE;
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_receiver_object) = OBJECT_NONE;
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_reference_weight) = 0.0f;
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_reference_mask) = 0;
   }
 
 #if defined(__PATH_GUIDING__)

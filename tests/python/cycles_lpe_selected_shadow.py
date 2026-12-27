@@ -32,7 +32,7 @@ def check_disabled_sources(directory, scene, tree, source, caster_node, receiver
         close(passes['LPE_OtherDiffuse'], passes['Combined_Other'], name + ' independent light')
         return passes
 
-    # An unused shadow branch must not impose its opaque-scene requirement on the other light.
+    # Unused material slots and distant transparent surfaces must leave this shadow unchanged.
     bpy.ops.mesh.primitive_cube_add(size=1, location=(100, 100, 100))
     unused = bpy.context.object
     transparent = bpy.data.materials.new('Unused transparent material')
@@ -58,12 +58,9 @@ def check_disabled_sources(directory, scene, tree, source, caster_node, receiver
 
     unused.data.materials.append(transparent)
 
-    try:
-        bpy.ops.render.render()
-    except RuntimeError as error:
-        assert 'opaque shadow surfaces' in str(error), str(error)
-    else:
-        raise AssertionError('Active rules must reject transparent shadows on first render')
+    unrelated = render(directory, 'unrelated_transparent_caster')
+    for name in ('Combined', 'LPE_SelectedShadow', 'LPE_ShadowMask'):
+        close(unrelated[name], original_slot[name], 'Unrelated transparent surface preserves ' + name)
 
     # Total Lighting must bind to visible lamps, World emission, and sampled mesh lights.
     # Unassigned emissive slots cannot illuminate the scene either.

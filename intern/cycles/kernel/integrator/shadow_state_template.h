@@ -64,8 +64,19 @@ KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, lpe_glossy_weight, KERNEL_FEAT
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, lpe_weight, KERNEL_FEATURE_NODE_AOV)
 KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_light_object, KERNEL_FEATURE_NODE_AOV)
 KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_receiver_object, KERNEL_FEATURE_NODE_AOV)
-KERNEL_STRUCT_MEMBER(shadow_path, float, lpe_reference_weight, KERNEL_FEATURE_NODE_AOV)
-KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_reference_mask, KERNEL_FEATURE_NODE_AOV)
+KERNEL_STRUCT_MEMBER(shadow_path, float, lpe_reference_weight, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_reference_mask, KERNEL_FEATURE_LPE_SHADOW)
+/* Reuse one shadow path for the actual ray (-1), then each matching reference rule.
+ * Storage is independent of the number of rules and of Shadow Color / AO settings. */
+KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_shadow_rule, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, lpe_incident, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, lpe_actual, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, float, lpe_tmin, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_self_object, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_self_prim, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, lpe_rng_offset, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, lpe_transparent_bounce, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, uint16_t, lpe_bounds_bounce, KERNEL_FEATURE_LPE_SHADOW)
 /* Packed number of intersections found by ray-tracing, and on GPU also the resume hit index
  * and skip_volume flag for cache miss handling.
  * Note that this is the total number of intersections for the shadow ray.
@@ -143,6 +154,9 @@ KERNEL_STRUCT_BEGIN(shadow_medium_stack)
 KERNEL_STRUCT_ARRAY_MEMBER(shadow_medium_stack, int, object, KERNEL_FEATURE_NESTED_DIELECTRICS)
 KERNEL_STRUCT_ARRAY_MEMBER(shadow_medium_stack, int, shader, KERNEL_FEATURE_NESTED_DIELECTRICS)
 KERNEL_STRUCT_ARRAY_MEMBER(shadow_medium_stack, int, count, KERNEL_FEATURE_NESTED_DIELECTRICS)
+KERNEL_STRUCT_ARRAY_MEMBER(shadow_medium_stack, int, lpe_object, KERNEL_FEATURE_LPE_SHADOW_MEDIA)
+KERNEL_STRUCT_ARRAY_MEMBER(shadow_medium_stack, int, lpe_shader, KERNEL_FEATURE_LPE_SHADOW_MEDIA)
+KERNEL_STRUCT_ARRAY_MEMBER(shadow_medium_stack, int, lpe_count, KERNEL_FEATURE_LPE_SHADOW_MEDIA)
 KERNEL_STRUCT_END_ARRAY(shadow_medium_stack,
                         KERNEL_STRUCT_VOLUME_STACK_SIZE,
                         KERNEL_STRUCT_VOLUME_STACK_SIZE)

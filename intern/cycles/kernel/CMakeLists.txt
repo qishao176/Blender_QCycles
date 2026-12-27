@@ -183,6 +183,7 @@ set(SRC_KERNEL_FILM_HEADERS
   film/photon_merge.h
   film/light_passes.h
   film/lpe.h
+  film/lpe_selection.h
   film/read.h
   film/write.h
 )

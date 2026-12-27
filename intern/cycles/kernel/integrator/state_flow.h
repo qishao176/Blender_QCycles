@@ -126,6 +126,10 @@ ccl_device_forceinline IntegratorShadowState integrator_shadow_path_init(
   atomic_fetch_and_add_uint32(&kernel_integrator_state.queue_counter->num_queued[next_kernel], 1);
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, queued_kernel) = next_kernel;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, deep_surface_sample_idx) = 0xffffffffu;
+  if (kernel_data.film.lpe_shadow_count) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_reference_weight) = 0.0f;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_reference_mask) = 0;
+  }
 #  ifdef __GPU_PATH_GUIDING__
   if (kernel_data.kernel_features & KERNEL_FEATURE_GPU_PATH_GUIDING) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, gpu_guiding_bin) =
@@ -276,6 +280,10 @@ integrator_shadow_path_init(ccl_attr_maybe_unused KernelGlobals kg,
   IntegratorShadowState shadow_state = (is_ao) ? &state->ao : &state->shadow;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, queued_kernel) = next_kernel;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, deep_surface_sample_idx) = 0xffffffffu;
+  if (kernel_data.film.lpe_shadow_count) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_reference_weight) = 0.0f;
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_reference_mask) = 0;
+  }
 #  if defined(__PATH_GUIDING__)
   if ((kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING)) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, path_segment) = nullptr;

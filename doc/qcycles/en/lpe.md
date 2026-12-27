@@ -65,7 +65,16 @@ Multiple items on one selection node list alternatives. To require a path to go 
 
 - **Total Light** keeps all lighting that meets the upstream conditions. **Diffuse**, **SSS**, **Glossy**, **Transmission**, **Transparent** and **Volume** select diffuse, subsurface, glossy, refracted, straight-through transparent and volume events. Component sockets on a source select interactions on the light side. Use **Event** to test the entire path.
 - **Caustics** on Object or Material selects a casting interface. Output it directly for all receivers, or continue to a receiver. Use a detailed contribution query to match the entrance and exit interfaces of glass separately.
-- **Shadow** requires a preceding light or world and a following receiver. **Mask** and **Path Mask** output floating-point coverage, including influence seen in a mirror or through glass. A darker material need not have lower coverage. Keep a separate ID pass if you need object IDs.
+- **Shadow** requires a preceding light or world and a following receiver. The receiver's **Total Light** gives RGB visibility for direct light affected by the selected casters. Its **Mask** gives shadow strength, equal to one minus the average of the three visibility channels.
+- On ordinary paths, **Mask** and **Path Mask** output floating-point coverage, including influence seen in a mirror or through glass. A darker material need not have lower coverage. Keep a separate ID pass if you need object IDs.
+
+### Extracting transparent shadows
+
+Enable **Transparent Shadows** on the casting material. Use **Transparent BSDF** color or **Principled BSDF** Alpha to control straight-through transmission. For multiple layers, check the Cycles transparent bounce limit. Entering and leaving a closed mesh count as separate crossings. Use **Caustics** for light focused by refraction through glass.
+
+LPE evaluates the same direct light sample with and without the selected objects or materials casting shadows. All other casters remain in the reference. Each channel reports actual light divided by reference light, clamped to the range from 0 to 1. A channel returns 1 when another object already blocks all reference light. The reference contributes only to the selected shadow passes and adds no light to Combined or light groups.
+
+Each matching shadow rule needs its own reference ray. Select several casters in a single node if you only need their joint shadow. For a constant background, World or Total Lighting shadows can enable explicit environment sampling, which may change the noise pattern at finite sample counts. Setting World sampling to **None** disables World shadow extraction.
 
 ### Standard and Exact on the Object node
 
