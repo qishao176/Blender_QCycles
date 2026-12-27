@@ -434,14 +434,19 @@ class NODE_OT_qcycles_add(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         space = context.space_data
-        return space and space.type == 'NODE_EDITOR' and space.tree_type == 'GeometryNodeTree'
+        return space and space.type == 'NODE_EDITOR' and space.tree_type in {
+            'GeometryNodeTree', 'CompositorNodeTree'}
 
     def execute(self, context):
         space = context.space_data
         tree = space.edit_tree
         if not tree or not tree.is_editable:
             return {'CANCELLED'}
-        node = bpy.qcycles_nodes.new(tree, self.package, self.effect)
+        try:
+            node = bpy.qcycles_nodes.new(tree, self.package, self.effect)
+        except ValueError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
         for other in tree.nodes:
             other.select = other == node
         node.location = space.cursor_location
@@ -456,14 +461,44 @@ class NODE_OT_qcycles_add(bpy.types.Operator):
         return result
 
 
-class NODE_MT_qcycles(Menu):
-    bl_label = "QCycles Extensions"
+def _qcycles_menu(layout, key, path, label):
+    # Limit the context to this entry, including when search traverses the menu.
+    row = layout.row()
+    row.context_string_set("qx_path", "/".join([key, *path]))
+    row.menu("NODE_MT_qcycles", text=label, translate=False)
 
-    def draw(self, _context):
-        for package in bpy.qcycles_nodes.packages():
-            for node in package["nodes"]:
+
+def _qcycles_roots(layout, tree_type):
+    packages = list(bpy.qcycles_nodes._menus(tree_type))
+    if packages:
+        layout.separator()
+    for key, label, _nodes in packages:
+        _qcycles_menu(layout, key, [], label)
+
+
+class NODE_MT_qcycles(Menu):
+    bl_label = "Node Extension"
+
+    def draw(self, context):
+        key, *path = getattr(context, "qx_path", "").split("/")
+        seen = set()
+        for package, _label, nodes in bpy.qcycles_nodes._menus(context.space_data.tree_type):
+            if package != key:
+                continue
+            for node in nodes:
+                sub = node["submenu"]
+                if sub[:len(path)] != path:
+                    continue
+                if len(sub) > len(path):
+                    label = sub[len(path)]
+                    if label not in seen:
+                        _qcycles_menu(self.layout, key, [*path, label], label)
+                        seen.add(label)
+                    continue
                 op = self.layout.operator("node.qcycles_add", text=node["label"], translate=False)
-                op.package, op.effect = package["key"], node["id"]
+                op.package, op.effect = key, node["id"]
+
+
 class NODE_MT_add(node_add_menu.AddNodeMenu):
     bl_space_type = 'NODE_EDITOR'
     bl_label = "Add"
@@ -485,10 +520,10 @@ class NODE_MT_add(node_add_menu.AddNodeMenu):
         snode = context.space_data
         if snode.tree_type == 'GeometryNodeTree':
             layout.menu_contents("NODE_MT_geometry_node_add_all")
-            if bpy.qcycles_nodes.packages():
-                layout.menu("NODE_MT_qcycles")
+            _qcycles_roots(layout, snode.tree_type)
         elif snode.tree_type == 'CompositorNodeTree':
             layout.menu_contents("NODE_MT_compositor_node_add_all")
+            _qcycles_roots(layout, snode.tree_type)
         elif snode.tree_type == 'ShaderNodeTree':
             layout.menu_contents("NODE_MT_shader_node_add_all")
         elif snode.tree_type == 'TextureNodeTree':

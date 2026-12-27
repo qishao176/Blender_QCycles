@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Host-owned registration for QCycles Point extensions. Never import package code here."""
+"""Host-owned registration for QCycles geometry and compositor extensions. Never import package code here."""
 
 import _bpy
 import json
@@ -11,6 +11,32 @@ import sys
 
 PROTOCOL = 1
 _modules = {}
+_TEMPLATES = {
+    # Wire template index, native tree, permanent node type.
+    "point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "point_text": (1, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "color": (2, "CompositorNodeTree", "CompositorNodeQXExternal"),
+}
+
+
+TEMPLATES = frozenset(_TEMPLATES)
+
+
+def _label(value):
+    return (isinstance(value, str) and value.isprintable() and value == value.strip()
+            and value not in {".", ".."} and not set(value).intersection("/\\")
+            and 0 < len(value.encode()) < 64)
+
+
+def _package_name(root, ident):
+    import tomllib
+    path = root / "blender_manifest.toml"
+    if path.is_file() and path.resolve().parent == root and path.stat().st_size <= 65536:
+        with path.open("rb") as manifest:
+            name = tomllib.load(manifest).get("name")
+            if _label(name):
+                return name
+    return ident
 
 
 def _check(ok, detail):
@@ -35,8 +61,8 @@ def _unique(pairs):
 def _invalidate():
     import bpy
     for tree in bpy.data.node_groups:
-        if tree.bl_idname == "GeometryNodeTree" and any(
-                n.bl_idname == "GeometryNodeQXExternal" for n in tree.nodes):
+        if tree.bl_idname in {"GeometryNodeTree", "CompositorNodeTree"} and any(
+                n.bl_idname in {"GeometryNodeQXExternal", "CompositorNodeQXExternal"} for n in tree.nodes):
             tree.update_tag()
 
 
@@ -53,7 +79,7 @@ def register_node_module(owner, filename):
     descriptor = (root / "nodes.json").resolve(strict=True)
     _check(descriptor.parent == root and descriptor.stat().st_size <= 32768, "invalid manifest")
     data = json.loads(descriptor.read_text("utf8"), object_pairs_hook=_unique)
-    _check(set(data) == {"id", "version", "protocol", "platform", "worker",
+    _check(set(data) - {"menu_label"} == {"id", "version", "protocol", "platform", "worker",
                          "dependencies", "nodes", "timeout_ms", "budget_mb"}, "descriptor fields")
     _check(type(data["protocol"]) is int and data["protocol"] == PROTOCOL, "UNSUPPORTED_PROTOCOL")
     _check(sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
@@ -76,13 +102,17 @@ def register_node_module(owner, filename):
             _check(entry.is_relative_to(dep) and entry.is_dir(), "missing dependency " + name)
     _check(type(data["timeout_ms"]) is int and type(data["budget_mb"]) is int, "limits")
     _check(isinstance(data["nodes"], list) and 1 <= len(data["nodes"]) <= 64, "nodes")
+    data.setdefault("menu_label", _package_name(root, ident))
+    _check(_label(data["menu_label"]), "package menu label")
     effects = {}
     for node in data["nodes"]:
-        _check(set(node) == {"id", "label", "template"} and _identifier(node["id"]), "node identity")
-        _check(node["id"] not in effects and node["template"] in {"point", "point_text"}, "node template")
-        _check(isinstance(node["label"], str) and node["label"].isprintable()
-               and 0 < len(node["label"].encode()) < 64, "label")
-        effects[node["id"]] = int(node["template"] == "point_text")
+        _check(set(node) - {"submenu"} == {"id", "label", "template"} and _identifier(node["id"]), "node identity")
+        _check(node["id"] not in effects and node["template"] in _TEMPLATES, "node template")
+        _check(_label(node["label"]), "node label")
+        path = node.setdefault("submenu", [])
+        _check(isinstance(path, list) and len(path) <= 4 and all(map(_label, path)), "relative submenu")
+        kind, node["tree"], _ = _TEMPLATES[node["template"]]
+        effects[node["id"]] = kind
     key = ident + "@" + data["version"]
     _check(_bpy._qx_install(key, str(exe), str(dep), list(effects.items()),
                             data["timeout_ms"], data["budget_mb"]), "registration or limits")
@@ -109,6 +139,14 @@ def packages():
     return tuple(deepcopy(v) for v in _modules.values())
 
 
+def _menus(tree_type):
+    """Only host-owned package roots. Each subtree is filtered for the active editor."""
+    for data in packages():
+        nodes = [node for node in data["nodes"] if node["tree"] == tree_type]
+        if nodes:
+            yield data["key"], data["menu_label"], nodes
+
+
 def status(key):
     return _bpy._qx_status(key)
 
@@ -118,11 +156,11 @@ def cancel(key):
 
 
 def new(tree, key, effect):
-    _check(tree.bl_idname == "GeometryNodeTree", "expected Geometry Nodes")
     spec = next((n for d in _modules.values() if d["key"] == key
                  for n in d["nodes"] if n["id"] == effect), None)
     _check(spec, "unregistered node")
-    node = tree.nodes.new("GeometryNodeQXExternal")
+    _check(tree.bl_idname == spec["tree"], "wrong editor for this template")
+    node = tree.nodes.new(_TEMPLATES[spec["template"]][2])
     try:
         node["qx_package"] = key
         node["qx_effect"] = effect

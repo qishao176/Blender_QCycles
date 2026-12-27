@@ -2483,11 +2483,19 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
         for package in packages:
             box = self.layout.box()
             info = bpy.qcycles_nodes.status(package["key"])
+            box.label(text=package["menu_label"], icon='PLUGIN', translate=False)
             box.label(text=package["key"] + "   PID " + str(info["pid"]), translate=False)
-            box.label(text=", ".join(n["label"] for n in package["nodes"]), translate=False)
+            for node in package["nodes"]:
+                editor = "Geometry" if node["tree"] == "GeometryNodeTree" else "Compositor"
+                path = " / ".join([*node["submenu"], node["label"]])
+                box.label(text=f"{editor}   {path}   ({node['template']})", translate=False)
             box.label(text="Dependencies " + str(package["dependencies"]), translate=False)
             box.label(text="Generation {}   Requests {}   Last batch {} B".format(
                 info["generation"], info["requests"], info["bytes"]), translate=False)
+            if info["width"]:
+                backend = "GPU staging" if info["gpu_staging"] else "CPU"
+                box.label(text="{}   {} × {}   {}".format(
+                    info["shape"], info["width"], info["height"], backend), translate=False)
             box.label(text=info["message"] or "Idle", translate=False)
 
 
