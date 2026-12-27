@@ -2,9 +2,14 @@
 /* Standalone reference peer. Build fault injection into the test package only. */
 #include "QX_wire.hh"
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <windows.h>
+
+#ifdef QX_IMAGE
+#  include "gpu_gain.hh"
+#endif
 
 #ifdef QX_WRANGLE
 #  include "../../tools/qcycles_nodes/wrangle.hh"
@@ -110,7 +115,8 @@ static void process(const Task &t, Reply &r)
     r.status = Unsupported;
     return;
   }
-  const bool image = t.header.opcode == ColorBatch;
+  const bool gpu = t.header.opcode == ColorBatchGPU;
+  const bool image = gpu || t.header.opcode == ColorBatch;
   if (image && (!t.header.reserved || !t.reserved ||
                 uint64_t(t.header.reserved) * t.reserved != t.count ||
                 (t.column && t.count != 1) || t.source_size != 0))
@@ -145,7 +151,23 @@ static void process(const Task &t, Reply &r)
   else if (image) {
 #if defined(QX_IMAGE)
     const bool invert = strcmp(t.effect, "invert_rgb") == 0;
-    if (!invert && strcmp(t.effect, "gain") != 0) {
+    const bool hardware = strcmp(t.effect, "gpu_gain") == 0;
+    if (gpu) {
+      static gain::Device device;
+      r.status = hardware ? device.execute(t, src, dst) : Unsupported;
+    }
+    else if (strcmp(t.effect, "marker") == 0) {
+      /* A one-pixel marker at an offset from image center, in local pixel coordinates. */
+      const auto width = t.header.reserved;
+      const auto height = t.reserved;
+      memcpy(dst, src, r.bytes);
+      const double x = std::floor(t.offset[1] + double(width / 2) + 0.5);
+      const double y = std::floor(t.offset[2] + double(height / 2) + 0.5);
+      if (x >= 0 && x < width && y >= 0 && y < height) {
+        dst[(size_t(y) * width + size_t(x)) * 4] += t.offset[0];
+      }
+    }
+    else if (!invert && !hardware && strcmp(t.effect, "gain") != 0) {
       r.status = Unsupported;
     }
     else {
@@ -160,8 +182,26 @@ static void process(const Task &t, Reply &r)
     }
 #elif defined(QX_FAULTS)
     memcpy(dst, src, r.bytes);
-    const std::string effect = std::string(t.effect).substr(6);
-    if (effect == "shape") {
+    const std::string id(t.effect);
+    const std::string effect = id.substr(6);
+    if (gpu) {
+      /* Poisoned bytes must not survive a CPU fallback. */
+      memset(dst, 0xff, r.bytes);
+      if (id == "gpu_timeout") {
+        Sleep(INFINITE);
+      }
+      if (id == "gpu_crash") {
+        ExitProcess(92);
+      }
+      if (id == "gpu_late") {
+        --r.header.generation;
+      }
+      if (id == "gpu_overrun") {
+        reinterpret_cast<uint8_t *>(dst)[r.bytes] = 0;
+      }
+      r.status = id == "fallback_unsupported" ? Unsupported : GpuOom;
+    }
+    else if (effect == "shape") {
       r.format = t.column ? ImageRGBA : SingleRGBA;
     }
     else if (effect == "width") {
@@ -220,6 +260,11 @@ static void process(const Task &t, Reply &r)
     }
 #endif
   }
+  if (gpu && (r.status == Unsupported || r.status == GpuOom) &&
+      strcmp(t.effect, "bad_gpu_layout") != 0)
+  {
+    r.bytes = r.count = r.stride = r.access = r.format = 0;
+  }
   if (src) {
     UnmapViewOfFile(src);
   }
@@ -255,7 +300,8 @@ int wmain(int argc, wchar_t **argv)
     if (!generation && task->header.opcode == Hello) {
       generation = task->header.generation;
     }
-    else if (generation && task->header.generation == generation && (task->header.opcode == Execute || task->header.opcode == ColorBatch))
+    else if (generation && task->header.generation == generation && (task->header.opcode == Execute || task->header.opcode == ColorBatch ||
+              task->header.opcode == ColorBatchGPU))
     {
       try {
         process(*task, r);

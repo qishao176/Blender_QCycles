@@ -374,6 +374,12 @@ def validation():
                     *(dict(nodes=[dict(spec["nodes"][0], submenu=path)])
                       for path in ([".."], [""], "root", ["a"] * 5, ["/"], ["a\\b"])),
                     dict(nodes=[dict(spec["nodes"][0], root=True)]),
+                    *(dict(nodes=[dict(spec["nodes"][0], **options)]) for options in (
+                        dict(compute="gpu"), dict(gizmo="translate"), dict(template="color"),
+                        dict(template="color", compute="cpu"),
+                        dict(template="color", compute="maybe", gpu_compositor="stage"),
+                        dict(template="color", compute="cpu", gpu_compositor="always"),
+                        dict(template="color", compute="cpu", gpu_compositor="stage", gizmo="draw"))),
                     dict(extra="unrecognized"), dict(nodes=[dict(spec["nodes"][0], template="bad")])):
         (root / "nodes.json").write_text(json.dumps(spec | changes))
         try:
@@ -596,7 +602,7 @@ def compositor(device):
 
     space_node._qcycles_roots(Layout(), "CompositorNodeTree")
     assert events == ["separator", ("QCycles Color", key), ("QCycles qx_fault", B)], events
-    for path, expected in (("", ["Gain", ("Channels", key + "/Channels")]),
+    for path, expected in (("", ["Gain", ("Channels", key + "/Channels"), "Pixel Marker", "GPU Gain"]),
                            ("/Channels", [("RGB", key + "/Channels/RGB")]),
                            ("/Channels/RGB", ["Invert RGB"]), ("/..", [])):
         events.clear()
@@ -629,7 +635,8 @@ def compositor(device):
     gain.name = "Gain"
     area.type = 'VIEW_3D'
     assert gain.bl_idname == "CompositorNodeQXExternal"
-    assert [i.type for i in gain.inputs] == ['RGBA', 'VALUE']
+    assert [i.type for i in gain.inputs if i.enabled] == ['RGBA', 'VALUE']
+    assert not gain.qx_translate
     assert gain.outputs[0].type == 'RGBA'
     try:
         api.new(tree, B, "recover")
@@ -681,8 +688,10 @@ def compositor(device):
         scene.render.engine = Pixels.bl_idname
         data = render("constant")
         assert api.status(key)["bytes"] == 32 and api.status(key)["shape"] == "Single"
-        assert [socket.inferred_structure_type for socket in gain.inputs] == ["SINGLE", "SINGLE"]
+        assert [socket.inferred_structure_type for socket in gain.inputs if socket.enabled] == ["SINGLE", "SINGLE"]
         assert data[:4] == data[-4:] == (0.25, 0.5, 0.75, 1.0)
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name("test_curve.py")))["run"](tree, gain, render)
         tree.links.new(layers.outputs["Image"], gain.inputs["Image"])
         data = render("pixels")
         status = api.status(key)
@@ -690,6 +699,8 @@ def compositor(device):
         assert (status["width"], status["height"]) == (32, 16)
         assert status["gpu_staging"] == (device == "GPU"), status
         assert data[:4] == (0, 0.5, 0.25, 0.5) and data[-4:] == (511 / 512, 0.5, 0.25, 0.5)
+        policy = runpy.run_path(str(Path(__file__).with_name("test_compositor_policy.py")))
+        policy["run"](tree, device, key, B, layers, out, gain, render)
         pid = api.status(key)["pid"]
         source = tree.nodes.new("CompositorNodeImage")
         tree.links.new(source.outputs[0], gain.inputs[0])
@@ -757,6 +768,10 @@ def compositor(device):
     gain = tree.nodes["Gain"]
     assert gain.inputs[1].default_value == 2 and gain.inputs[0].is_linked and gain.outputs[0].is_linked
     assert gain["qx_package"] == key and gain["qx_effect"] == "gain"
+    marker = tree.nodes["Marker"]
+    assert marker.qx_translate and marker.inputs[0].is_linked
+    assert all(marker.inputs[s].enabled for s in ("X", "Y"))
+    assert tuple(marker.inputs[s].default_value for s in ("X", "Y")) == (3, -2)
     assert bpy.ops.preferences.addon_enable(module=owner) == {'FINISHED'}
     log(device, "compositor PASS")
 

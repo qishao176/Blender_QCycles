@@ -19,6 +19,8 @@ def register():
     required = REQUIRED_TEMPLATES
     if not required.issubset(getattr(api, "TEMPLATES", ())):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles node template unavailable")
+    if "color" in required and not {"color_device_v1", "translate_v1"}.issubset(getattr(api, "FEATURES", ())):
+        raise RuntimeError("UNSUPPORTED_HOST: missing color capabilities")
     api.register_node_module(__name__, __file__)
 
 
@@ -46,9 +48,11 @@ platforms = ["windows-x64"]
                 nodes=[dict(id=name, label=name.replace("_", " ").title(), template="point_text" if ident == "qx_wrangle" else "point")
                        for name in names])
     if ident == "qx_image":
-        spec.update(menu_label="QCycles Color", budget_mb=512)
+        spec.update(menu_label="QCycles Color", budget_mb=512, timeout_ms=4000)
         for node in spec["nodes"]:
-            node["template"] = "color"
+            node.update(template="color", compute="cpu", gpu_compositor="stage")
+        spec["nodes"][2].update(gizmo="translate", label="Pixel Marker")
+        spec["nodes"][3].update(compute="prefer_gpu", label="GPU Gain")
         spec["nodes"][1]["label"] = "Invert RGB"
         spec["nodes"][1]["submenu"] = ["Channels", "RGB"]
     if ident == "qx_wrangle":
@@ -56,7 +60,13 @@ platforms = ["windows-x64"]
     if ident == "qx_demo":
         spec["nodes"][2]["submenu"] = ["Attributes"]
     if ident == "qx_fault":
-        spec["nodes"].extend(dict(id="image_" + name, label="Image " + name, template="color")
+        for effect in ("fallback_oom", "fallback_unsupported", "strict_oom", "reject_device",
+                       "bad_gpu_layout", "gpu_crash", "gpu_late", "gpu_overrun", "gpu_timeout"):
+            compute = {"strict_oom": "gpu", "reject_device": "cpu"}.get(effect, "prefer_gpu")
+            spec["nodes"].append(dict(id=effect, label=effect, template="color", compute=compute,
+                                      gpu_compositor="reject" if effect == "reject_device" else "stage"))
+        spec["nodes"].extend(dict(id="image_" + name, label="Image " + name, template="color",
+                                  compute="cpu", gpu_compositor="stage")
                              for name in ("gpu_oom", "cpu_oom", "stride", "overflow", "crash",
                                           "format", "count", "nan", "overrun", "shape", "width"))
     exe = out / (ident + ".exe")
@@ -77,5 +87,5 @@ build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
 build("qx_fault", "recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "
       "offset size count stride overflow access format malformed status nan wrong_version truncated oversize overrun map_fail".split(), ["/DQX_FAULTS"])
 
-build("qx_image", ["gain", "invert_rgb"], ["/DQX_IMAGE"])
+build("qx_image", ["gain", "invert_rgb", "marker", "gpu_gain"], ["/DQX_IMAGE"])
 build("qx_wrangle", ["point_wrangle"], ["/DQX_WRANGLE"])
