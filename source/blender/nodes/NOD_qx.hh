@@ -39,9 +39,11 @@ struct Effect {
   std::string schema;
   std::vector<Port> ports;
   std::vector<qx_wire::SocketPlane> layout;
+  bool preview = false, triangles = false;
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
+  bool preview_ready = false;
   uint64_t input_maps = 0, input_hits = 0, output_maps = 0, idle_bytes = 0;
   uint64_t input_bytes_total = 0, output_bytes_total = 0;
   uint64_t allocation_ns = 0, packing_ns = 0, exchange_ns = 0, validation_ns = 0;
@@ -98,7 +100,16 @@ struct Plan {
   bool add(uint32_t shape, uint64_t count, bool needed);
   bool reserve(const Module &module, Reservation &reservation, bool gpu = false) const;
 };
+struct Preview {
+  uint64_t session = 0, tick = 0;
+};
+uint64_t preview_tick(
+    const std::string &key, uint64_t session, int object, int modifier, const std::string &name);
+Preview preview_for(const Module &module, int object, int modifier, const bNode &node);
 struct Batch {
+  Preview preview;
+  const int *triangles = nullptr;
+  uint64_t triangle_count = 0;
   const Plan *plan = nullptr;
   uint64_t count;
   const float *data; /* Packed xyz, RGBA or MeshBatch columns. */

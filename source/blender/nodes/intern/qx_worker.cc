@@ -258,6 +258,13 @@ struct Package {
   std::atomic<uint64_t> epoch{1}, live_bytes{0};
   std::atomic<bool> retired{false};
   std::timed_mutex lane;
+  /* Session identity is never taken from serialized node properties. */
+  Preview preview;
+  int object = 0, modifier = 0;
+  std::string node_name;
+  uint64_t preview_generation = 0;
+  std::string preview_failure;
+  int node_id = 0;
   std::mutex diagnostics;
   Status info;
 #ifdef _WIN32
@@ -311,7 +318,7 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     }
     pending = 3;
   }
-  else if (line != (compositor ? "1C" : "1G")) {
+  else if (compositor ? line != "1C" : (line != "1G" && line != "1P" && line != "1T")) {
     return false;
   }
   std::map<std::string, size_t> inputs;
@@ -557,6 +564,21 @@ bool install(std::string key,
     if (!effect.schema.empty() && !parse_schema(effect.schema, effect.compositor, effect.ports)) {
       return false;
     }
+    effect.triangles = effect.schema.starts_with("1T\n");
+    effect.preview = effect.triangles || effect.schema.starts_with("1P\n");
+    if (effect.preview) {
+      int meshes = 0, outputs = 0;
+      for (const Port &port : effect.ports) {
+        meshes += !port.output && port.type == Positions;
+        outputs += port.output;
+        if (port.type == Private || (port.output && port.type != Positions)) {
+          return false;
+        }
+      }
+      if (meshes != 1 || outputs != 1) {
+        return false;
+      }
+    }
     effect.layout.reserve(effect.ports.size());
     for (const Port &port : effect.ports) {
       SocketPlane plane{};
@@ -608,13 +630,74 @@ void remove(const std::string &key)
   p->child.reset();
 #endif
 }
+uint64_t preview_tick(const std::string &key,
+                      const uint64_t session,
+                      const int object,
+                      const int modifier,
+                      const std::string &name)
+{
+  static std::atomic<uint64_t> serial{0};
+  const Module p = find_module(key);
+  if (!p || !object || !modifier || name.empty()) {
+    return 0;
+  }
+  std::lock_guard guard(registry_lock);
+  if (p->retired || p->preview.session != session) {
+    return 0;
+  }
+  if (!session) {
+    p->object = object;
+    p->modifier = modifier;
+    p->node_name = name;
+    p->preview = {++serial, 0};
+    p->preview_generation = 0;
+    p->preview_failure.clear();
+    p->node_id = 0;
+  }
+  if (p->object != object || p->modifier != modifier || p->node_name != name) {
+    return 0;
+  }
+  p->info.preview_ready = false;
+  ++p->preview.tick;
+  return p->preview.session;
+}
+
+Preview preview_for(const Module &p, const int object, const int modifier, const bNode &node)
+{
+  std::lock_guard guard(registry_lock);
+  if (!p->preview.session || p->object != object || p->modifier != modifier ||
+      p->node_name != node.name || (p->node_id && p->node_id != node.identifier))
+  {
+    return {};
+  }
+  p->node_id = node.identifier;
+  return p->preview;
+}
+
 void cancel(const std::string &key)
 {
   if (auto p = find_module(key)) {
-    std::lock_guard lock(registry_lock);
-    ++p->epoch;
+    bool live;
+    {
+      std::lock_guard guard(registry_lock);
+      ++p->epoch;
+      live = p->preview.session != 0;
+      p->preview = {};
+      p->info.preview_ready = false;
 #ifdef _WIN32
-    p->idle.release();
+      p->idle.release();
+#endif
+    }
+#ifdef _WIN32
+    /* Revoke before taking the lane. Never wait for Child::on_exit under registry_lock. */
+    if (live) {
+      std::lock_guard lane(p->lane);
+      p->child.reset();
+      std::lock_guard guard(p->diagnostics);
+      p->info.pid = 0;
+    }
+#else
+    (void)live;
 #endif
   }
 }
@@ -1052,6 +1135,9 @@ static std::string attempt(const Module &p,
     p->child.reset();
     {
       std::lock_guard lock(registry_lock);
+      if (b.preview.session && b.preview.session == p->preview.session) {
+        p->preview_failure = reason;
+      }
       p->idle.release();
     }
     std::lock_guard guard(p->diagnostics);
@@ -1108,6 +1194,20 @@ static std::string attempt(const Module &p,
   if (p->child && WaitForSingleObject(p->child->process.h, 0) == WAIT_OBJECT_0) {
     p->child.reset();
   }
+  if (b.preview.session) {
+    std::lock_guard guard(registry_lock);
+    if (p->preview.session != b.preview.session || p->preview.tick != b.preview.tick) {
+      return reject("PREVIEW_CANCELLED");
+    }
+    p->info.preview_ready = false;
+    /* A depsgraph update between timer pulses may have already reported a solver error. */
+    if (!p->preview_failure.empty()) {
+      return p->preview_failure;
+    }
+    if (p->preview_generation && (!p->child || p->preview_generation != p->child->generation)) {
+      return reject("PREVIEW_WORKER_EXIT");
+    }
+  }
   auto slot = std::move(lease.input);
   const bool hit = slot && p->child && slot->matches(b, input_bytes, epoch, p->child->generation);
   if (!hit) {
@@ -1125,6 +1225,14 @@ static std::string attempt(const Module &p,
   const auto allocated = Clock::now();
   if (b.plan) {
     const Plan &plan = *b.plan;
+    if (b.triangle_count) {
+      if (!b.triangles || b.triangle_count > input_bytes / 12) {
+        return reject("BAD_TRIANGLES");
+      }
+      memcpy(static_cast<char *>(input.data) + input_bytes - b.triangle_count * 12,
+             b.triangles,
+             b.triangle_count * 12);
+    }
     memcpy(input.data, plan.planes.data(), plan.planes.size() * sizeof(SocketPlane));
     for (size_t i = 0; i < plan.planes.size(); i++) {
       const SocketPlane &plane = plan.planes[i];
@@ -1257,6 +1365,9 @@ static std::string attempt(const Module &p,
   if (!task.input || !task.output) {
     return fail("MAPPING_FAILED");
   }
+  task.session = b.preview.session;
+  task.tick = b.preview.tick;
+  task.triangles = b.triangle_count;
   task.count = b.count;
   task.column = b.plan   ? uint32_t(b.plan->planes.size()) :
                 b.layers ? b.layers->singles :
@@ -1350,6 +1461,13 @@ static std::string attempt(const Module &p,
     if (!current(p, epoch)) {
       return "CANCELLED";
     }
+    if (b.preview.session) {
+      if (p->preview.session != b.preview.session || p->preview.tick != b.preview.tick) {
+        return "PREVIEW_CANCELLED";
+      }
+      p->preview_generation = p->child->generation;
+      p->info.preview_ready = true;
+    }
     if (WaitForSingleObject(p->child->process.h, 0) == WAIT_TIMEOUT) {
       slot->bytes = input_bytes;
       slot->generation = p->child->generation;
@@ -1373,6 +1491,14 @@ static std::string attempt(const Module &p,
   p->info.validation_ns += std::chrono::duration_cast<Ns>(checked - replied).count();
   p->info.compilations = reply.compilations;
   p->info.message = b.effect + " OK";
+  if (b.preview.session) {
+    for (const unsigned char c : reply.diagnostic) {
+      if (c < 32 || c > 126) {
+        break;
+      }
+      p->info.message += char(c);
+    }
+  }
   return {};
 }
 #endif

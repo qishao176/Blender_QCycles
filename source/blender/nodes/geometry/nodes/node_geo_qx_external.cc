@@ -5,13 +5,16 @@
 
 #include "BKE_anonymous_attribute_id.hh"
 #include "BKE_attribute.hh"
+#include "BKE_compute_contexts.hh"
 #include "BKE_deform.hh"
 #include "BKE_global.hh"
 #include "BKE_mesh.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLT_translation.hh"
+#include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
+#include "DNA_object_types.h"
 #include "DNA_text_types.h"
 #include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_qx.hh"
@@ -238,6 +241,33 @@ static std::string execute_schema(GeoNodeExecParams &params,
   using namespace qx_wire;
   const auto &ports = effect.ports;
   const size_t size = ports.size();
+  if (effect.preview) {
+    const auto *data = params.user_data()->call_data->modifier_data;
+    const auto *context = dynamic_cast<const bke::GeometryNodesModifierComputeContext *>(
+        params.user_data()->compute_context);
+    if (context && data && data->self_object) {
+      batch.preview = qx::preview_for(
+          package,
+          int(DEG_get_original_id(&data->self_object->id)->session_uid),
+          context->modifier_uid(),
+          params.node());
+    }
+    if (!batch.preview.session) {
+      for (const auto &port : ports) {
+        if (port.output) {
+          params.set_output(UString(port.id),
+                            params.extract_input<GeometrySet>(UString(port.source)));
+          break;
+        }
+      }
+      return {};
+    }
+    if (!data->depsgraph || qx::Evaluation::get(data->depsgraph) ||
+        !DEG_is_active(data->depsgraph) || DEG_get_mode(data->depsgraph) != DAG_EVAL_VIEWPORT)
+    {
+      return "STOP_PREVIEW_BEFORE_OUTPUT";
+    }
+  }
   std::vector<GeometrySet> geometry(size);
   const Mesh *primary = nullptr;
   batch.count = 1;
@@ -268,6 +298,14 @@ static std::string execute_schema(GeoNodeExecParams &params,
     {
       return "BAD_INPUT_LAYOUT";
     }
+  }
+  if (effect.triangles) {
+    const int64_t triangles = int64_t(primary->corners_num) - 2 * int64_t(primary->faces_num);
+    if (triangles <= 0 || uint64_t(triangles) > (SIZE_MAX - plan.input_bytes) / 12) {
+      return "BAD_TRIANGLES";
+    }
+    batch.triangle_count = triangles;
+    plan.input_bytes += triangles * 12;
   }
   qx::Reservation lease;
   if (!plan.reserve(package, lease)) {
@@ -329,6 +367,29 @@ static std::string execute_schema(GeoNodeExecParams &params,
       const float3 value = params.extract_input<float3>(id);
       memcpy(dst, &value, sizeof(value));
     }
+  }
+  std::unique_ptr<int[]> indices;
+  if (effect.triangles) {
+    const Span<int3> tris = primary->corner_tris();
+    const Span<int> verts = primary->corner_verts();
+    if (uint64_t(tris.size()) != batch.triangle_count) {
+      return "BAD_TRIANGLES";
+    }
+    indices.reset(new (std::nothrow) int[3 * batch.triangle_count]);
+    if (!indices) {
+      return "HOST_CPU_OOM";
+    }
+    size_t i = 0;
+    for (const int3 &tri : tris) {
+      for (int j = 0; j < 3; j++) {
+        const int c = tri[j];
+        if (c < 0 || c >= verts.size() || verts[c] < 0 || verts[c] >= primary->verts_num) {
+          return "BAD_TRIANGLES";
+        }
+        indices[i++] = verts[c];
+      }
+    }
+    batch.triangles = indices.get();
   }
   batch.plan = &plan;
   qx::Candidate result;

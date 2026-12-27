@@ -737,6 +737,18 @@ static PyObject *qx_remove(PyObject *, PyObject *arg)
   Py_RETURN_NONE;
 }
 
+static PyObject *qx_preview(PyObject *, PyObject *args)
+{
+  const char *key, *name;
+  unsigned long long session;
+  int object, modifier;
+  if (!PyArg_ParseTuple(args, "sKiis", &key, &session, &object, &modifier, &name)) {
+    return nullptr;
+  }
+  return PyLong_FromUnsignedLongLong(
+      nodes::qx::preview_tick(key, session, object, modifier, name));
+}
+
 static PyObject *qx_cancel(PyObject *, PyObject *arg)
 {
   const char *key = PyUnicode_AsUTF8(arg);
@@ -754,7 +766,9 @@ static PyObject *qx_status(PyObject *, PyObject *arg)
     return nullptr;
   }
   const auto s = nodes::qx::status(key);
-  return Py_BuildValue("{sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss,sK,sK,sK,sK,sK,sK,sK,sK,sK,sK}",
+  return Py_BuildValue("{sO,sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss,sK,sK,sK,sK,sK,sK,sK,sK,sK,sK}",
+                       "preview_ready",
+                       s.preview_ready ? Py_True : Py_False,
                        "pid",
                        s.pid,
                        "generation",
@@ -805,6 +819,7 @@ static PyMethodDef bpy_methods[] = {
     {"_qx_install", qx_install, METH_VARARGS, nullptr},
     {"_qx_remove", qx_remove, METH_O, nullptr},
     {"_qx_status", qx_status, METH_O, nullptr},
+    {"_qx_preview", qx_preview, METH_VARARGS, nullptr},
     {"_qx_cancel", qx_cancel, METH_O, nullptr},
     {"script_paths",
      reinterpret_cast<PyCFunction>(bpy_script_paths),

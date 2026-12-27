@@ -12,7 +12,7 @@ import sys
 PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
-                      "socket_schema_v1", "resource_policy_v1", "private_bundle_v1"})
+                      "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -183,6 +183,14 @@ def _schema(node):
         _check(all(map(_identifier, (image, x, y))) and inputs.get(image) == "NodeSocketColor"
                and x != y and {x, y} <= fixed, "invalid translate binding")
         lines[0] += f" {image} {x} {y}"
+    if "preview" in node:
+        mode = node["preview"]
+        _check(not comp and mode in ("mesh", "triangles")
+               and list(inputs.values()).count("NodeSocketGeometry") == 1
+               and not any(t.startswith("NodeSocketBundle") for t in inputs.values())
+               and len(s["outputs"]) == 1 and s["outputs"][0]["type"] == "NodeSocketGeometry",
+               "UNSUPPORTED_PREVIEW")
+        lines[0] = "1T" if mode == "triangles" else "1P"
     return tree, "\n".join(lines) + "\n"
 
 
@@ -234,7 +242,7 @@ def register_node_module(owner, filename):
     effects = {}
     for node in data["nodes"]:
         layout = "schema" if "schema" in node else "template"
-        _check(set(node) - {"submenu", "compute", "gpu_compositor", "gizmo"} == {"id", "label", layout}
+        _check(set(node) - {"submenu", "compute", "gpu_compositor", "gizmo", "preview"} == {"id", "label", layout}
                and _identifier(node["id"]) and node["id"] not in effects, "node identity")
         _check(_label(node["label"]), "node label")
         path = node.setdefault("submenu", [])
@@ -244,7 +252,7 @@ def register_node_module(owner, filename):
             node["tree"], code = _schema(node)
             kind = 9 if node["tree"] == "CompositorNodeTree" else 8
         else:
-            _check(node["template"] in _TEMPLATES, "node template")
+            _check("preview" not in node and node["template"] in _TEMPLATES, "node template")
             kind, node["tree"], _ = _TEMPLATES[node["template"]]
         if kind in {2, 7, 9}:
             _check(isinstance(node.get("compute"), str) and node["compute"] in _COMPUTE,
@@ -282,6 +290,7 @@ def unregister_node_module(owner):
     data = _modules.pop(owner, None)
     if data:
         import bpy
+        stop_preview(data["key"])
         _bpy._qx_remove(data["key"])
         bpy.app.translations.unregister("QX." + data["key"])
         _schedule_update()
@@ -306,6 +315,116 @@ def status(key):
 
 def cancel(key):
     _bpy._qx_cancel(key)
+
+
+# Preview clocks are transient UI state. A pulse authorizes at most one new
+# Worker update, even if Blender evaluates the same object more than once.
+_previews = {}
+
+
+def preview_active(key):
+    return key in _previews
+
+
+def preview_matches(obj, modifier, node):
+    item = _previews.get(node.get("qx_package"))
+    return bool(item and item[0] == obj and item[2] == modifier and item[3] == node)
+
+
+def stop_preview(key):
+    """Discard this package's interactive state and release its supervised job."""
+    _end_preview(key, False)
+
+
+def _end_preview(key, in_timer):
+    import bpy
+    item = _previews.pop(key, None)
+    if not item:
+        return
+    obj, pulse = item[:2]
+    _bpy._qx_cancel(key)
+    if not in_timer and bpy.app.timers.is_registered(pulse):
+        bpy.app.timers.unregister(pulse)
+    if not _previews:
+        for handlers in _preview_handlers():
+            if _stop_previews in handlers:
+                handlers.remove(_stop_previews)
+    try:
+        obj.update_tag()
+    except (ReferenceError, RuntimeError):
+        pass
+
+
+def _preview_handlers():
+    import bpy
+    h = bpy.app.handlers
+    return h.load_pre, h.undo_pre, h.redo_pre
+
+
+def _stop_previews(*args):
+    for key in tuple(_previews):
+        stop_preview(key)
+
+
+def start_preview(obj, modifier, node, *, hz=30):
+    """Explicit preview of one top-level modifier node. Never advances scene time."""
+    import bpy
+    import math
+    _check(type(hz) in (int, float) and math.isfinite(hz) and hz > 0, "preview frequency")
+    key = node.get("qx_package")
+    _check(not bpy.app.is_job_running("RENDER") and not preview_active(key)
+           and modifier.id_data == obj and modifier.type == 'NODES' and modifier.show_viewport
+           and modifier.node_group == node.id_data and not node.mute
+           and node.bl_idname == 'GeometryNodeQXExternal', "invalid or busy preview target")
+    spec = next((n for d in _modules.values() if d["key"] == key
+                 for n in d["nodes"] if n["id"] == node.get("qx_effect")), None)
+    _check(spec and spec.get("preview") and node.get("qx_schema") == _schema(spec)[1],
+           "unregistered preview node")
+    uid, mid, name = obj.session_uid, modifier.persistent_uid, node.name
+    layer = bpy.context.view_layer
+    tree = node.id_data
+    session = 0
+
+    def pulse():
+        nonlocal session
+        if key not in _previews or _previews[key][1] != pulse:
+            return None
+        try:
+            # Keep the session visible to the render guard until the job exits.
+            if bpy.app.is_job_running("RENDER"):
+                return 0.1
+            if (bpy.context.view_layer != layer or
+                    node.mute or node.name != name or modifier.node_group != tree or
+                    not modifier.show_viewport or obj.session_uid != uid or
+                    modifier.persistent_uid != mid or node.get("qx_package") != key or
+                    node.get("qx_effect") != spec["id"] or not obj.visible_get(view_layer=layer)):
+                return finish()
+            session = _bpy._qx_preview(key, session, uid, mid, name)
+            if not session:
+                return finish()
+            obj.update_tag()
+            layer.update()
+            state = status(key)
+            if not state["preview_ready"] or not state["pid"]:
+                return finish()
+            return 1.0 / hz
+        except (ReferenceError, RuntimeError, AttributeError, KeyError):
+            return finish()
+        except Exception:
+            finish()
+            raise
+
+    def finish():
+        # A timer removes itself by returning None.
+        if key in _previews and _previews[key][1] == pulse:
+            _end_preview(key, True)
+        return None
+
+    if not _previews:
+        for handlers in _preview_handlers():
+            handlers.append(_stop_previews)
+    _previews[key] = (obj, pulse, modifier, node)
+    bpy.app.timers.register(pulse, first_interval=0.0)
 
 
 def new(tree, key, effect):

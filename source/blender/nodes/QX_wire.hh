@@ -150,7 +150,10 @@ struct Task {
   uint32_t reserved;
   char package[64], effect[64];
   uint64_t release_event;
-  char reserved_bytes[56];
+  /* Mesh preview only. Zero outside a user-started viewport session.
+   * The read-only input may end in triangles * 3 little endian vertex indices. */
+  uint64_t session, tick, triangles;
+  char reserved_bytes[32];
   char source[max_program];
 };
 struct Reply {
