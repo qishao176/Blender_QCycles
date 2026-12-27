@@ -1,53 +1,409 @@
 # QCycles 节点 SDK 开发指引与验收 1.15
 
-下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
+这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
 
-## 编写扩展
+## 从空目录做出可拖入的 ZIP
 
-从 tests/qcycles_nodes/build_packages.py 及 worker.cc 开始。复制标准 ZIP 清单和薄注册入口，换成自己的包 ID、三段版本和获准的独立可执行程序。可执行程序可使用其他语言实现。按 QX_wire.hh 的字段布局读写，先做 HELLO，再按操作码派发批次，释放视图及句柄后通知完成。不要在 Python 注册入口导入算法或加载第三方 DLL。
+**目标**　在同一个包中提供几何节点「移动网格点」和合成节点「线性增益」。前者把每个点加上向量，保留其他组件和属性。后者把线性预乘图像的 RGB 乘以增益，保留 Alpha。两者共用一个独立 CPU 进程，不需要 GPU、Python 第三方库、Blender 头文件或链接 Blender。
 
-注册前可通过以下代码查询用户授权。即使插件未查询，宿主也会强制检查。需要同时提供普通功能和节点功能时，将普通工具作为独立插件发布，避免未授权时依赖节点包的 Python 入口。
+**准备**　使用带 SDK 1.15 的 Windows x64 Blender 5.3、VS 2022 的 x64 Native Tools 命令提示符（安装桌面 C++ 和 Windows SDK）、Python 3。本文示例选择 C++17，其他语言可直接按[小端字节表](qcycles_external_node_sdk_contract.md#控制记录字节表)实现。原版 Blender 仅有同样的版本号不足以启用节点包。在 Blender Python 控制台执行下列命令，预期协议为 1，能力中有 `socket_schema_v1` 和 `node_trust_v1`。
 
 ~~~python
+import bpy
 api = getattr(bpy, "qcycles_nodes", None)
-if "node_trust_v1" not in getattr(api, "FEATURES", ()):
-    raise RuntimeError("UNSUPPORTED_HOST")
-if not api.is_trusted():
-    raise RuntimeError("NODE_EXTENSIONS_DISABLED")
-api.register_node_module(__name__, __file__)
+print(getattr(api, "PROTOCOL", None), sorted(getattr(api, "FEATURES", ())))
 ~~~
 
-在渲染机的专用用户配置中预先授权并启用所需包，保存偏好设置。使用 `--factory-startup` 启动的自动化测试须在安装或启用包之前，由受控的测试脚本显式设置 `bpy.context.preferences.extensions.use_node_extensions = True`。不需要打开 Python 自动运行。
+**目录**　在新建的 `qx_intro` 目录中保存下列同名文件，均用 UTF-8 无 BOM。另放入 SDK 随附的 [QX_wire.hh](../source/blender/nodes/QX_wire.hh)，这是此 C++ 示例唯一需要的 SDK 文件，可直接从同一版本下载，无需检出仓库。它只定义常量、数据布局和长度检查。下文每个代码块都是对应文件的完整内容。
 
-大内存求解器可在 `nodes.json` 顶层增加 `"worker_memory_mb": 8192`，并在注册之前检查 `"worker_memory_v1" in getattr(api, "FEATURES", ())`。这为主 Worker 和所有辅助进程合计设置 8 GiB 上限，仍按需分配。先测代表性工程的峰值，为缓存、计算临时量和运行库留出余量，再结合并行使用的其他包和机器容量确定数值。在偏好设置的节点扩展页核对两项预算。详见[解算内存](qcycles_external_node_sdk_contract.md#解算内存)。
+~~~text
+qx_intro/
+    QX_wire.hh
+    blender_manifest.toml
+    __init__.py
+    nodes.json
+    worker.cc
+    pack.py
+~~~
 
-需要调用包内独立程序时，在下方声明顶层增加 `"max_children": 1`，注册前检查 `"worker_children_v1" in getattr(api, "FEATURES", ())`。旧包不填即可。可参照测试包 `qx_helpers` 的创建、句柄隔离与错误回传。该包仅作故障注入，禁止用于生产。生产包应等待自己的辅助进程完成请求并校验所有返回数据。详见[包内辅助进程](qcycles_external_node_sdk_contract.md#包内辅助进程)。
+### 1. blender_manifest.toml
 
-长时间计算可以省略 `timeout_ms` 或填 0。先检查 `"optional_timeout_v1" in getattr(api, "FEATURES", ())`。如需让本包在超时后停止，可写 `"timeout_ms": 60000`。更换宿主不会删除旧 ZIP 中的显式时间限制。测试挂起请使用有限测试任务或能独立运行的取消通道，避免在同步 UI 上无限等待。详见[请求时间与取消](qcycles_external_node_sdk_contract.md#请求时间与取消)。
+Blender 先读这一份识别扩展。正式发布时替换 ID、名称、维护者和与实际分发内容相符的许可证。使用自己的小写 ID，避免覆盖别人的安装。
 
-### 用声明添加自己的插槽
+~~~toml
+schema_version = "1.0.0"
+id = "qx_intro"
+version = "0.1.0"
+name = "Studio Basics"
+tagline = "Move mesh points and adjust linear gain"
+maintainer = "Example Studio"
+type = "add-on"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-2.0-or-later"]
+platforms = ["windows-x64"]
+~~~
 
-新包优先参照 `build_packages.py` 的 `schema_nodes()` 与 `worker.cc` 的 `process_sockets()`。在 register 中先检查 `socket_schema_v1`，再将以下示例放入 nodes 数组。Worker 按自己的包名、效果 ID 和版本验证协议。只更换 JSON 不能让一个已有的 Worker 自动理解新算法。
+### 2. __init__.py
+
+这个文件在 Blender 主进程执行。只做能力检查和登记，禁止在模块顶层导入算法、探测 GPU、启动进程、打开授权开关或手工追加菜单。宿主负责从同目录读取描述并生成原生节点。
+
+~~~python
+# SPDX-License-Identifier: GPL-2.0-or-later
+import bpy
+
+def register():
+    api = getattr(bpy, "qcycles_nodes", None)
+    required = {"socket_schema_v1", "node_trust_v1", "label_translations_v1",
+                "worker_warning_v1", "optional_timeout_v1", "worker_memory_v1",
+                "color_device_v1"}
+    if (getattr(api, "PROTOCOL", None) != 1 or
+            not required.issubset(getattr(api, "FEATURES", ())) or
+            not callable(getattr(api, "register_node_module", None)) or
+            not callable(getattr(api, "unregister_node_module", None))):
+        raise RuntimeError("UNSUPPORTED_HOST")
+    if not api.is_trusted():
+        raise RuntimeError("NODE_EXTENSIONS_DISABLED")
+    api.register_node_module(__name__, __file__)
+
+def unregister():
+    bpy.qcycles_nodes.unregister_node_module(__name__)
+~~~
+
+### 3. nodes.json
+
+`schema` 的数组顺序决定端口和线上描述的顺序。`id` 用于身份匹配，`name` 为端口名称，`label` 为节点标题。`from` 指定输出继承哪份几何，`mute` 指定按 M 时的旁路。`stage` 允许 GPU 合成器经主存传输，计算设备仍是 CPU。示例主动选用 30 秒超时方便调试，可根据算法调整或省略。
 
 ~~~json
 {
-  "id": "offset", "label": "Offset",
-  "schema": {
-    "version": 1, "tree": "GeometryNodeTree",
-    "inputs": [
-      {"id":"mesh","name":"Mesh","type":"NodeSocketGeometry","structure":"SINGLE"},
-      {"id":"offset","name":"Offset","type":"NodeSocketVector","structure":"SINGLE","default":[0,0,0]}
-    ],
-    "outputs": [
-      {"id":"moved","name":"Moved","type":"NodeSocketGeometry","structure":"SINGLE","from":"mesh","mute":"mesh"}
-    ]
-  }
+  "id": "qx_intro", "version": "0.1.0", "protocol": 1,
+  "platform": "windows-x64", "worker": "worker.exe", "dependencies": {},
+  "budget_mb": 1024, "worker_memory_mb": 512, "timeout_ms": 30000,
+  "menu_label": "Studio Basics",
+  "translations": {
+    "zh_HANS": {
+      "Studio Basics": "基础示例",
+      "Move mesh points and adjust linear gain": "移动网格点并调整线性增益",
+      "Move Points": "移动网格点", "Color Tools": "颜色工具",
+      "Linear Gain": "线性增益",
+      "diagnostic:Constant input": "输入是单值颜色，已按常量计算",
+      "diagnostic:Nonfinite result": "结果超出浮点数范围"
+    }
+  },
+  "nodes": [
+    {
+      "id": "move", "label": "Move Points",
+      "schema": {
+        "version": 1, "tree": "GeometryNodeTree",
+        "inputs": [
+          {"id":"mesh","name":"Mesh","type":"NodeSocketGeometry","structure":"SINGLE"},
+          {"id":"delta","name":"Delta","type":"NodeSocketVector","structure":"SINGLE","default":[1,0,0]}
+        ],
+        "outputs": [
+          {"id":"moved","name":"Moved","type":"NodeSocketGeometry","structure":"SINGLE","from":"mesh","mute":"mesh"}
+        ]
+      }
+    },
+    {
+      "id": "gain", "label": "Linear Gain", "submenu": ["Color Tools"],
+      "compute": "cpu", "gpu_compositor": "stage",
+      "schema": {
+        "version": 1, "tree": "CompositorNodeTree",
+        "inputs": [
+          {"id":"image","name":"Image","type":"NodeSocketColor","structure":"DYNAMIC","default":[0.25,0.125,0,1]},
+          {"id":"factor","name":"Factor","type":"NodeSocketFloat","structure":"SINGLE","default":2}
+        ],
+        "outputs": [
+          {"id":"result","name":"Result","type":"NodeSocketColor","structure":"DYNAMIC","mute":"image"}
+        ]
+      }
+    }
+  ]
 }
 ~~~
 
-这个例子在包端实现位置偏移。输入是位置列和一个三分量常量，输出从 mesh 继承其余组件。首部 216 字节，负载为 24N + 12 字节。稳定 ID 与显示文字分离。新建时可用 `bpy.qcycles_nodes.new(tree, "qx_schema@0.1.0", "offset")`。修改向量第一分量用 `node.inputs["Offset"].default_value[0]`，普通向量在 RNA 中不一定提供 .x。可组合形状、缺包和按需输出见[声明契约](qcycles_external_node_sdk_contract.md#原生插槽声明-v1)。
+### 4. worker.cc
 
-#### 在原生界面控制 Gizmo
+每批只有一个主输入、一个参数、一个必需输出。示例从声明推导精确长度，验证三项描述，再读写紧排的 float32。`run` 中的双循环是算法，可先只替换这里。改变端口时同步调整校验、长度和回包。此示例不接收私有令牌、预览三角形或 GPU 指令。固定三项仅是此包的约定。
+
+~~~cpp
+// SPDX-License-Identifier: GPL-2.0-or-later
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <cmath>
+#include <cstring>
+#include <cwchar>
+#include <new>
+#include "QX_wire.hh"
+using namespace qx_wire;
+static_assert(sizeof(void*) == 8 && sizeof(float) == 4);
+
+struct Section {
+    HANDLE h;
+    void *data;
+    Section(uint64_t value, DWORD access, size_t bytes)
+        : h(reinterpret_cast<HANDLE>(value)),
+          data(MapViewOfFile(h, access, 0, 0, bytes)) {}
+    Section(const Section &) = delete;
+    Section &operator=(const Section &) = delete;
+    ~Section() {
+        if (data) UnmapViewOfFile(data);
+        if (h) CloseHandle(h);
+    }
+};
+
+template<size_t N>
+bool same(const char (&field)[N], const char *name) {
+    return std::strncmp(field, name, N) == 0;
+}
+
+bool plane(const SocketPlane &p, const char *id, uint32_t type, uint32_t shape,
+           uint32_t access, uint32_t stride, uint64_t offset, uint64_t count) {
+    return same(p.id, id) && p.type == type && p.shape == shape &&
+           p.access == access && p.stride == stride &&
+           p.offset == offset && p.count == count;
+}
+
+uint32_t run(const Task &t, Reply &r) {
+    const bool geo = same(t.effect, "move");
+    const uint64_t n = t.count;
+    const uint32_t w = t.header.reserved, h = t.reserved;
+    // No private leases, programs or topology in this package.
+    if (t.header.opcode != SocketBatch || (!geo && !same(t.effect, "gain")) ||
+        !n || n > max_points || t.column != 3 || t.source_size || t.release_event ||
+        t.session || t.tick || t.triangles || !t.input || !t.output ||
+        (geo ? (w || h) : (uint64_t(w) * h != n))) {
+        if (t.input) CloseHandle(reinterpret_cast<HANDLE>(t.input));
+        if (t.output) CloseHandle(reinterpret_cast<HANDLE>(t.output));
+        if (t.release_event) CloseHandle(reinterpret_cast<HANDLE>(t.release_event));
+        return Unsupported;
+    }
+
+    // n <= INT32_MAX, at most 16 bytes per element, 64-bit arithmetic.
+    const uint32_t channels = geo ? 3 : 4;
+    const uint32_t step = channels * 4, param = geo ? 12 : 4;
+    const uint64_t table = 3 * sizeof(SocketPlane), bytes = n * step;
+    Section in(t.input, FILE_MAP_READ, table + bytes + param);
+    Section out(t.output, FILE_MAP_WRITE, bytes);
+    if (!in.data || !out.data) return MappingFailed;
+    SocketPlane p[3];
+    std::memcpy(p, in.data, sizeof(p));
+    const uint32_t shape = p[0].shape, type = geo ? Positions : RGBA;
+    if ((geo ? shape != MeshVertices :
+               !(shape == ImagePlane || (shape == Single && n == 1))) ||
+        !plane(p[0], geo ? "mesh" : "image", type, shape, 1, step, table, n) ||
+        !plane(p[1], geo ? "delta" : "factor", geo ? Vec3 : Scalar,
+               Single, 1, param, table + bytes, 1) ||
+        !plane(p[2], geo ? "moved" : "result", type, shape, 2, step, 0, n)) {
+        return Unsupported;
+    }
+
+    const auto *src = reinterpret_cast<const float *>(
+        static_cast<const unsigned char *>(in.data) + table);
+    const float *arg = src + n * channels;
+    auto *dst = static_cast<float *>(out.data);
+    for (uint64_t i = 0; i < n; ++i) {
+        for (uint32_t c = 0; c < channels; ++c) {
+            const uint64_t k = i * channels + c;
+            float v = geo ? src[k] + arg[c] : (c == 3 ? src[k] : src[k] * arg[0]);
+            if (!std::isfinite(v)) {
+                strcpy_s(r.diagnostic, "Nonfinite result");
+                return ComputationFailed;
+            }
+            dst[k] = v;
+        }
+    }
+    if (!geo && shape == Single)
+        strcpy_s(r.diagnostic, "WARNING Constant input");
+    r.bytes = bytes;
+    r.count = bytes / 4;
+    r.stride = 4;
+    r.format = SocketPlanes;
+    r.access = 2;
+    return Ok;
+}
+
+int wmain(int argc, wchar_t **argv) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    if (argc != 5 && argc != 6) return 1;
+    HANDLE h[4]{};
+    for (int i = 0; i < 4; ++i) {
+        wchar_t *end = nullptr;
+        h[i] = reinterpret_cast<HANDLE>(std::wcstoull(argv[i+1], &end, 10));
+        if (!h[i] || *end || !SetHandleInformation(h[i], HANDLE_FLAG_INHERIT, 0))
+            return 2;
+    }
+    const void *tasks = MapViewOfFile(h[0], FILE_MAP_READ, 0, 0, sizeof(Task));
+    void *replies = MapViewOfFile(h[1], FILE_MAP_WRITE, 0, 0, sizeof(Reply));
+    if (!tasks || !replies) return 3;
+    uint64_t generation = 0;
+    while (WaitForSingleObject(h[2], INFINITE) == WAIT_OBJECT_0) {
+        Task t;
+        std::memcpy(&t, tasks, sizeof(t));
+        if (t.header.signature != magic || t.header.protocol != version ||
+            !same(t.package, "qx_intro@0.1.0") || !t.header.generation) return 4;
+        Reply r{};
+        r.header = t.header;
+        std::memcpy(r.package, t.package, sizeof(r.package));
+        if (!generation) {
+            if (t.header.opcode != Hello) return 5;
+            generation = t.header.generation;
+        } else {
+            if (t.header.generation != generation || t.header.opcode == Hello) return 6;
+            try { r.status = run(t, r); }
+            catch (const std::bad_alloc &) { r.status = CpuOom; }
+            catch (...) { r.status = ComputationFailed; }
+        }
+        std::memcpy(replies, &r, sizeof(r));
+        if (!SetEvent(h[3])) return 7;
+    }
+    return 8;
+}
+~~~
+
+进程常驻，四个启动句柄和两个控制视图随进程退出由系统回收。每次 `run` 的输入和输出视图及句柄在通知前释放。不要在收到新任务后继续读上批内存。宿主可以直接结束进程，持久化缓存不能依赖退出回调。
+
+### 5. pack.py
+
+只打包运行所需的文件。这里用存储模式保留可执行文件原样。额外依赖请显式加入白名单，不打包整个工作目录。
+
+~~~python
+# SPDX-License-Identifier: GPL-2.0-or-later
+from pathlib import Path
+import json
+import zipfile
+
+root = Path(__file__).resolve().parent
+spec = json.loads((root / "nodes.json").read_text(encoding="utf8"))
+target = root / (spec["id"] + ".zip")
+files = ["blender_manifest.toml", "__init__.py", "nodes.json", spec["worker"]]
+with zipfile.ZipFile(target, "w") as z:
+    for name in files:
+        z.write(root / name, name)
+with zipfile.ZipFile(target) as z:
+    assert z.namelist() == files and z.testzip() is None
+print(target)
+~~~
+
+### 6. 构建和试装
+
+在 **x64 Native Tools Command Prompt** 进入上述目录。只在编译成功后打包，避免误用旧的 EXE。`/MT` 用于本例静态链接 MSVC 运行库。不要直接双击 Worker，它要等宿主提供四个句柄。
+
+~~~bat
+cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 worker.cc /Fe:worker.exe && python pack.py
+~~~
+
+将生成的 **qx_intro.zip** 拖入 Blender 窗口，选择用户仓库并确认。打开「偏好设置 → 节点扩展」，确认来源后开启独立信任开关，勾选「基础示例」。刚启用时 PID 为 0。使用者无需编译器。不要把含文档的开发资料外层 ZIP 当作安装包。
+
+| 在哪里操作 | 怎样连 | 成功信号 |
+| --- | --- | --- |
+| 立方体 → 几何节点 → 新建修改器 | Shift A → 基础示例 → 移动网格点。组输入 Geometry → Mesh，Moved → 组输出 Geometry | 默认局部 X 加 1，对象变换不变。Delta 改成 (0,0,2) 后改为 Z 加 2。按 M 还原，取消静音恢复 |
+| 合成器 → 新建合成节点组 | Shift A → 基础示例 → 颜色工具 → 线性增益。Result 接组输出，Image 先留空，渲染 | 默认输入 (0.25,0.125,0,1) 得 (0.5,0.25,0,1)。节点显示单值警告，仍有结果。数值以场景线性像素为准 |
+| 同一合成器 | 把图像节点的 Image 接入，Factor 设为 2，重新渲染 | RGB 翻倍，Alpha 不变。单值警告消失。改变像素后重新求值，同一会话两类节点应复用 PID |
+
+### 7. 从 Python 使用已安装节点
+
+打开几何或合成节点组后，在 Python 控制台执行。调用 `api.new` 时在当前文件里新建节点，先把组名改成实际名称。创建后仍需连到有效输出。脚本可按 `socket.identifier` 找端口，不依赖翻译、用户重命名或可变顺序。
+
+~~~python
+import bpy
+api = bpy.qcycles_nodes
+key = "qx_intro@0.1.0"
+print(api.is_trusted(), [p["key"] for p in api.packages()])
+print(api.status(key))
+tree = bpy.data.node_groups["Geometry Nodes"]
+node = api.new(tree, key, "move")
+delta = next(s for s in node.inputs if s.identifier == "delta")
+delta.default_value = (0, 0, 2)
+delta.keyframe_insert(data_path="default_value", frame=1)
+~~~
+
+在合成节点组中使用 `api.new(tree, key, "gain")`。编辑后让 Blender 正常求值，再调用 `api.status(key)`。查询本身不触发计算。`api.cancel(key)` 放弃包的当前请求，不能撤销已提交的结果。渲染机要在自己的用户配置中预先授权并启用，保存偏好。`--factory-startup` 启动的新配置默认未授权。不要让插件自己修改权限。
+
+## 从示例改成自己的包
+
+### 先确定数据入口
+
+| 需要什么 | 选择 | 实现时要做什么 |
+| --- | --- | --- |
+| 顶点位置、点权重、任意数量的已支持标量或向量端口 | 几何 `schema`，操作码 8 | 以第一份直接 Mesh 为执行域。把 `delta` 改为 FIELD 时，第二项从一个 Vec3 变为 N 个 Vec3，参数长度改为 12N，shape=2，循环读 `arg[3*i+c]` |
+| 读取多域命名属性、选区、参考列或 Text | [MeshBatch](qcycles_external_node_sdk_contract.md#meshbatch-域)，操作码 5 | 专用模板给出声明和数据接口。具体语言、编译器、错误定位由 Worker 实现。只想使用现有运算语言可直接装 Wrangle |
+| 图像、遮罩、矢量、单值和多个结果 | 合成 `schema`，操作码 8 或 9 | 遮罩用 Float，方向用 Vector。只对 Color 做颜色语义处理。所有图像在同一操作域内。见下文按需输出 |
+| 固定的单图或六路输入布局 | `color` 或 `layers` | 按各自专用操作码解码，不能把专用模板负载当 SocketPlane 表。下方另有完整的 color 声明 |
+| 同包内部传递不透明求解状态 | 几何 `NodeSocketBundle` 与 `private_bundle_v1` | 传只读 Ticket，Worker 自己保管内容、监测释放事件。只支持同包直接连接，类型错或缺包时保留无效线。见[私有连线](qcycles_external_node_sdk_contract.md#私有连线-private_bundle_v1) |
+| 停在当前帧交互求解 | `preview` 和 `mesh_preview_v1` | 加入显式启动、目标检查和停止流程。同一 tick 重复读取不可推进。历史状态由包负责。见[求解与工具](qcycles_external_node_sdk_contract.md#求解与工具) |
+| 新拓扑、外部延迟 Field、任意 ID、合成私有类型、跨进程显存共享 | 当前通用声明未实现 | 先评估能否用已有原生节点预处理或显式转换。否则需增加宿主传输适配、能力协商和回归，改 JSON 不能获得这些能力 |
+
+### 改包名、添加效果、更新版本
+
+1. 复制示例到新目录。同步修改 TOML 和 JSON 的 ID、Worker 的 `qx_intro@0.1.0` 以及测试脚本中的 key。`pack.py` 自动使用新的 ID 命名 ZIP。改菜单名、简介或标题时同步改翻译键，删掉已不存在的原文。端口名暂不能加入包词表。
+2. 为每个新效果追加一项 `nodes`。例如再加一个亮度算法，可以复制 `gain` 的整项，给它新 ID 和标题，在 Worker 里明确允许这个 ID 并分派对应算法。若只想发布几何节点，可删除合成声明、对应译文、能力要求和 Worker 分派。不要让未知 ID 落入默认算法。
+3. 声明顺序变动时同步更改 Worker 的表校验。若要新增参数，按它的原生类型提供输入、默认值、稳定 ID 和实际字节数。不要自行从 .blend 解析参数。程序使用 `node.source` 绑定真正的 Text。自定义私有缓存使用独立版本及输入指纹，避免同包两个实例共享可变状态。
+4. 从干净目录构建、检查 ZIP 白名单，先在用户仓库测试再分发。更新时停止预览、渲染和烘焙，保留旧 ZIP 和工程副本，再拖入新 ZIP 确认替换。遵守[工程身份规则](qcycles_external_node_sdk_contract.md#安装版本与工程身份)。禁用只停止使用，卸载移除安装。包外缓存和共享库须另行说明，禁止将用户资源作为卸载清理目标。
+
+### 多输入和按需输出
+
+以合成遮罩混合为例。以下端口片段替换示例 `gain` 的 `inputs` 和 `outputs`，需要同步实现新的 Worker 分派，不能直接使用上面的三端口 EXE。
+
+~~~json
+{
+  "inputs": [
+    {"id":"a","name":"A","type":"NodeSocketColor","structure":"DYNAMIC"},
+    {"id":"b","name":"B","type":"NodeSocketColor","structure":"DYNAMIC"},
+    {"id":"mask","name":"Mask","type":"NodeSocketFloat","structure":"DYNAMIC","default":1}
+  ],
+  "outputs": [
+    {"id":"mix","name":"Mix","type":"NodeSocketColor","structure":"DYNAMIC","mute":"a"},
+    {"id":"weight","name":"Weight","type":"NodeSocketFloat","structure":"DYNAMIC"}
+  ]
+}
+~~~
+
+- 表始终是 5 × 72 = 360 字节。A 是 8×8 图，B 和 Mask 是单值时，A 从 360 开始占 1024 字节，B 从 1384 开始占 16，Mask 从 1400 开始占 4。按每个输入自己的 shape 选取行号，单值读取第 0 行，图像读取当前像素。不要复制常量铺满整张图。
+- 对每个像素算 `w = clamp(mask, 0, 1)`。请求 Mix 时按四个预乘分量算 `a + (b - a) * w`。请求 Weight 时写 w。这里用 DYNAMIC 表示 Weight 随操作域变化，即使 w 恰好处处相同，也要写满。
+- 仅 Mix 被使用时，Weight 的 access 为 0，Reply.bytes=1024。仅 Weight 被使用时，Weight 从输出偏移 0 开始，Reply.bytes=256。两者都请求时，Weight 从 1024 开始，合计 1280 字节。输出只要一项有错就整批失败。所有输入为单值时两路输出也都是单值。
+
+### 接入自己的 DLL、GPU 或辅助进程
+
+**包内依赖**　把获准分发的库放在 `runtime/`，例如在 `pack.py` 的 `with zipfile.ZipFile` 之前增加 `files.append("runtime/solver.dll")`，需要的二级依赖和许可文件一并列出。保持 `dependencies` 为空对象。Worker 用自身 EXE 的绝对目录解析文件。Windows 可在 Worker 内用 `GetModuleFileNameW` 取路径，`LoadLibraryExW` 指定绝对文件和受限搜索目录，检查架构、导出符号和版本。要向用户报告缺库细节，可按请求延迟加载，失败回传 `ComputationFailed` 与 `Missing solver runtime`，并加入 `diagnostic:Missing solver runtime` 译文。若程序在入口前就因静态依赖缺失退出，只能观察到启动或退出错误。
+
+**共享依赖**　如需用户单独安装，声明 `"dependencies":{"solver":"2.1.0"}`。例如启动 Blender 前在 PowerShell 设置 `$env:QCYCLES_NODE_DEPS = 'D:\NodeDeps'`，并准备 `D:\NodeDeps\solver\2.1.0\solver.dll`。宿主只预检目录，Worker 从 argv[5] 获取根，拼接固定相对路径并检查文件。不要把依赖写进 Blender 的 PATH，也不要从工程选择要执行的 DLL。
+
+**计算设备**　合成节点只做 GPU 时声明 `"compute":"gpu"`，实现操作码 9。只有具备等价 CPU 实现时才用 `prefer_gpu` 并同时实现 8 和 9。`gpu_compositor` 只控制 Blender 使用 GPU 时是否允许主存暂存。Worker 自己选择设备、分配显存、上传、执行、同步、读回并处理错误。几何 schema 没有 compute 字段，Worker 内部可自行使用设备，仍按操作码 8 的主存协议交付结果。显存不足回传 `GpuOom`。不得假设设备和宿主相同。
+
+**辅助程序和内存**　需要一个包内辅助进程时可加 `"max_children":1` 并检查 `worker_children_v1`。主 Worker 收发宿主消息，辅助程序只接收本包数据。`"worker_memory_mb":8192` 允许整个进程组按需使用至多 8 GiB 系统提交量。批次暂存受 `budget_mb` 和宿主总预算另行约束。大图先算最坏情况下同时请求的全部输出，再核对实际峰值。详见[容量与策略](qcycles_external_node_sdk_contract.md#容量与策略)。
+
+### 排查与交付
+
+先看节点上的原生警告或错误详情，再核对 `api.status(key)` 的 message、shape、width、height、backend、requests 和 generation。同包其他节点可能覆盖最近一条包级消息。不要把输入错误、设备分配失败和进程退出混为一类。
+
+| 现象 | 下一步 |
+| --- | --- |
+| 能安装，不能启用 | 查看独立信任和逐包选择，打印 PROTOCOL 与 FEATURES。检查系统架构、两个清单 ID、包根文件、JSON 未知字段和译文原文。先排除普通 Blender 不支持 |
+| 已启用但没有节点或请求数不变 | 核对编辑器类型、包子菜单、注册键、实际输出连接、静音状态和修改器可见性。静态登记及无需求路径不会启动进程 |
+| LAUNCH_FAILED、WORKER_EXIT、BAD_HELLO | 检查 EXE、启动时隐式 DLL、Job 内存、四个参数和包键。首个 Hello 不处理图像或几何，回显身份，布局填零 |
+| EXPECTED_SINGLE 或 Worker 自报形状不符 | 分开检查原图是否接入、参数是不是单值、1×1 是否纹理。对允许透传的情况写完整输出，再回传警告 |
+| BAD_OUTPUT_LAYOUT、NON_FINITE、OUTPUT_OVERRUN | 复算每个请求输出长度、单位、偏移和末行范围，确认未漏写、无 NaN 或 Inf。不要把保护区算进 bytes |
+| BUDGET_EXCEEDED、CPU_OOM、GPU_OOM | 分别检查宿主暂存、Worker 系统提交量和设备可用显存。先缩小测试数据定位，增大一项预算不会扩大另两项 |
+| 重新安装后旧节点仍为占位 | 比对 `qx_package`、`qx_effect`、声明快照和端口。恢复对应 ZIP 验证旧工程，避免手改保存字段强行匹配 |
+
+交付前至少检查一次独立用户配置的首次安装、关闭信任、正常求值、静音、未使用输出、保存重开、禁用再启用、卸载重装、受控错误及下一次恢复。几何检查输入未改、UV 和命名属性保留。合成检查单值、1×1 图像、负值、HDR、Alpha、实际目标分辨率及失败时已有输出不被覆盖。在说明中写明支持的平台、运行库、设备、限制、回退、缓存位置、安装和删除步骤。生产发布另看下方故障与压力矩阵。
+
+### 何时需要对照源码
+
+普通包开发不需要阅读 Blender 实现。下表供排查宿主行为、编写新适配器或复现专用参考包使用。路径相对于 SDK 分支根目录。
+
+| 需求 | 文件和定位符 |
+| --- | --- |
+| 检查当前版本对某个字段的实际接受条件 | `scripts/modules/bpy/qcycles_nodes.py` 的 `register_node_module`、`_schema`、`_translations`、`new`。下划线函数是内部实现，插件不要调用 |
+| 其他语言核对二进制布局或维护协议 | `source/blender/nodes/QX_wire.hh` 的 `Task`、`Reply`、`SocketPlane`、`Ticket`、`MeshSchema` |
+| 扩展现有声明或定位进程、代次、映射和设备重试 | `source/blender/nodes/intern/qx_worker.cc` 的 `parse_schema`、`Plan::add`、`Child::launch`、`exchange_task`、`attempt` |
+| 新增几何域、属性保护、私有令牌 | `source/blender/nodes/geometry/nodes/node_geo_qx_external.cc` 的 `execute_schema`、`parse_bindings`、`allowed_attribute`、`PrivateItem` |
+| 变更合成域、主机 GPU 暂存或传输类型 | `source/blender/nodes/composite/nodes/node_composite_qx_external.cc` 的 `ExternalOperation::plan_schema`、`execute_schema`、`read_image`、`upload_image` |
+| 复现专用示例、私有引用或语言实现 | `tests/qcycles_nodes/build_packages.py` 的 `schema_nodes`、`build`，`tests/qcycles_nodes/worker.cc` 的 `process_sockets`、`wmain`，`tools/qcycles_nodes/wrangle.hh`。测试故障分支不能用于生产 |
+| 修改节点管理页、卸载确认或拖入测试 | `scripts/startup/bl_ui/space_userpref.py` 的 `USERPREF_PT_qcycles_nodes`，`scripts/addons_core/bl_pkg/bl_extension_ops.py` 的 `EXTENSIONS_OT_package_uninstall`，`tests/qcycles_nodes/test_drop.py` 的 `steps` |
+
+### 在原生界面控制 Gizmo
 
 1. 安装 qx_schema.zip。在几何编辑器中添加 Blend Points，接入同点序的两份网格。将一个原生 Value 同时连接到 Strength 和 Linear Gizmo 的 Value。用 Join Geometry 合并 Moved 与 Linear Gizmo 的 Transform，再接组输出。选中 Value 或固定其输出插槽的操控器。在 3D 视图的操控器弹出面板中打开总开关和活动修改器。保持对应节点编辑器打开。拖动箭头时 Blender 修改 Value，再由常规节点树重新求值。
 2. 合成编辑器中添加 Blend Planes。将图像接到 Foreground，将 Mix、Flow 分别接到原生 Displace 的 Image、Displacement。结果连接 Viewer 和组输出。设 Strength 为 0，选中 Blend Planes 并打开背景图、操控器和活动节点开关。拖动十字更新 Horizontal、Vertical。Flow 在图像域上是逐像素向量，即使全图数值相同也不等于 Translate 所需的两个单值。
@@ -82,7 +438,15 @@ api.register_node_module(__name__, __file__)
 }
 ~~~
 
-示例扩展在注册前检查 `label_translations_v1`。可选词表的格式、上下文及限制见[显示文字与翻译](qcycles_external_node_sdk_contract.md#显示文字与翻译)。即使界面显示「增益」，仍使用 bpy.qcycles_nodes.new(tree, "qx_image@0.1.0", "gain") 创建节点。参数通过原生 inputs["Factor"].default_value 编辑。用 packages() 查看启用的描述，status("qx_image@0.1.0") 核对实际尺寸、单值与图像形状、传输字节和 GPU 暂存。跨插件只连接原生端口。需要私有缓存的算法在 Worker 中实现版本校验、持久化、回滚和清理。
+此例是独立的专用模板包，需实现操作码 3 和 4，不能用前文的 `qx_intro` Worker。注册前检查 `color` 在 `api.TEMPLATES` 中，并检查 `label_translations_v1`、`color_device_v1`、`translate_v1`。可选词表的格式、上下文及限制见[显示文字与翻译](qcycles_external_node_sdk_contract.md#显示文字与翻译)。即使界面显示「增益」，仍使用 bpy.qcycles_nodes.new(tree, "qx_image@0.1.0", "gain") 创建节点。参数通过原生 inputs["Factor"].default_value 编辑。用 packages() 查看启用的描述，status("qx_image@0.1.0") 核对实际尺寸、单值与图像形状、传输字节和 GPU 暂存。跨插件只连接原生端口。需要私有缓存的算法在 Worker 中实现版本校验、持久化、回滚和清理。
+
+## 入门示例实测
+
+Windows x64、Blender 5.3.1、MSVC 2022。直接从本页五个代码块提取文件并使用配套头文件构建。隔离配置下通过原生扩展安装操作符安装生成的 ZIP，注册时没有 Worker。立方体 8 点默认 X 加 1，修改为 Z 加 2 并插入关键帧后验证求值与静音。合成 CPU 全精度输出 8×8 RGBA 32 位 EXR，逐像素检查单值警告、图像输入清除警告、预乘 Alpha 和大于 1 的结果。输入 (0.75,0.25,0.125,0.5) 得到 (1.5,0.5,0.25,0.5)。同包复用 PID，立方体和同尺寸 8×8 图像静音均不增加请求。禁用保留连线，重新启用后新代次恢复求值。
+
+另测 1×1 图像接到 8×8 输出，启用节点时收到 Image，未触发单值警告，输出中一个像素为增益结果，其余透明。**已知未解决情况**　同一小图静音直通到 8×8 组输出时观察到异常像素，尚未定位原因。此组合不计入静音通过项。建议在需对比的路径上先将输入和输出对齐到相同画布尺寸。
+
+上述测试只验证入门示例的 CPU 接入。原生拖入、卸载确认使用独立的测试包。以下矩阵列出项目目标，实际覆盖见后续各版本记录。
 
 ## V0 内部验收
 
@@ -97,7 +461,7 @@ api.register_node_module(__name__, __file__)
 | 解算内存 | 旧包默认值、超 4 GiB 上限、父子共同超限、非法字段、批次暂存独立 | 值不截断、不预分配，超限回滚，另一包继续运行，新代次可恢复 |
 | 包内辅助进程 | 缺省禁止、显式允许、超额、辅助进程中止、主 Worker 崩溃与空闲退出、挂起、取消、禁用 | 失败回滚、辅助进程句柄变为已退出、下一任务使用新代次、独立包继续计算 |
 | 点运算 | 选择掩码、混合组件、UV、材质、命名及匿名属性、空输入 | 与原生 Set Position 等价，不隐式展开实例，不写参考几何 |
-| 进程 | 崩溃、无响应、取消、迟到、连续崩溃、升级、退出、重启 | 预算内结束，无永久等待，过期发布为零，进程和句柄可回收 |
+| 进程 | 崩溃、无响应、取消、迟到、连续崩溃、升级、退出、重启 | 有时限时按期限结束，无时限时验证独立取消，过期发布为零，进程和句柄可回收 |
 | CPU OOM | 受控 Worker 进程内存限制下申请大于限额的空间，另测宿主预算拒绝、映射分配失败及整数加乘溢出 | 明确错误和恢复，不耗尽机器 |
 | Worker GPU | 独立设备计算、模拟设备不足与不支持、受限设备堆真实 malloc 失败 | 只有声明等价回退才可尝试一次 CPU。仅严格 GPU 的失败不得写盘，重启后可用 |
 | 宿主 GPU | 读回缓冲不足、读回缺失、输出纹理分配失败、上传不一致及校验读回缺失 | 无错误数据发布，无静默回退，保护旧文件，检查其他包 PID 和再次执行 |
@@ -145,8 +509,11 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -LayersHD -GPU
 2. 在「偏好设置 → 节点扩展」查看名称、版本、作者与说明。确认来源后开启「信任节点扩展」，再勾选需要的包。启动插件会在主进程运行注册用 Python。启用后可查看节点路径、设备策略、依赖和进程状态。「管理插件」进入原生插件页，两处共用同一份选择。点击包名前的箭头展开或收起，不影响勾选。空工程中刚启用的包显示空闲，首次求值才启动 Worker。
 3. 如需中文显示，在「偏好设置 → 界面」将语言切换至简体中文（`zh_HANS`），开启「界面」和「工具提示」翻译。如需新建节点的名称也用中文，另开启「新建数据」翻译。名称在创建时确定，画布标题随界面语言切换，侧栏的自定义标签保留可编辑原文。进入相应编辑器，打开节点树，从 Shift A 下方选择包菜单。例如反转节点位于「QCycles 颜色 → 通道 → RGB → 反转 RGB」。下文以英文原名描述端口和菜单。未发布的旧点节点已移除，请用当前包的网格点属性运算。
 4. **节点信任适用于当前用户配置打开的所有文件。** 无需勾选文件的「可信任源」。关闭总开关后，已选包暂停并保留勾选，可取消单个勾选。重新开启时只恢复仍被选中的包，交互预览须手动重启。处理陌生工程前请关闭节点信任，尤其是可能包含 Text 程序的工程。
+5. 在包名右侧点击「卸载」，核对名称和包 ID 后确认，或按 Esc 取消。即使关闭信任、未启用或收起详情，也可卸载用户安装的第三方包。系统仓库只读。只想暂停使用时取消勾选即可。卸载后工程保留缺包节点和连线，重新安装匹配的版本并启用后可恢复求值。
 
-### 1.15 插件诊断与折叠验收
+### 1.15 卸载、插件诊断与折叠验收
+
+- 隔离用户仓库中验证了未授权包卸载时按 Esc 取消、确认、重新安装及未提前导入。窗口测试覆盖已运行的 Wrangle 和暂停的图像包。确认后旧进程退出，保留节点链接和 Text，重装启用后恢复。卸载目标按实际仓库和包 ID 定位，其他包仍在。
 
 如果算法允许用原色代替增强结果，先写好所有请求的输出和布局字段，再发送警告。例如下方为 C++ Worker 的最后两步。插件须先确认宿主具备 `worker_warning_v1`。
 

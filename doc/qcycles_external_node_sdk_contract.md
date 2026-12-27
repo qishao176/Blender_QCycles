@@ -1,6 +1,57 @@
 # QCycles 节点 SDK 约定 1.15-draft
 
-本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
+本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[开发指引与验收](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
+
+## 声明速查
+
+初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.15、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
+
+### nodes.json 根对象
+
+必填字段必须全部出现。字段名区分大小写。对象不接受重复键，未知字段导致注册失败。JSON 用 UTF-8 无 BOM。下表整数均不接受 true、false、null 或小数。ID 通用规则为 `[a-z][a-z0-9_]{0,39}`，版本为三段各 1 至 4 位 ASCII 十进制数字，例如 `1.2.0`。**端口 ID 另有 39 字节上限**。
+
+| 字段 | 必填 | 取值、默认及作用 |
+| --- | --- | --- |
+| `id` | 是 | 包 ID，与扩展清单 ID 及实际模块名最后一段相同。同名包不可同时登记 |
+| `version` | 是 | 节点包版本，参与 `id@version` 精确匹配。按字面比较，不做版本范围协商 |
+| `protocol`、`platform` | 是 | 整数 1、字符串 `windows-x64`。清单中对应的是复数 `platforms` 列表 |
+| `worker` | 是 | 根目录实际文件，匹配 `[a-zA-Z0-9_-]{1,60}\.exe`，解析后仍须直接位于包根。不可含参数 |
+| `dependencies` | 是 | 无外部依赖填 `{}`，否则为依赖 ID 到三段版本字符串的对象 |
+| `nodes` | 是 | 非空对象数组。节点 ID 在包内跨编辑器唯一 |
+| `budget_mb` | 是 | 每批宿主暂存 MiB，正整数，最大 2147483647。参阅[容量与策略](#容量与策略) |
+| `worker_memory_mb` | 否 | 进程组提交量 MiB，默认 512。使用时检查 `worker_memory_v1` |
+| `max_children` | 否 | 同时存活的后代数，默认 0。检查 `worker_children_v1` |
+| `timeout_ms` | 否 | 排队至完成的总毫秒数，缺省或 0 不设时限。检查 `optional_timeout_v1` |
+| `menu_label`、`translations` | 否 | 包菜单标题及包作用域词表。提供词表时检查 `label_translations_v1` |
+
+### nodes 数组的每项
+
+| 字段 | 规则 |
+| --- | --- |
+| `id`、`label` | 必填。效果 ID 写入 Task.effect，标题可翻译。不要把本地化文字写入协议 |
+| `schema` 或 `template` | 必须二选一。前者的对象用下文端口规则，检查 `socket_schema_v1`。后者是[专用适配器](#专用数据适配器)名称字符串，须存在于 `api.TEMPLATES` |
+| `submenu` | 可选，相对包根的标题数组，默认空。树类型由声明决定，无需再填顶层 tree |
+| `compute`、`gpu_compositor` | 所有合成节点必填，几何禁止。见[设备策略](#合成器设备策略与-color-模板) |
+| `gizmo` | 仅合成。省略时无操控器。schema 用绑定对象，color 模板用字符串，详见下文。检查 `translate_v1` |
+| `preview` | 可选，只用于符合[预览约束](#求解与工具)的几何 schema，检查 `mesh_preview_v1` |
+
+### 安装版本与工程身份
+
+- `blender_manifest.toml` 的 `version` 供 Blender 管理安装和升级。`nodes.json` 的 `version` 与包 ID 组成 `qx_package`。Worker 须识别这一完整字符串。`qx_effect` 是本包节点 ID。初版推荐两个版本相同。
+- 仅修复实现且维持端口和语义时，可单独提升安装版本，保留节点包版本及原生声明快照。主机还核对实际端口和保存的 `qx_schema`，包括端口名、顺序、默认值和关联。不要只看版本号判定可以恢复。对界面翻译用词表。
+- 不兼容变更使用新节点包版本并同步更新 Worker 校验。旧版本节点按缺包保留，没有自动迁移。若需同包保留旧功能，可沿用旧声明并为新功能分配新效果 ID。升级前在副本测试旧文件、动画、重开和回退，保留原 ZIP。一次只能登记同一个包 ID 的一个版本。
+
+### bpy 入口
+
+| 调用 | 返回值与时机 |
+| --- | --- |
+| `api.is_trusted()` | 当前用户的节点权限。不能代表某个包已安装、已选中或已加载 |
+| `api.register_node_module(__name__, __file__)` | 在 register 中调用，成功返回包键。失败时让异常向上传递，禁止悄悄切到进程内算法 |
+| `api.unregister_node_module(__name__)` | 在 unregister 中调用，停止本包预览、移除登记与词表。无需自己终止 Worker |
+| `api.packages()` | 当前登记描述副本组成的元组，含 key、节点 tree 等派生字段。禁用或暂停包不在其中。副本不能直接写回 nodes.json |
+| `api.new(tree, key, effect)` | 返回原生节点。未注册或编辑器不匹配时抛错。没有自动连线或强制求值 |
+| `api.status(key)`、`api.cancel(key)` | 读取包级最近状态或取消当前代次。面向整包。诊断字段见[参考实现](#windows-x64-参考实现) |
+| `api.start_preview` 等 | 仅用户主动开启的预览，参数见[求解与工具](#求解与工具) |
 
 ## 扩展入口
 
@@ -27,7 +78,7 @@
 
 ### 原生插槽声明 v1
 
-入口检查 `"socket_schema_v1" in api.FEATURES`。每个节点恰选一种 `schema` 或专用 `template`。新声明包含 version（整数 1）、tree、非空 inputs 和 outputs，顺序即原生声明顺序。每个端口必须有 id、name、type、structure。id 匹配 `[a-z][a-z0-9_]{0,39}`，在该节点内跨方向唯一。name 服从标题约束。单值参数就是可连接和动画化的原生输入。数值输入可设有限 default，分别为一个数、3 个数或 4 个数，缺省各分量为零。
+入口检查 `"socket_schema_v1" in api.FEATURES`。每个节点恰选一种 `schema` 或专用 `template`。新声明包含 version（整数 1）、tree、非空 inputs 和 outputs，顺序即原生声明顺序。每个端口必须有 id、name、type、structure。端口 id 匹配 `[a-z][a-z0-9_]{0,38}`，在该节点内跨方向唯一。Python 初检允许 40 字节，原生层要求 40 字节缓冲内含结束符，最多使用 39 字节。name 服从标题约束。单值参数就是可连接和动画化的原生输入。数值输入可设有限 default，分别为一个数、3 个数或 4 个数，缺省各分量为零。
 
 | tree | type | 输入 | 输出 |
 | --- | --- | --- | --- |
@@ -53,7 +104,7 @@
 
 ### 私有连线 private_bundle_v1
 
-注册前检查同名能力。两端指定 `type: NodeSocketBundle`、`structure: SINGLE`，必填 private_type（与端口 ID 同词法）、version（1 至 4294967295 的整数）。无默认值。端口 ID 可以不同。类型名、类型版本、包 ID 与包版本必须完全一致，mute 旁路同样检查。只接受同包几何桥接节点直接连接。未匹配或缺包时保持原生无效线，不构建此边的执行依赖，不为类型检查发起调用。私有必需输入未连接时接收节点输出原生默认值，其他有效分支照常执行。重新启用或修改连线时重新验证。
+注册前检查同名能力。两端指定 `type: NodeSocketBundle`、`structure: SINGLE`，必填 private_type（通用 ID，最长 40 字节）、version（1 至 4294967295 的整数）。无默认值。端口 ID 可以不同。类型名、类型版本、包 ID 与包版本必须完全一致，mute 旁路同样检查。只接受同包几何桥接节点直接连接。未匹配或缺包时保持原生无效线，不构建此边的执行依赖，不为类型检查发起调用。私有必需输入未连接时接收节点输出原生默认值，其他有效分支照常执行。重新启用或修改连线时重新验证。
 
 Private 平面只传一个 Ticket，依次为四个小端 uint64，分别是生产者的 generation、request、从零开始的 SocketPlane 索引、所占字节数。紧排地址用 memcpy。前三项由宿主决定，最后一项为正且存活合计受 worker_memory_mb 限制，不以此值分配宿主内存。仅当请求有私有输出时 Task.release_event 为带 SYNCHRONIZE 权限的回收事件。一次生产的分叉共享同一租约。Worker 保持数据只读至事件通知，回收后关闭句柄。样例在下一批前清理，空闲时可保留末批。所有者、代次、取消状态或租约不符禁止消费。
 
@@ -120,7 +171,83 @@ Private 平面只传一个 Ticket，依次为四个小端 uint64，分别是生�
 
 宿主每包只启动一个主 Worker，双方先 HELLO 验证协议、包和代次。每个任务只交付一次完整输入和受限输出。控制记录有固定宽度、明确字节序和上限。消息、资源通过本会话私有句柄传递。不传原始指针、对象地址、STL、可执行回调或函数表。Host 负责发起任务、取消和退出，Worker 只能答复状态、诊断及结果。无运行期反向 RPC。不同请求不能保留彼此视图。实例之间只共享不可变编译产物等资源。
 
-以当前安装版本、私有会话、Worker generation 和 request ID 识别请求，宿主同时校验取消代次。重启、取消、卸载后拒绝迟到结果。共享映射输入仅授予读取，输出独占未提交区域。校验长度、偏移、步幅、元素数、类型、权限、预期尺寸、对齐和加乘溢出。任何来自 Worker 的长度均不得决定宿主分配。CPU 预算超限、OS 分配失败、Worker 崩溃、超时、取消、协议损坏和 GPU OOM 必须能区分。GPU 后端及依赖由 Worker 选择，首版不要求 GPU 资源共享。禁止主进程直接或间接装载包库。
+以当前安装版本、私有会话、Worker generation 和 request ID 识别请求，宿主同时校验取消代次。重启、取消、卸载后拒绝迟到结果。共享映射输入仅授予读取，输出独占未提交区域。校验长度、偏移、步幅、元素数、类型、权限、预期尺寸、对齐和加乘溢出。任何来自 Worker 的长度均不得决定宿主分配。CPU 预算超限、OS 分配失败、Worker 崩溃、超时、取消、协议损坏和 GPU OOM 必须能区分。GPU 后端及依赖由 Worker 选择，当前不传递跨进程 GPU 资源。禁止主进程直接或间接装载包库。
+
+## 控制记录字节表
+
+以下表格足以手工编码 Wire v1。所有偏移均从所属结构起点算起，数字为字节。u32、u64 是小端无符号整数，f32 为 IEEE 754 单精度。数组按固定容量占位。ASCII 身份字段以 NUL 终止，其余空间填零。源码用明确长度截取。不同语言不要传递本地字符串对象、平台 long、size_t、布尔对象或指针。检查结构总长及关键偏移后再启动。
+
+### 启动和收发顺序
+
+1. 宿主按需在包目录启动主程序，命令行形式为 `worker.exe TASK REPLY READY DONE [DEPS_ROOT]`。argv[1..4] 是本进程已继承的 HANDLE 的十进制数值。argv[5] 仅在声明共享依赖时提供，使用 Unicode 读取。没有 stdin/stdout 协议，不搜索端口，不主动连接 Blender。
+2. 清除四个句柄的继承标志。TASK 用 FILE_MAP_READ 映射 65808 字节，REPLY 用 FILE_MAP_WRITE 映射 400 字节。READY 只授予 SYNCHRONIZE，DONE 只授予 EVENT_MODIFY_STATE。两事件均自动复位，无需调用 ResetEvent。这两份控制映射可常驻。
+3. 等待 READY 后读取 Task，核对魔数、协议、包键及代次。第一个操作是 Hello，不映射负载。记录非零 generation，把清零后的 Reply 写入完整 Header、64 字节 package，status=0，再置 DONE。首批计算与 Hello **可以共用同一个 request**。不要按 request 单独去重。
+4. 后续每次 READY 对应一个批次。按操作码、效果和本包声明交叉验证输入。Task.input 和 Task.output 已复制到本 Worker，分别用 FILE_MAP_READ 和 FILE_MAP_WRITE，从 0 映射所需的精确长度。句柄数值允许复用。不要按句柄做缓存键。控制记录不单独提供映射容量，必须从可信的布局规则推导长度，核对表中每个范围，再访问数据。
+5. 等待设备写入完成，释放两份**批次**视图并 CloseHandle 两个批次句柄，包括失败路径。回显 Header、package，写完 Reply 后仅置一次 DONE。回到等待状态。私有引用的 release_event 按[独立租约规则](#私有连线-private_bundle_v1)处置。不能把 DONE 视为宿主已接受结果的确认。
+6. 没有退出消息、心跳、反向请求或保证执行的析构阶段。协议错误、取消、超时或停用可能直接终止整个 Job。身份不可信、控制视图或事件不可用时应退出。可识别的算法错误应答复状态，避免只留下进程退出码。下一次启动必须重新握手。
+
+### Header · 32 字节
+
+| 偏移 | 字段 | 类型 | 内容 |
+| --- | --- | --- | --- |
+| 0、4 | signature、protocol | u32 × 2 | `0x31584e51`、1 |
+| 8 | opcode | u32 | 1 Hello，3/4 Color CPU/GPU，5 Mesh，6/7 Layers CPU/GPU，8/9 Socket CPU/GPU。2 不使用 |
+| 12 | reserved | u32 | Hello 或几何 Socket 为 0，合成为宽度，MeshBatch 为域号 |
+| 16、24 | generation、request | u64 × 2 | 进程代次及宿主请求编号，原样回显。不可作为跨会话永久 ID |
+
+### Task · 65808 字节 · 宿主写入
+
+| 偏移 | 字段 | 类型 | 内容 |
+| --- | --- | --- | --- |
+| 0 | header | Header | 32 字节 |
+| 32、40 | input、output | u64 × 2 | 本批输入和候选输出映射句柄，Hello 为 0 |
+| 48 | count | u64 | 执行域行数或像素数 N，Socket 无域时为 1 |
+| 56 | column | u32 | Socket 描述数、Mesh 每行输出浮点数、Color 单值标记或 Layers 单值位图 |
+| 60 | source_size | u32 | 有效源码字节数 0 至 65536 |
+| 64 | offset | f32[3] | 专用模板向量参数或 Factor/X/Y。Socket 参数见各平面 |
+| 76 | reserved | u32 | 合成高度、Mesh 每行输入浮点数，几何 Socket 为 0 |
+| 80、144 | package、effect | char[64] 各一 | 包键、效果 ID。Hello 无效果 |
+| 208 | release_event | u64 | 有请求的私有输出时使用，其他为 0 |
+| 216、224、232 | session、tick、triangles | u64 × 3 | 仅预览，分别为会话、刷新序号、三角形数 |
+| 240 | reserved_bytes | byte[32] | 保留，不作私有扩展 |
+| 272 | source | byte[65536] | 前 source_size 个字节有效，不假设 NUL 终止 |
+
+### Reply · 400 字节 · Worker 写入
+
+| 偏移 | 字段 | 类型 | 内容 |
+| --- | --- | --- | --- |
+| 0 | header | Header | 原样回显 32 字节，包括 reserved |
+| 32、40、48 | offset、bytes、count | u64 × 3 | 输出起点 0、有效总字节数、按操作码解释的数量 |
+| 56、60、64 | stride、format、access | u32 × 3 | 成功批次的步长、格式、权限 2。上述六个布局字段在 Hello 或失败时全部填 0 |
+| 68 | status | u32 | 0 成功，其余见状态表 |
+| 72 | compilations | u64 | Worker 报告的编译计数，不使用填 0 |
+| 80 | package | char[64] | 从 Task 的偏移 80 逐字节复制 64 字节 |
+| 144 | diagnostic | char[256] | 建议最多 255 字节可打印 ASCII 再补 NUL。警告前缀也占空间，翻译见[节点警告与错误详情](#节点警告与错误详情) |
+
+| status | 宿主诊断 | 使用条件 |
+| --- | --- | --- |
+| 0 Ok | OK 或 WARNING | 正常完整输出，或带可恢复提示的完整输出 |
+| 1 CpuOom | CPU_OOM | Worker 私有内存申请失败 |
+| 2 GpuOom | GPU_OOM | Worker 设备内存不足 |
+| 3 InvalidProgram | INVALID_PROGRAM | 用户程序不合法，可附行号和原因 |
+| 4 Unsupported | UNSUPPORTED | 算法、形状或设备能力不支持 |
+| 5 ComputationFailed | COMPUTATION_FAILED | 运算失败，可附稳定、可翻译的具体原因 |
+| 6 MappingFailed | MAPPING_FAILED | 无法映射本批数据 |
+
+未知状态触发 BAD_STATUS。只有 3 和 5 会把失败详情附在错误类别后。设备不足不要伪装成 5，否则失去设备错误分类。只有[显式声明等价回退](#合成器设备策略与-color-模板)且 2 或 4 通过回包校验时才可能重新派发 CPU 任务。
+
+### SocketPlane · 72 字节
+
+| 偏移 | 字段 | 类型 | 检查 |
+| --- | --- | --- | --- |
+| 0 | id | char[40] | 与声明顺序和稳定端口 ID 一致，必须有 NUL |
+| 40、44 | type、shape | u32 × 2 | 1/3/4/5/6 分别为 Scalar/Vec3/RGBA/Positions/Private。0/1/2 分别为 Single/ImagePlane/MeshVertices |
+| 48、52 | access、stride | u32 × 2 | 1 输入、2 需要的输出、0 未使用输出。每元素字节数依类型为 4/12/16/12/32 |
+| 56、64 | offset、count | u64 × 2 | 所在映射内的字节偏移、元素数，未使用的输出两者均为 0 |
+
+**通用解码方法**　先核对声明项数 K，输入游标从 `72 × K` 开始，输出游标从 0 开始。依次核对 ID、方向、类型、形状、步长及期望数量，跳过 access=0 的输出。使用各自游标作为预期 offset，每项检查 `stride > 0 && cursor <= limit && count <= (limit - cursor) / stride` 后再累加。limit 取实现的可用长度上限，再核对所需映射是否成功。拒绝空洞、覆盖、重叠、未知字段组合及不符合声明的形状。预览三角形尾部另行检查。数据紧排，无保证的 SIMD 对齐。成功时只按输出游标回报 bytes，不包含输入表和 64 字节保护区。
+
+**算例**　入门包 `move` 处理 8 个点时，输入表为 [0,216)，mesh 为 [216,312)，delta 为 [312,324)，独立输出 moved 为 [0,96)。Reply 为 `offset=0, bytes=96, count=24, stride=4, format=6, access=2`。面板显示 324 + 96 = 420 字节。注意 Task.count=8，Reply.count=24。`gain` 的 8×8 图像则为 216 + 1024 + 4 + 1024 = 2268 字节。单值颜色及 1×1 纹理均为 252 字节，必须用 shape 区分。
 
 ## MeshBatch 属性保护
 
@@ -191,7 +318,7 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 
 ## Windows x64 参考实现
 
-- ZIP 使用 Blender 扩展入口及 `nodes.json`。见 `tests/qcycles_nodes/build_packages.py`。包 ID 和三段式版本组合成精确键，更新到不同版本时保留旧节点为占位。Text 是节点的 `source` 属性。仅在已授权节点扩展并启用该包时计算。
+- ZIP 使用 Blender 扩展入口及 `nodes.json`。精确键取自节点包 ID 和 `nodes.json` 版本，见[安装版本与工程身份](#安装版本与工程身份)。Text 是节点的 `source` 属性。仅在已授权节点扩展并启用该包时计算。
 - 本机依赖根来自 `QCYCLES_NODE_DEPS`，例如声明 `{"solver":"2.1.0"}` 会预检根目录下的 `solver/2.1.0`。库文件及实际二进制兼容性由 Worker 复核。主进程不加载依赖，不改变搜索路径。
 - 进程入口按顺序接受十进制任务映射、回复映射、任务事件、完成事件句柄，最后可附依赖根目录。包内私有缓存完全归 Worker 管理。设备工作结束、读写视图释放后才能发送完成事件。禁止跨请求保留映射。严禁把插件缓存路径作为用户工程给出的启动参数。
 - `source/blender/nodes/QX_wire.hh` 为布局依据。小端 Header 32 字节，Task 65808 字节，Reply 400 字节。HELLO 与执行请求都必须回显 Header 和固定 64 字节包键。Task 的 input 和 output 是独立的映射句柄。Task.release_event 占原保留区首八字节，source 从字节 272 开始。输出末尾 64 字节越界检测区不计入 bytes，插件不得写入。
@@ -224,7 +351,7 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 
 这是独立实现的 VEX 风格表达式语言，不含 SideFX 编译器或运行时，未承诺原版兼容。程序使用原生 Text ID，在 Worker 内编译。每个选中元素按语句顺序写回自身，原始编号在选择后仍然有效。
 
-- 四域 Wrangle使用上表对应域的符号。列可按宽度使用 f@ 或 v@ 前缀，或由 @ 自动匹配。所有域均可读取 @offset。
+- 四域 Wrangle 使用上表对应域的符号。列可按宽度使用 f@ 或 v@ 前缀，或由 @ 自动匹配。所有域均可读取 @offset。
 - Point 可写 @P 或 v@P，向量支持 .x、.y、.z。
 - float 和 vector 局部变量、标量广播、括号、常见四则运算优先级、赋值与四种复合赋值、分号、行注释与块注释。函数包括 set、dot、length、sin、cos、sqrt、abs、floor、ceil、min、max、clamp、lerp。
 - 含协议末尾 LF 最多 64 KiB 源码，最多 16 个局部变量、32 层表达式、512 条内部指令。最多缓存 8 个程序，按完整源码和规范化的有序布局匹配，包括域、列名、类型宽度和参考标志。参数、属性值与行数变化无需重编。错误报告源行号，运行时错误还报告域与原始编号。诊断按固定回复长度过滤可打印 ASCII。
