@@ -1413,12 +1413,8 @@ def compositor(device, memory_only=False):
         tree.links.new(invert.outputs[0], out.inputs[0])
         assert render("recovered") == clean
         assert any(p.is_file() for p in directory.rglob("*"))
-        files.format.media_type = "DEEP_EXR"
-        files.directory = str(profile.parent / "deep")
-        render("deep_guard", "Direct Deep EXR output")
-        assert not list((profile.parent / "deep").glob("*"))
         tree.nodes.remove(files)
-        assert render("after_deep") == clean
+        assert render("after_file_output") == clean
     finally:
         scene.render.engine = previous
         bpy.utils.unregister_class(Pixels)

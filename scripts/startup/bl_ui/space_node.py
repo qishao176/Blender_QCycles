@@ -221,13 +221,6 @@ class NODE_HT_header(Header):
                     layout.popover(panel="NODE_PT_geometry_node_tool_mode", text="Modes")
                     layout.popover(panel="NODE_PT_geometry_node_tool_options", text="Options")
                 display_pin = False
-        elif snode.tree_type == 'LPENodeTree':
-            NODE_MT_editor_menus.draw_collapsible(context, layout)
-            layout.separator_spacer()
-            if snode.pin:
-                layout.template_ID(snode, "node_tree", new="node.new_node_tree")
-            else:
-                layout.template_ID(context.view_layer, "lpe_node_tree", new="node.new_node_tree")
         else:
             # Custom node tree is edited as independent ID block
             NODE_MT_editor_menus.draw_collapsible(context, layout)
@@ -248,9 +241,6 @@ class NODE_HT_header(Header):
 
         # Backdrop
         if is_compositor and snode.node_tree_sub_type == 'SCENE':
-            row = layout.row(align=True)
-            row.operator("node.compositor_run", text="Run", icon='PLAY')
-            row.prop(scene.render, "use_auto_compositing", text="Auto Run")
             row = layout.row(align=True)
             row.prop(snode, "show_backdrop", toggle=True)
             row.active = snode.node_tree is not None
@@ -278,67 +268,6 @@ class NODE_HT_header(Header):
         row.active = snode.node_tree is not None
         sub.active = overlay.show_overlays and row.active
         sub.popover(panel="NODE_PT_overlay", text="")
-
-
-class NODE_PT_lpe_state_budget(Panel):
-    bl_space_type = 'NODE_EDITOR'
-    bl_region_type = 'UI'
-    bl_category = "LPE"
-    bl_label = "State Budget"
-
-    @classmethod
-    def poll(cls, context):
-        space = context.space_data
-        return space and space.tree_type == 'LPENodeTree' and space.edit_tree
-
-    def draw(self, context):
-        tree = context.space_data.edit_tree
-        layout = self.layout
-        if not bpy.app.build_options.cycles:
-            layout.label(text="Cycles compiler unavailable", icon='INFO')
-            return
-        import _cycles
-        budget = _cycles.lpe_state_budget(tree.as_pointer(), context.scene.as_pointer(),
-                                          context.view_layer.as_pointer())
-        if not budget['available']:
-            layout.label(text="Cycles compiler unavailable", icon='INFO')
-            return
-        if budget['error']:
-            import textwrap
-            column = layout.column()
-            column.alert = True
-            column.label(text="Invalid LPE Graph", icon='ERROR')
-            for line in textwrap.wrap(budget['error'], width=42):
-                column.label(text=line, translate=False)
-        else:
-            phases = [('render', iface_("Render"))]
-            if budget['independent_photon']:
-                phases.append(('photon', iface_("Photon")))
-            phases.append(('viewport', iface_("IPR")))
-            for phase, label in phases:
-                minimum, shadows, dynamic = budget[phase]
-                count = str(minimum)
-                if dynamic:
-                    count += "+"
-                elif shadows:
-                    count += "–" + str(minimum + shadows)
-                row = layout.row()
-                row.alert = minimum > budget['limit']
-                row.label(text=f"{label}: {count} / {budget['limit']}", translate=False)
-            if budget['exceeded'] or budget['viewport'][0] > budget['limit']:
-                layout.label(text="Reduce iterations or outputs", icon='ERROR')
-            if any(budget[phase][1] for phase, _ in phases):
-                layout.label(text="Shadow selections need binding", icon='INFO')
-            if budget['weak_lights']:
-                # Plain label: Blender has no yellow text, and alert would paint
-                # it like an error. The INFO icon reads as a warning.
-                column = layout.column()
-                column.label(text="有灯光的颜色通道低于 0.2", icon='INFO')
-                column.label(text="缓存预览无法重建该通道")
-                column.label(text="请修改灯光颜色或重新渲染")
-            if any(budget[phase][2] for phase, _ in phases):
-                layout.label(text="Light edit instances pending", icon='INFO')
-                layout.label(text="Exact total checked before sampling")
 
 
 class NODE_PT_gizmo_display(Panel):
@@ -375,52 +304,6 @@ class NODE_MT_editor_menus(Menu):
         layout.menu("NODE_MT_select")
         layout.menu("NODE_MT_add")
         layout.menu("NODE_MT_node")
-
-
-def draw_lpe_nodes(menu, layout, category=None):
-    # Node types, storage and operators are registered natively in C++.
-    categories = {
-        'INPUT': ("LPENodeTotalLighting", "LPENodeLight", "LPENodeObject", "LPENodeMaterial",
-                  "LPENodeCollection", "LPENodeWorld", "ShaderNodeRGB", "ShaderNodeValue"),
-        'OUTPUT': ("LPENodeSceneEdit", "LPENodeOutput", "LPENodeViewer"),
-        'COLOR': ("LPENodeLightOffset", "LPENodeLightHSL", "LPENodeLightBrightnessContrast",
-                  "LPENodeLightOverride"),
-        'TOOLS': ("LPENodeEvent", "LPENodeMerge", "LPENodeMask", "ShaderNodeMath", "NodeReroute", "NodeFrame"),
-    }
-    node_types = categories[category] if category else sum(categories.values(), ())
-    for node_type in node_types:
-        menu.node_operator(layout, node_type)
-    if category in {None, 'TOOLS'}:
-        props = menu.repeat_zone(layout, "Repeat Zone")
-        props.add_default_geometry_link = False
-
-
-class NODE_MT_lpe_input(node_add_menu.AddNodeMenu):
-    bl_label = "Input"
-
-    def draw(self, _context):
-        draw_lpe_nodes(self, self.layout, 'INPUT')
-
-
-class NODE_MT_lpe_output(node_add_menu.AddNodeMenu):
-    bl_label = "Output"
-
-    def draw(self, _context):
-        draw_lpe_nodes(self, self.layout, 'OUTPUT')
-
-
-class NODE_MT_lpe_color(node_add_menu.AddNodeMenu):
-    bl_label = "Color"
-
-    def draw(self, _context):
-        draw_lpe_nodes(self, self.layout, 'COLOR')
-
-
-class NODE_MT_lpe_tools(node_add_menu.AddNodeMenu):
-    bl_label = "Utilities"
-
-    def draw(self, _context):
-        draw_lpe_nodes(self, self.layout, 'TOOLS')
 
 
 class NODE_OT_qcycles_add(bpy.types.Operator):
@@ -542,9 +425,6 @@ class NODE_MT_add(node_add_menu.AddNodeMenu):
             layout.menu_contents("NODE_MT_shader_node_add_all")
         elif snode.tree_type == 'TextureNodeTree':
             layout.menu_contents("NODE_MT_texture_node_add_all")
-        elif snode.tree_type == 'LPENodeTree':
-            for menu in ('NODE_MT_lpe_input', 'NODE_MT_lpe_output', 'NODE_MT_lpe_color', 'NODE_MT_lpe_tools'):
-                layout.menu(menu)
         elif nodeitems_utils.has_node_categories(context):
             # Actual node sub-menus are defined by draw functions from node categories.
             nodeitems_utils.draw_node_categories_menu(self, context)
@@ -575,8 +455,6 @@ class NODE_MT_swap(node_add_menu.SwapNodeMenu):
             layout.menu_contents("NODE_MT_shader_node_swap_all")
         elif snode.tree_type == 'TextureNodeTree':
             layout.menu_contents("NODE_MT_texture_node_swap_all")
-        elif snode.tree_type == 'LPENodeTree':
-            draw_lpe_nodes(self, layout)
 
 
 class NODE_MT_view(Menu):
@@ -1044,10 +922,6 @@ class NODE_PT_active_node_generic(Panel):
         col = layout.column()
         col.prop(node, "name", placeholder="Name")
         col.prop(node, "label", placeholder="Custom Label")
-        if node.bl_idname == "LPENodeOutput":
-            source = node.get("cycles_query_light")
-            if isinstance(source, bpy.types.Light):
-                col.label(text=source.name_full, icon='LIGHT_DATA', translate=False)
 
         col = col.column(heading="Color")
         col.active = node.bl_idname != "NodeReroute"
@@ -1462,11 +1336,6 @@ classes = (
     NODE_OT_qcycles_add,
     NODE_MT_qcycles,
     NODE_HT_header,
-    NODE_MT_lpe_input,
-    NODE_MT_lpe_output,
-    NODE_MT_lpe_color,
-    NODE_MT_lpe_tools,
-    NODE_PT_lpe_state_budget,
     NODE_MT_editor_menus,
     NODE_MT_add,
     NODE_MT_swap,

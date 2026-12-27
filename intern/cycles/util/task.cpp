@@ -114,10 +114,7 @@ DedicatedTaskPool::~DedicatedTaskPool()
 {
   wait();
 
-  {
-    const thread_scoped_lock lock(queue_mutex);
-    do_exit = true;
-  }
+  do_exit = true;
   queue_cond.notify_all();
 
   worker_thread->join();

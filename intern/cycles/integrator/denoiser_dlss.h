@@ -14,8 +14,6 @@ struct NVSDK_NGX_CUDADevice;
 
 CCL_NAMESPACE_BEGIN
 
-class Progress;
-
 /* Implementation of denoising API which uses DLSS. */
 class DLSSDenoiser : public DenoiserGPU {
  public:
@@ -23,50 +21,8 @@ class DLSSDenoiser : public DenoiserGPU {
   ~DLSSDenoiser();
 
   static bool is_device_supported(const DeviceInfo &device);
-  static bool pack_layout(const BufferParams &src,
-                          BufferParams &packed,
-                          vector<int> &offsets,
-                          string_view input_pass = "Combined");
-  /* Only a transition between animation frames has scene motion. */
-  enum class History { RESET, SAME_FRAME, PREVIOUS_FRAME };
-  bool reconstruct_tile(RenderBuffers &input,
-                        int2 size,
-                        vector<float4> &rgba,
-                        History history = History::RESET,
-                        bool readback = true,
-                        int resident_samples = 0,
-                        float2 jitter = make_float2(0.0f));
-
-  static void merge_tile(const vector<float4> &tile,
-                         int2 input,
-                         int2 output,
-                         int2 origin,
-                         int2 end,
-                         int margin,
-                         vector<float4> &rgba);
-
-  /* The merged input stays on its original raster, including its count and LPE passes. */
-  bool reconstruct_film(RenderBuffers &film,
-                        int2 size,
-                        int tile_size,
-                        vector<float4> &rgba,
-                        Progress *progress,
-                        string_view input_pass = "Combined");
-  /* Keep motion history until the surface estimator or the ray precision policy changes. */
-  void set_preview_path_settings(const KernelIntegrator &integrator);
-  bool reconstruct_preview(const BufferParams &src,
-                           const BufferParams &dst,
-                           RenderBuffers *buffers,
-                           int samples,
-                           float2 jitter,
-                           const PassAccessor::PassAccessInfo &edits,
-                           bool changed);
 
  private:
-  bool evaluate(const DenoiseContext &context,
-                const DenoisePass &pass,
-                bool reset_history,
-                float2 jitter);
   bool denoise_create_if_needed(DenoiseContext &context) override;
 
   bool denoise_configure_if_needed(DenoiseContext &context) override;
@@ -77,7 +33,6 @@ class DLSSDenoiser : public DenoiserGPU {
                                         const DenoisePass &pass) override;
 
   bool denoise_filter_guiding_preprocess(DenoiseContext &context) override;
-  bool preprocess_guides(DenoiseContext &context, bool use_motion);
 
   bool denoise_run(const DenoiseContext &context, const DenoisePass &pass) override;
 
@@ -103,14 +58,6 @@ class DLSSDenoiser : public DenoiserGPU {
 
   int last_width_ = 0;
   int last_height_ = 0;
-  int last_input_width_ = 0;
-  int last_input_height_ = 0;
-  bool previous_edited_ = false;
-  bool edit_changed_ = false;
-  float preview_gaussian_support_ = 0.0f;
-  int preview_gaussian_neighbors_ = 0;
-  bool preview_far_origin_precision_ = false;
-  bool preview_path_settings_changed_ = false;
   float last_upscale_factor_ = 0.0f;
 };
 

@@ -6,52 +6,9 @@ from __future__ import annotations
 
 import bpy
 from bpy.types import Operator
-from bpy.props import EnumProperty, IntProperty, StringProperty
+from bpy.props import StringProperty
 
 from bpy.app.translations import pgettext_tip as tip_
-
-
-class CYCLES_OT_prewarm_optix_cache(Operator):
-    """QCycles: Prewarm built-in Cycles OptiX render kernels and denoisers in the configured driver caches. """ \
-        """Runs synchronously without rendering a scene. Excludes OSL shaders and custom OSL cameras"""
-    bl_idname = "cycles.prewarm_optix_cache"
-    bl_label = "Prewarm OptiX Render Kernels"
-
-    cpu_threads: IntProperty(
-        name="CPU Threads",
-        description="QCycles: Compilation threads per device. Negative values reserve that many logical "
-                    "CPUs, zero uses all available CPUs. Driver-managed compilation may differ",
-        default=-2)
-
-    device_id: StringProperty(
-        name="Device ID",
-        description="QCycles: Cycles OptiX device ID, or leave empty to warm all available OptiX devices")
-
-    geometry_profile: IntProperty(
-        name="Geometry Profile",
-        description="Profile number from the OptiX warm-up log. 1 selects static triangles, 0 selects all",
-        min=0, max=16, default=0)
-    method: EnumProperty(
-        name="Caustics Method",
-        items=(('ALL', "All", ""), ('MNEE', "MNEE", ""), ('PHOTON', "Photon", ""),
-               ('LIGHT_TRACING', "Light Tracing", "")),
-        default='ALL')
-    shading: EnumProperty(
-        name="Shading",
-        items=(('ALL', "All", ""), ('SVM', "Standard", ""),
-               ('SUBSURFACE', "Subsurface", ""), ('RAYTRACE', "Ray Tracing Nodes", "")),
-        default='ALL')
-
-    def execute(self, context):
-        import _cycles
-        try:
-            _cycles.prewarm_optix_cache(
-                self.device_id, self.cpu_threads, self.geometry_profile, self.method, self.shading)
-        except RuntimeError as exc:
-            self.report({'ERROR'}, str(exc))
-            return {'CANCELLED'}
-        self.report({'INFO'}, "OptiX render kernel warm-up completed")
-        return {'FINISHED'}
 
 
 class CYCLES_OT_use_shading_nodes(Operator):
@@ -192,7 +149,6 @@ class CYCLES_OT_merge_images(Operator):
 
 
 classes = (
-    CYCLES_OT_prewarm_optix_cache,
     CYCLES_OT_use_shading_nodes,
     CYCLES_OT_denoise_animation,
     CYCLES_OT_merge_images

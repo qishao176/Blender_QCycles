@@ -23,7 +23,6 @@
 namespace blender {
 
 struct bContext;
-struct PointerRNA;
 
 namespace ui {
 
@@ -466,9 +465,6 @@ class TreeViewBuilder {
  private:
   static void ensure_min_rows_items(AbstractTreeView &tree_view);
 };
-
-/** Draw the collection hierarchy and restriction toggles for the given view layer. */
-void template_view_layer_collection_tree(Layout *layout, const bContext *C, PointerRNA *ptr);
 
 /** \} */
 

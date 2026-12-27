@@ -81,13 +81,6 @@ class Shader : public Node {
   NODE_SOCKET_API(EmissionSampling, emission_sampling_method)
   NODE_SOCKET_API(bool, use_transparent_shadow)
   NODE_SOCKET_API(bool, use_bump_map_correction)
-  NODE_SOCKET_API(bool, use_disney_glossy_terminator)
-  NODE_SOCKET_API(bool, caustics_reflective)
-  NODE_SOCKET_API(bool, caustics_refractive)
-  NODE_SOCKET_API(bool, photon_caustics_zero_roughness)
-  NODE_SOCKET_API(bool, photon_caustics_geometry_normal)
-  NODE_SOCKET_API(int, nested_dielectric_priority)
-  NODE_SOCKET_API(bool, use_nested_dielectric_union)
   NODE_SOCKET_API(VolumeSampling, volume_sampling_method)
   NODE_SOCKET_API(int, volume_interpolation_method)
   NODE_SOCKET_API(float, volume_step_rate)
@@ -117,8 +110,6 @@ class Shader : public Node {
   /* information about shader after compiling */
   bool has_surface;
   bool has_surface_transparent;
-  bool has_surface_photon_capture = false;
-  bool has_surface_photon_receiver_eval = false;
   bool has_surface_raytrace;
   bool has_volume;
   bool has_displacement;
@@ -262,8 +253,6 @@ class ShaderManager {
   float3 xyz_to_b;
   float3 rgb_to_y;
   float3 white_xyz;
-  float3 photon_dispersion_norm = zero_float3();
-  float4 photon_spectrum_response[3] = {};
   float3 rec709_to_r;
   float3 rec709_to_g;
   float3 rec709_to_b;
@@ -281,7 +270,6 @@ class ShaderManager {
                                 const size_t n);
 
   void compute_thin_film_table(const Transform &xyz_to_rgb);
-  void compute_photon_spectrum();
 
   uint64_t get_graph_kernel_features(ShaderGraph *graph);
 

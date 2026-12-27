@@ -252,8 +252,7 @@ ccl_device_forceinline bool area_light_eval(const ccl_global KernelLight *klight
                                             ccl_private float3 *light_P,
                                             ccl_private LightSample *ccl_restrict ls,
                                             const float2 rand,
-                                            const bool sample_coord,
-                                            const bool use_far_origin_precision = false)
+                                            bool sample_coord)
 {
   float3 axis_u = klight->area.axis_u;
   float3 axis_v = klight->area.axis_v;
@@ -306,18 +305,8 @@ ccl_device_forceinline bool area_light_eval(const ccl_global KernelLight *klight
   }
 
   if (sample_coord) {
-    if (!in_volume_segment && use_far_origin_precision && klight->area.tan_half_spread == 0.0f) {
-      /* The source is the perpendicular projection onto the lamp. Recovering the
-       * direction from two rounded world positions can exceed the 1e-5 angular
-       * tolerance and discard a valid parallel sample before its PDF is used. */
-      ls->D = -Ng;
-      ls->t = dot(ray_P - klight->co, Ng);
-      *light_P = ray_P - ls->t * Ng;
-    }
-    else {
-      *light_P = light_P_new;
-      ls->D = safe_normalize_len(*light_P - ray_P, &ls->t);
-    }
+    *light_P = light_P_new;
+    ls->D = safe_normalize_len(*light_P - ray_P, &ls->t);
   }
 
   /* Convert radiant flux to radiance. */
@@ -337,8 +326,7 @@ ccl_device_forceinline bool area_light_eval(const ccl_global KernelLight *klight
 }
 
 template<bool in_volume_segment>
-ccl_device_inline bool area_light_sample(KernelGlobals kg,
-                                         const ccl_global KernelLight *klight,
+ccl_device_inline bool area_light_sample(const ccl_global KernelLight *klight,
                                          const float2 rand,
                                          const float3 P,
                                          ccl_private LightSample *ls)
@@ -352,9 +340,7 @@ ccl_device_inline bool area_light_sample(KernelGlobals kg,
     }
   }
 
-  if (!area_light_eval<in_volume_segment>(
-          klight, P, &ls->P, ls, rand, true, kernel_data.integrator.use_far_origin_precision))
-  {
+  if (!area_light_eval<in_volume_segment>(klight, P, &ls->P, ls, rand, true)) {
     return false;
   }
 
@@ -385,15 +371,13 @@ ccl_device_inline bool area_light_sample(KernelGlobals kg,
   return true;
 }
 
-ccl_device_forceinline void area_light_mnee_sample_update(KernelGlobals kg,
-                                                          const ccl_global KernelLight *klight,
+ccl_device_forceinline void area_light_mnee_sample_update(const ccl_global KernelLight *klight,
                                                           ccl_private LightSample *ls,
                                                           const float3 P)
 {
   if (klight->area.tan_half_spread == 0) {
     /* Update position on the light to keep the direction fixed. */
-    area_light_eval<false>(
-        klight, P, &ls->P, ls, zero_float2(), true, kernel_data.integrator.use_far_origin_precision);
+    area_light_eval<false>(klight, P, &ls->P, ls, zero_float2(), true);
   }
   else {
     ls->D = safe_normalize_len(ls->P - P, &ls->t);

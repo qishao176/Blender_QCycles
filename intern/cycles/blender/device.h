@@ -5,7 +5,6 @@
 #pragma once
 
 namespace blender {
-struct PointerRNA;
 struct Scene;
 struct UserDef;
 }  // namespace blender
@@ -13,10 +12,6 @@ struct UserDef;
 #include "device/device.h"
 
 CCL_NAMESPACE_BEGIN
-
-const char *blender_vcm_fallback_reason(blender::Scene &scene);
-bool blender_scene_uses_vcm(blender::Scene &scene);
-bool blender_caustics_events_enabled(blender::PointerRNA &cycles);
 
 /* Get number of threads to use for rendering. */
 int blender_device_threads(blender::Scene &b_scene);

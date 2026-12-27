@@ -24,7 +24,6 @@
 
 namespace blender {
 struct Main;
-struct RenderDeepData;
 class ComputeContext;
 }  // namespace blender
 
@@ -92,13 +91,6 @@ class Context {
    * caller's responsibility. */
   virtual Result get_pass(const Scene *scene, int view_layer, const char *name);
 
-  /** Get Deep EXR data for the given scene/view layer. Returns false when unavailable. */
-  virtual bool get_deep_data(const Scene *scene,
-                             int view_layer_id,
-                             RenderDeepData **r_data,
-                             int *r_width,
-                             int *r_height) const;
-
   /* Get the render settings for compositing. This could be different from scene->r render settings
    * in case the render size or other settings needs to be overwritten. */
   virtual const RenderData &get_render_data() const;
@@ -138,9 +130,6 @@ class Context {
   virtual bool is_canceled() const;
   /* Stop this evaluation without globally canceling unrelated views or jobs. */
   void fail_evaluation();
-
-  /* The final render writer needs a canvas-sized buffer for external images. */
-  bool has_external_image = false;
 
   /* Get the normalized render percentage of the active scene. */
   float get_render_percentage() const;

@@ -92,8 +92,6 @@ struct FresnelGeneralizedSchlick {
   Spectrum f0, f90;
   /* Negative exponent signals a special case where the real Fresnel is remapped to F0...F90. */
   float exponent;
-  /* Light-side Principled glass attenuates only transmitted flux, after lobe selection. */
-  float transmission_scale;
 };
 
 struct FresnelF82Tint {
@@ -119,8 +117,6 @@ struct MicrofacetBsdf {
   /* Fresnel model to apply, as well as the extra data for it.
    * For NONE and DIELECTRIC, no extra storage is needed, so the pointer is nullptr for them. */
   int fresnel_type;
-  /* Derivative of this glass closure's eta per nm, for light-side photon differentials. */
-  float photon_ior_slope;
   ccl_private void *fresnel;
 
   float3 T;
@@ -137,13 +133,6 @@ struct Coat {
 };
 
 /* -------------------------------------------------------------------- */
-/* Apply the photon override before constructing closures and computing their layer weights.
- * This works for both perceptual roughness and microfacet alpha (both are zero for a delta). */
-ccl_device_inline float bsdf_photon_roughness(const ccl_private ShaderData *sd, const float value)
-{
-  return (sd->runtime_flag & SR_PHOTON_ZERO_ROUGHNESS) ? 0.0f : value;
-}
-
 /** \name GGX LUT Index Mapping Functions
  *
  * This section contains functions to map from GGX alphas, IOR, and mu to the indices of
@@ -205,8 +194,7 @@ generalized_schlick_setup(const float ior,
           /* .tint = */ tint,
           /* .f0 = */ F0_from_ior(ior) * reflection_tint,
           /* .f90 = */ one_spectrum(),
-          /* .exponent = */ -ior,
-          /* .transmission_scale = */ 1.0f};
+          /* .exponent = */ -ior};
 }
 
 /* Beckmann VNDF importance sampling algorithm from:
@@ -348,67 +336,8 @@ ccl_device_forceinline float3 microfacet_ggx_sample_vndf(const float3 wi,
 
 /* Calculate ior of potentially dispersive materials, using Cauchy empirical formula. Input ior is
  * the ior at the Fraunhofer d spectral line, after applying backface flipping. */
-ccl_device_inline float dielectric_spectral_ior(const float ior, const float inv_abbe,
-                                                const float wavelength)
+ccl_device_inline float bsdf_glass_ior(ccl_private ShaderData *sd, float ior, const float inv_abbe)
 {
-  constexpr float d = 0.5876f, C = 0.6563f, F = 0.4861f;
-  const float B = (ior - 1.0f) * inv_abbe / (1.0f / (F * F) - 1.0f / (C * C));
-  return max(1e-5f, ior + B * (1.0f / sqr(wavelength) - 1.0f / (d * d)));
-}
-
-ccl_device_inline float dielectric_outer_ior(const ccl_private ShaderData *sd)
-{
-  if (sd->medium_ior <= 0.0f) return 1.0f;
-#ifdef __SPECTRAL__
-  if (sd->medium_inv_abbe != 0.0f)
-    return dielectric_spectral_ior(sd->medium_ior, sd->medium_inv_abbe,
-                                   sample_wavelength(sd->rand_wavelength));
-#endif
-  return sd->medium_ior;
-}
-
-/* Keep the material's intrinsic transmission filter, excluding the surrounding
- * medium, otherwise successive transitions would recursively multiply tints.
- * Same-IOR closure mixtures use their authored lobe weights. */
-ccl_device_inline void dielectric_record_transmission_tint(ccl_private ShaderData *sd,
-                                                           const Spectrum tint,
-                                                           const float weight,
-                                                           const float ior,
-                                                           const float inv_abbe)
-{
-  if (sd->medium_ior > 0.0f && weight > 0.0f) {
-    sd->interior_ior = ior;
-    sd->interior_inv_abbe = inv_abbe;
-    sd->interior_transmission_tint += weight * tint;
-    sd->interior_transmission_weight += weight;
-  }
-}
-
-ccl_device_inline Spectrum dielectric_outer_transmission_tint(const ccl_private ShaderData *sd)
-{
-  return sd->medium_ior > 0.0f ? sd->medium_transmission_tint : one_spectrum();
-}
-
-ccl_device_inline float bsdf_glass_ior(ccl_private ShaderData *sd,
-                                       float ior,
-                                       const float inv_abbe,
-                                       ccl_private float *photon_ior_slope = nullptr)
-{
-  if (sd->medium_ior > 0.0f) {
-    const bool back = (sd->runtime_flag & SR_BACKFACING) != 0;
-    sd->interior_ior = back ? 1.0f / ior : ior;
-    sd->interior_inv_abbe = inv_abbe;
-    float inner = sd->interior_ior, outer = sd->medium_ior;
-#ifdef __SPECTRAL__
-    if (inv_abbe != 0.0f || sd->medium_inv_abbe != 0.0f) {
-      const float wavelength = sample_wavelength(sd->rand_wavelength);
-      inner = dielectric_spectral_ior(inner, inv_abbe, wavelength);
-      outer = dielectric_spectral_ior(outer, sd->medium_inv_abbe, wavelength);
-      sd->runtime_flag |= SR_BSDF_HAS_DISPERSION;
-    }
-#endif
-    return back ? outer / inner : inner / outer;
-  }
 #ifdef __SPECTRAL__
   if (!(sd->shader_flag & SD_REQUIRES_WAVELENGTH) || (inv_abbe == 0.0f)) {
     return ior;
@@ -435,16 +364,10 @@ ccl_device_inline float bsdf_glass_ior(ccl_private ShaderData *sd,
 
   /* OpenPBR Surface specification v1.1.1, Eq. (55). */
   ior = A + B / sqr(wavelength);
-  if (photon_ior_slope) {
-    /* Cauchy uses micrometers. The photon beam transports its derivative per nanometer. */
-    const float dn = -0.002f * B / (sqr(wavelength) * wavelength);
-    *photon_ior_slope = backfacing ? -dn / sqr(ior) : dn;
-  }
   return backfacing ? 1.0f / ior : ior;
 #else
   (void)sd;
   (void)inv_abbe;
-  (void)photon_ior_slope;
   return ior;
 #endif
 }
@@ -909,18 +832,6 @@ ccl_device_forceinline int bsdf_microfacet_eval_flag(const ccl_private Microface
   return alpha_is_almost_specular(bsdf->alpha_x, bsdf->alpha_y) ? 0 : SR_BSDF_HAS_EVAL;
 }
 
-/* Keep the Fresnel probabilities independent of the light-side transmission control. */
-ccl_device_forceinline Spectrum microfacet_transmitted_flux(
-    const ccl_private MicrofacetBsdf *bsdf, const FresnelCoeff coeff)
-{
-  if (bsdf->fresnel_type == MicrofacetFresnel::GENERALIZED_SCHLICK) {
-    const ccl_private FresnelGeneralizedSchlick *fresnel =
-        (const ccl_private FresnelGeneralizedSchlick *)bsdf->fresnel;
-    return coeff.transmittance * fresnel->transmission_scale;
-  }
-  return coeff.transmittance;
-}
-
 template<MicrofacetType m_type>
 ccl_device Spectrum bsdf_microfacet_eval(KernelGlobals kg,
                                          const ccl_private ShaderClosure *sc,
@@ -1007,9 +918,8 @@ ccl_device Spectrum bsdf_microfacet_eval(KernelGlobals kg,
   const float lobe_pdf = is_transmission ? 1.0f - pdf_reflect : pdf_reflect;
 
   *pdf = common * lobe_pdf / (1.0f + lambdaI);
-  const Spectrum value = is_transmission ? microfacet_transmitted_flux(bsdf, coeff) :
-                                           coeff.reflectance;
-  return value * common / (1.0f + lambdaO + lambdaI);
+  return (is_transmission ? coeff.transmittance : coeff.reflectance) * common /
+         (1.0f + lambdaO + lambdaI);
 }
 
 template<MicrofacetType m_type>
@@ -1098,7 +1008,7 @@ ccl_device int bsdf_microfacet_sample(KernelGlobals kg,
   }
 
   if (do_refract) {
-    *eval = microfacet_transmitted_flux(bsdf, coeff);
+    *eval = coeff.transmittance;
     *pdf = 1.0f - pdf_reflect;
     /* If the IOR is close enough to 1.0, just treat the interaction as specular. */
     m_singular = m_singular || (fabsf(m_eta - 1.0f) < 1e-4f);
@@ -1176,10 +1086,8 @@ ccl_device void bsdf_microfacet_setup_fresnel_generalized_schlick(
     ccl_private MicrofacetBsdf *bsdf,
     const float3 wi,
     ccl_private FresnelGeneralizedSchlick *fresnel,
-    const bool preserve_energy,
-    const float transmission_scale = 1.0f)
+    const bool preserve_energy)
 {
-  fresnel->transmission_scale = transmission_scale;
   fresnel->f0 = saturate(fresnel->f0);
   bsdf->fresnel_type = MicrofacetFresnel::GENERALIZED_SCHLICK;
   bsdf->fresnel = fresnel;
@@ -1302,7 +1210,6 @@ ccl_device int bsdf_microfacet_ggx_glass_setup(ccl_private MicrofacetBsdf *bsdf)
   bsdf->fresnel_type = MicrofacetFresnel::DIELECTRIC;
   bsdf->energy_scale = 1.0f;
   bsdf->type = CLOSURE_BSDF_MICROFACET_GGX_GLASS_ID;
-  bsdf->photon_ior_slope = 0.0f;
 
   return SR_BSDF | SR_BSDF_HAS_TRANSMISSION | bsdf_microfacet_eval_flag(bsdf);
 }
@@ -1376,7 +1283,6 @@ ccl_device int bsdf_microfacet_beckmann_glass_setup(ccl_private MicrofacetBsdf *
 
   bsdf->fresnel_type = MicrofacetFresnel::DIELECTRIC;
   bsdf->type = CLOSURE_BSDF_MICROFACET_BECKMANN_GLASS_ID;
-  bsdf->photon_ior_slope = 0.0f;
 
   return SR_BSDF | SR_BSDF_HAS_TRANSMISSION | bsdf_microfacet_eval_flag(bsdf);
 }
@@ -1547,8 +1453,7 @@ ccl_device_inline void bsdf_thin_glass_transmission_setup(KernelGlobals kg,
                                                           const float alpha,
                                                           const float ior,
                                                           const PathRayVisibility ray_visibility,
-                                                          const uint32_t path_flag,
-                                                          const float transmission_scale)
+                                                          const uint32_t path_flag)
 {
   const float transmission_alpha = bsdf_thin_glass_transmission_alpha(alpha, ior);
   if (!(ray_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
@@ -1556,7 +1461,7 @@ ccl_device_inline void bsdf_thin_glass_transmission_setup(KernelGlobals kg,
   {
     /* Smooth thin glass does not bend the ray and is effectively transparent, allocate transparent
      * closures for non-camera rays to improve sampling and keep render passes intact. */
-    bsdf_transparent_setup(sd, weight, path_flag, transmission_scale);
+    bsdf_transparent_setup(sd, weight, path_flag);
     return;
   }
 
@@ -1565,7 +1470,6 @@ ccl_device_inline void bsdf_thin_glass_transmission_setup(KernelGlobals kg,
   ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
       sd, sizeof(MicrofacetBsdf), weight);
   if (bsdf) {
-    bsdf->weight *= transmission_scale;
     bsdf->N = -N;
     bsdf->T = zero_float3();
     bsdf->alpha_x = bsdf->alpha_y = transmission_alpha;
@@ -1633,8 +1537,7 @@ ccl_device FresnelCoeff bsdf_thin_glass_setup(KernelGlobals kg,
                                               const float ior,
                                               const FresnelThinFilm thinfilm,
                                               const PathRayVisibility ray_visibility,
-                                              const uint32_t path_flag,
-                                              const float transmission_scale = 1.0f)
+                                              const uint32_t path_flag)
 {
   const float cos_theta_i = dot(N, sd->wi);
   const FresnelCoeff fresnel = bsdf_thin_glass_fresnel(
@@ -1643,8 +1546,7 @@ ccl_device FresnelCoeff bsdf_thin_glass_setup(KernelGlobals kg,
   bsdf_thin_glass_reflection_setup(
       kg, sd, tint.reflectance, fresnel.reflectance * weight, N, alpha);
   bsdf_thin_glass_transmission_setup(
-      kg, sd, fresnel.transmittance * weight, N, alpha, ior, ray_visibility, path_flag,
-      transmission_scale);
+      kg, sd, fresnel.transmittance * weight, N, alpha, ior, ray_visibility, path_flag);
 
   return fresnel;
 }

@@ -5,7 +5,6 @@
 #pragma once
 
 #include "integrator/denoiser.h"
-#include "integrator/pass_accessor.h"
 
 #include "session/buffers.h"
 
@@ -71,8 +70,6 @@ class DenoiserGPU : public Denoiser {
   virtual bool denoise_run(const DenoiseContext &context, const DenoisePass &pass) = 0;
 
   unique_ptr<DeviceQueue> denoiser_queue_;
-  /* Optional linear edits for the color read only. Never modify the sampled film. */
-  const PassAccessor::PassAccessInfo *preview_color_ = nullptr;
 
   class DenoisePass {
    public:

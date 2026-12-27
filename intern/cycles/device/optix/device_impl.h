@@ -17,7 +17,6 @@ CCL_NAMESPACE_BEGIN
 
 class BVHOptiX;
 struct KernelParamsOptiX;
-struct OptiXPrewarmOptions;
 
 /* List of OptiX program groups. */
 enum {
@@ -28,8 +27,6 @@ enum {
   PG_RGEN_INTERSECT_VOLUME_STACK,
   PG_RGEN_INTERSECT_DEDICATED_LIGHT,
   PG_RGEN_INTERSECT_MNEE,
-  PG_RGEN_PHOTON_CAUSTICS_EMIT,
-  PG_RGEN_LIGHT_TRACING_EMIT,
   PG_RGEN_SHADE_BACKGROUND,
   PG_RGEN_SHADE_LIGHT_NEE,
   PG_RGEN_SHADE_LIGHT_FORWARD,
@@ -89,7 +86,7 @@ static const int CALLABLE_PROGRAM_GROUPS_BASE = PG_CALL_SVM_AO;
 static const int NUM_CALLABLE_PROGRAM_GROUPS = 2;
 
 /* List of OptiX pipelines. */
-enum { PIP_SHADE, PIP_INTERSECT, PIP_CAUSTICS_EMIT, NUM_PIPELINES };
+enum { PIP_SHADE, PIP_INTERSECT, NUM_PIPELINES };
 
 /* A single shader binding table entry. */
 struct SbtRecord {
@@ -102,8 +99,6 @@ class OptiXDevice : public CUDADevice {
 
   OptixModule optix_module = nullptr;
   OptixModule mnee_module = nullptr;
-  OptixModule photon_caustics_module = nullptr;
-  OptixModule light_tracing_module = nullptr;
   OptixModule shader_raytrace_module = nullptr;
   OptixModule builtin_modules[4] = {};
   OptixPipeline pipelines[NUM_PIPELINES] = {};
@@ -125,9 +120,6 @@ class OptiXDevice : public CUDADevice {
   device_only_memory<KernelParamsOptiX> launch_params;
 
  private:
-  enum class ModuleLoad { Render, Prewarm, Reuse };
-  bool load_kernels(uint64_t kernel_features, ModuleLoad mode);
-  bool prewarm_denoisers();
   OptixTraversableHandle tlas_handle = 0;
   vector<unique_ptr<device_only_memory<char>>> delayed_free_bvh_memory;
   thread_mutex delayed_free_bvh_mutex;
@@ -139,19 +131,14 @@ class OptiXDevice : public CUDADevice {
   BVHLayoutMask get_bvh_layout_mask(uint64_t kernel_features) const override;
 
   string compile_kernel_get_common_cflags(uint64_t kernel_features);
-  string compile_kernel_cache_flags(const string &flags) override;
 
   void create_optix_module(TaskPool &pool,
                            OptixModuleCompileOptions &module_options,
                            string &ptx_data,
                            OptixModule &module,
-                           OptixResult &failure_reason,
-                           const char *label = nullptr);
+                           OptixResult &failure_reason);
 
   bool load_kernels(uint64_t kernel_features) override;
-  bool prewarm_cache(const OptiXPrewarmOptions &options);
-  OptixResult create_denoiser(bool albedo, bool normal, bool temporal, bool upscale,
-                              OptixDenoiser *denoiser) const;
 
   bool load_osl_kernels() override;
 

@@ -4,23 +4,15 @@
 
 #include <Python.h>
 
-#include <exception>
-
 #include "blender/CCL_api.h"
 
 #include "blender/device.h"
-#include "device/cuda/device.h"
-#include "device/optix/device.h"
-#include "blender/lpe.h"
-#include "BKE_node_runtime.hh"
 #include "blender/session.h"
 #include "blender/sync.h"
 #include "blender/util.h"
 
 #include "session/denoising.h"
 #include "session/merge.h"
-#include "session/session.h"
-#include "integrator/photon_probe.h"
 
 #include "util/colorspace.h"
 #include "util/debug.h"
@@ -28,34 +20,17 @@
 #include "util/image_maketx.h"
 #include "util/image_metadata.h"
 #include "util/log.h"
-#include "util/lpe_query.h"
-#include "BKE_global.hh"
-#include "BKE_image.hh"
-#include "BLI_listbase.hh"
 #include "util/openimagedenoise.h"
 #include "util/path.h"
-#include "util/scoped_defer.h"
 #include "util/string.h"
 #include "util/task.h"
 #include "util/types.h"
 
 #include "GPU_state.hh"
-#include "IMB_colormanagement.hh"
-#include "IMB_imbuf_types.hh"
-#include "RE_lpe.hh"
-#include "RE_pipeline.h"
-#include "RNA_define.hh"
 
 #include "DNA_screen_types.h"
-#include "DNA_image_types.h"
-#include "DNA_scene_types.h"
 
 #include "scene/osl.h"
-#include "session/display_driver.h"
-#include "scene/film.h"
-#include "scene/pass.h"
-#include "scene/scene.h"
-#include "RE_engine.h"
 
 #ifdef WITH_METAL
 #  include "device/metal/device.h"
@@ -167,18 +142,11 @@ static PyObject *init_func(PyObject * /*self*/, PyObject *args)
 
   BlenderSession::headless = headless;
 
-  blender::RE_lpe_graph_evaluator_set(lpe_graph_status);
-  blender::RE_lpe_tree_updater_set(update_lpe_sessions);
-  blender::RE_lpe_light_applier_set(apply_lpe_lights);
-
   Py_RETURN_NONE;
 }
 
 static PyObject *exit_func(PyObject * /*self*/, PyObject * /*args*/)
 {
-  blender::RE_lpe_graph_evaluator_set(nullptr);
-  blender::RE_lpe_tree_updater_set(nullptr);
-  blender::RE_lpe_light_applier_set(nullptr);
 #ifdef WITH_METAL
   device_metal_exit();
 #endif
@@ -268,15 +236,12 @@ static PyObject *render_func(PyObject * /*self*/, PyObject *args)
 {
   PyObject *pysession;
   PyObject *pydepsgraph;
-  PyObject *pylighting = Py_None;
 
   if (!PyArg_ParseTuple(args,
                         "O" /* `session` */
-                        "O" /* `depsgraph` */
-                        "|O" /* private viewport lighting */,
+                        "O" /* `depsgraph` */,
                         &pysession,
-                        &pydepsgraph,
-                        &pylighting))
+                        &pydepsgraph))
   {
     return nullptr;
   }
@@ -284,30 +249,6 @@ static PyObject *render_func(PyObject * /*self*/, PyObject *args)
   BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
   blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
       PyLong_AsVoidPtr(pydepsgraph));
-
-  if (pylighting != Py_None) {
-    if (!session->sync || !session->background || !lpe_query_active()) {
-      PyErr_SetString(PyExc_RuntimeError, "Viewport lighting requires a private CPU query");
-      return nullptr;
-    }
-    BlenderViewportParameters lighting;
-    int scene_lights, scene_world;
-    const char *path;
-    if (!PyArg_ParseTuple(pylighting, "ppsfff", &scene_lights, &scene_world, &path,
-                          &lighting.studiolight_rotate_z, &lighting.studiolight_intensity,
-                          &lighting.studiolight_background_alpha)) {
-      return nullptr;
-    }
-    lighting.use_scene_lights = scene_lights;
-    lighting.use_scene_world = scene_world;
-    lighting.studiolight_path = ustring(path);
-    session->sync->query_lighting = std::move(lighting);
-    session->sync->tag_update();
-  }
-  SCOPED_DEFER(if (pylighting != Py_None && session->sync) {
-    session->sync->query_lighting.reset();
-    session->sync->tag_update();
-  });
 
   /* Allow Blender to execute other Python scripts. */
   Py_BEGIN_ALLOW_THREADS;
@@ -520,59 +461,6 @@ static PyObject *sync_func(PyObject * /*self*/, PyObject *args)
   Py_END_ALLOW_THREADS;
 
   Py_RETURN_NONE;
-}
-
-static PyObject *prewarm_optix_cache_func(PyObject * /*self*/, PyObject *args)
-{
-  const char *device_id;
-  int cpu_threads = -2;
-  OptiXPrewarmOptions options;
-  const char *method = "ALL";
-  const char *shading = "ALL";
-  if (!PyArg_ParseTuple(args,
-                        "s|iiss:prewarm_optix_cache",
-                        &device_id,
-                        &cpu_threads,
-                        &options.geometry_profile,
-                        &method,
-                        &shading))
-  {
-    return nullptr;
-  }
-  options.method = method;
-  options.shading = shading;
-  string error;
-  Py_BEGIN_ALLOW_THREADS;
-  try {
-    error = device_optix_prewarm_cache(device_id, cpu_threads, options);
-  }
-  catch (const std::exception &e) {
-    Py_BLOCK_THREADS;
-    return PyErr_Format(PyExc_RuntimeError, "OptiX cache warm-up failed: %s", e.what());
-  }
-  Py_END_ALLOW_THREADS;
-  if (!error.empty()) {
-    PyErr_SetString(PyExc_RuntimeError, error.c_str());
-    return nullptr;
-  }
-  Py_RETURN_NONE;
-}
-
-static PyObject *photon_device_memory_func(PyObject * /*self*/, PyObject *args)
-{
-  const char *backend, *id;
-  if (!PyArg_ParseTuple(args, "ss", &backend, &id)) {
-    return nullptr;
-  }
-  const DeviceType type = Device::type_from_string(backend);
-  if (type == DEVICE_CUDA || type == DEVICE_OPTIX) {
-    for (const DeviceInfo &info : Device::available_devices(DEVICE_MASK(type))) {
-      if (info.type == type && info.id == id) {
-        return PyLong_FromSize_t(device_cuda_total_memory(info.num));
-      }
-    }
-  }
-  return PyLong_FromLong(0);
 }
 
 static PyObject *available_devices_func(PyObject * /*self*/, PyObject *args)
@@ -1005,587 +893,7 @@ static PyObject *maketx_func(PyObject * /*self*/, PyObject *args, PyObject *keyw
 #  endif
 #endif
 
-static PyObject *configure_lpe_controls_func(PyObject *, PyObject *property_pointer)
-{
-  auto *property = static_cast<blender::PropertyRNA *>(PyLong_AsVoidPtr(property_pointer));
-  if (PyErr_Occurred())
-    return nullptr;
-  if (!property || !ELEM(string(blender::RNA_property_identifier(property)),
-                         "display_pass", "lpe_display_output", "lpe_overlay", "lpe_overlay_output",
-                         "lpe_viewer_signature", "lpe_previous_display")) {
-    PyErr_SetString(PyExc_ValueError, "Expected a registered Cycles display-only property");
-    return nullptr;
-  }
-  blender::RNA_def_property_flag(property, blender::PROP_NO_DEG_UPDATE);
-  Py_RETURN_NONE;
-}
-
-static PyObject *lpe_viewport_select_func(PyObject *, PyObject *args)
-{
-  PyObject *space;
-  const char *name;
-  int overlay = 0;
-  const char *status = "";
-  if (!PyArg_ParseTuple(args, "Os|ps", &space, &name, &overlay, &status)) return nullptr;
-  void *pointer = PyLong_AsVoidPtr(space);
-  if (PyErr_Occurred()) return nullptr;
-  select_lpe_viewport(pointer, name, overlay != 0, status);
-  Py_RETURN_NONE;
-}
-
-static PyObject *lpe_viewport_outputs_func(PyObject *, PyObject *arg)
-{
-  auto *tree = static_cast<blender::bNodeTree *>(PyLong_AsVoidPtr(arg));
-  if (PyErr_Occurred()) return nullptr;
-  PyObject *result = PyList_New(0);
-  if (!tree) return result;
-  tree->ensure_topology_cache();
-  string error;
-  const auto graph = compile_lpe_graph(*tree, error, true);
-  if (!error.empty()) return result;
-  for (const auto &output : graph.program->outputs) {
-    PyObject *name = PyUnicode_FromString(output.name.c_str());
-    PyList_Append(result, name);
-    Py_DECREF(name);
-  }
-  return result;
-}
-
-static PyObject *lpe_state_budget_func(PyObject *, PyObject *args)
-{
-  PyObject *py_tree, *py_scene, *py_layer;
-  if (!PyArg_ParseTuple(args, "OOO", &py_tree, &py_scene, &py_layer)) {
-    return nullptr;
-  }
-  const auto *tree = static_cast<blender::bNodeTree *>(PyLong_AsVoidPtr(py_tree));
-  const auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(py_scene));
-  const auto *layer = static_cast<blender::ViewLayer *>(PyLong_AsVoidPtr(py_layer));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  if (!tree || !scene || !layer) {
-    PyErr_SetString(PyExc_ValueError, "Expected an LPE tree, scene and view layer");
-    return nullptr;
-  }
-  const auto status = blender::RE_lpe_graph_status(*tree, scene, layer);
-  const auto budget_tuple = [](const blender::render::LPEStateBudget &budget) {
-    return Py_BuildValue("(iiO)", budget.minimum, budget.unbound_shadows,
-                         budget.dynamic_edits ? Py_True : Py_False);
-  };
-  const blender::render::LPEStateBudget unused{};
-  return Py_BuildValue("{s:s,s:i,s:O,s:O,s:O,s:O,s:O,s:N,s:N,s:N,s:N}",
-                       "error", status.error.c_str(),
-                       "limit", status.limit,
-                       "available", status.available ? Py_True : Py_False,
-                       "exceeded", status.render_budget_exceeded() ? Py_True : Py_False,
-                       "independent_photon", status.independent_photon ? Py_True : Py_False,
-                       "independent_light_tracing", status.independent_light_tracing ? Py_True : Py_False,
-                       "weak_lights", status.weak_light_entries.empty() ? Py_False : Py_True,
-                       "render", budget_tuple(status.render_budget),
-                       "photon", budget_tuple(status.independent_photon ? status.caustics_budget : unused),
-                       "light_tracing", budget_tuple(status.independent_light_tracing ? status.caustics_budget : unused),
-                       "viewport", budget_tuple(status.viewport_budget));
-}
-
-static PyObject *lpe_viewport_catalog_func(PyObject *, PyObject *arg)
-{
-  auto *tree = static_cast<blender::bNodeTree *>(PyLong_AsVoidPtr(arg));
-  if (PyErr_Occurred()) return nullptr;
-  PyObject *result = PyList_New(0);
-  if (!tree) return result;
-  for (const auto &[name, cached] : lpe_viewport_catalog(*tree)) {
-    PyObject *item = Py_BuildValue("(sO)", name.c_str(), cached ? Py_True : Py_False);
-    PyList_Append(result, item);
-    Py_DECREF(item);
-  }
-  return result;
-}
-
-/* CPU-backed display for headless IPR regression tests. It exercises the normal
- * display conversion and draw/reset handshake without a graphics context. */
-struct ViewportTestDisplayState {
-  thread_mutex mutex;
-  int2 texture_size = make_int2(0, 0);
-  bool full_size = false;
-  vector<half4> pixels;
-  uint64_t updates = 0;
-  uint64_t checksum = 0;
-};
-
-class ViewportTestDisplayDriver : public DisplayDriver {
- public:
-  std::shared_ptr<ViewportTestDisplayState> state;
-  explicit ViewportTestDisplayDriver(std::shared_ptr<ViewportTestDisplayState> state)
-      : state(std::move(state)) {}
-  void next_tile_begin() override {}
-  bool update_begin(const Params &params, int width, int height) override
-  {
-    state->mutex.lock();
-    state->texture_size = make_int2(width, height);
-    state->full_size = params.size == state->texture_size;
-    state->pixels.resize(size_t(params.size.x) * params.size.y);
-    return true;
-  }
-  void update_end() override
-  {
-    uint64_t checksum = 14695981039346656037ull;
-    for (const half4 &pixel : state->pixels) {
-      for (const half value : {pixel.x, pixel.y, pixel.z}) {
-        checksum = (checksum ^ uint16_t(value)) * 1099511628211ull;
-      }
-    }
-    state->checksum = checksum;
-    ++state->updates;
-    state->mutex.unlock();
-  }
-  half4 *map_texture_buffer() override { return state->pixels.data(); }
-  void unmap_texture_buffer() override {}
-  void zero() override
-  {
-    const thread_scoped_lock lock(state->mutex);
-    std::fill(state->pixels.begin(), state->pixels.end(), half4{});
-  }
-  void draw(const Params &) override {}
-};
-
-static PyObject *viewport_debug_display_func(PyObject *, PyObject *args)
-{
-  PyObject *session_arg, *capsule = Py_None, *navigating = Py_None;
-  int read_pixels = 0, stop_render = 0, read_status = 0;
-  if (!PyArg_ParseTuple(args, "O|OpOpp", &session_arg, &capsule, &read_pixels, &navigating, &stop_render, &read_status)) {
-    return nullptr;
-  }
-  auto *owner = static_cast<BlenderSession *>(PyLong_AsVoidPtr(session_arg));
-  if (PyErr_Occurred()) return nullptr;
-  if (!BlenderSession::headless || !owner || !owner->session || owner->background) {
-    PyErr_SetString(PyExc_RuntimeError, "A headless viewport session is required");
-    return nullptr;
-  }
-  if (stop_render) {
-    /* Exercise the stopped render thread while its UI-side session is still alive. */
-    Py_BEGIN_ALLOW_THREADS
-    owner->session->cancel(true);
-    Py_END_ALLOW_THREADS
-    Py_RETURN_NONE;
-  }
-  if (navigating == Py_True || navigating == Py_False) {
-    owner->session->set_navigating(navigating == Py_True);
-  }
-  if (read_status) {
-    Py_BEGIN_ALLOW_THREADS
-    owner->update_status_progress();
-    Py_END_ALLOW_THREADS
-    return PyUnicode_FromString(owner->b_engine.text);
-  }
-  if (capsule == Py_None) {
-    auto state = std::make_shared<ViewportTestDisplayState>();
-    owner->session->set_display_driver(make_unique<ViewportTestDisplayDriver>(state));
-    return PyCapsule_New(new std::shared_ptr<ViewportTestDisplayState>(state),
-                         "cycles.viewport_test_display", [](PyObject *capsule) {
-      delete static_cast<std::shared_ptr<ViewportTestDisplayState> *>(
-          PyCapsule_GetPointer(capsule, "cycles.viewport_test_display"));
-    });
-  }
-  auto *state_ptr = static_cast<std::shared_ptr<ViewportTestDisplayState> *>(
-      PyCapsule_GetPointer(capsule, "cycles.viewport_test_display"));
-  if (!state_ptr) return nullptr;
-  owner->session->draw();
-  auto &state = **state_ptr;
-  const thread_scoped_lock lock(state.mutex);
-  if (read_pixels) {
-    const size_t pixels = size_t(state.texture_size.x) * state.texture_size.y;
-    return PyBytes_FromStringAndSize(reinterpret_cast<const char *>(state.pixels.data()),
-                                     Py_ssize_t(pixels * sizeof(half4)));
-  }
-  return Py_BuildValue("{s:K,s:K,s:(ii),s:O}", "updates", (unsigned long long)state.updates,
-                       "checksum", (unsigned long long)state.checksum,
-                       "texture_size", state.texture_size.x, state.texture_size.y,
-                       "full_size", state.full_size ? Py_True : Py_False);
-}
-
-/* Headless integration tests inspect the real IPR session, not just RNA setters. */
-static PyObject *viewport_debug_state_func(PyObject *, PyObject *arg)
-{
-  auto *owner = static_cast<BlenderSession *>(PyLong_AsVoidPtr(arg));
-  if (PyErr_Occurred()) return nullptr;
-  if (!BlenderSession::headless || !owner || !owner->session || !owner->scene) {
-    PyErr_SetString(PyExc_RuntimeError, "A headless viewport session is required");
-    return nullptr;
-  }
-  const thread_scoped_lock lock(owner->scene->mutex);
-  const Film &film = *owner->scene->film;
-  auto &progress = owner->session->progress;
-  PyObject *result = Py_BuildValue(
-      "{s:s,s:s,s:s,s:K,s:i,s:d,s:O,s:O,s:K,s:s}",
-      "device", Device::string_from_type(owner->session->params.device.type).c_str(),
-      "native_pass", (*Pass::get_type_enum())[int(film.get_display_pass())].c_str(),
-      "selected", film.get_lpe_display_output().c_str(),
-      "resets", (unsigned long long)owner->viewport_resets,
-      "sample", progress.get_current_sample(),
-      "progress", progress.get_progress(),
-      "update_requested", (owner->b_engine.flag & blender::RE_ENGINE_DO_UPDATE) ? Py_True : Py_False,
-      "resample_pending", owner->sync->viewport_pass_resample_pending ? Py_True : Py_False,
-      "allocated_bytes", (unsigned long long)owner->session->stats.mem_used,
-      "error", progress.get_error_message().c_str());
-  PyObject *passes = PyList_New(0);
-  for (const Pass *pass : owner->scene->passes) {
-    if (!string_startswith(pass->get_name().string(), "__LPE_")) continue;
-    PyObject *name = PyUnicode_FromString(pass->get_name().c_str());
-    PyList_Append(passes, name);
-    Py_DECREF(name);
-  }
-  PyDict_SetItemString(result, "raw_passes", passes);
-  Py_DECREF(passes);
-  PyObject *outputs = PyList_New(0);
-  if (const auto program = film.get_lpe_program()) {
-    for (const auto &output : program->outputs) {
-      PyObject *name = PyUnicode_FromString(output.name.c_str());
-      PyList_Append(outputs, name);
-      Py_DECREF(name);
-    }
-  }
-  PyDict_SetItemString(result, "outputs", outputs);
-  Py_DECREF(outputs);
-  return result;
-}
-
-/* The UI reads a completed host snapshot, never device memory. Do not stall IPR while a
- * scene update or kernel compilation owns the scene lock. */
-static PyObject *photon_world_region_func(PyObject *, PyObject *arg)
-{
-  auto *owner = static_cast<BlenderSession *>(PyLong_AsVoidPtr(arg));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  if (!owner || !owner->scene) {
-    Py_RETURN_NONE;
-  }
-  const thread_scoped_lock lock(owner->scene->mutex, std::try_to_lock);
-  if (!lock) {
-    Py_RETURN_NONE;
-  }
-  const float4 region = owner->scene->dscene.data.background.photon_sun;
-  return Py_BuildValue("(ffff)", region.x, region.y, region.z, region.w);
-}
-
-static PyObject *vcm_fallback_reason_func(PyObject * /*self*/, PyObject *arg)
-{
-  auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(arg));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  const char *reason = scene ? blender_vcm_fallback_reason(*scene) : nullptr;
-  return PyUnicode_FromString(reason ? reason : "");
-}
-
-static PyObject *query_render_source_func(PyObject *, PyObject *args)
-{
-  PyObject *scene_ptr, *image_ptr, *user_ptr;
-  int index;
-  if (!PyArg_ParseTuple(args, "OOiO", &scene_ptr, &image_ptr, &index, &user_ptr)) {
-    return nullptr;
-  }
-  auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(scene_ptr));
-  auto *image = static_cast<blender::Image *>(PyLong_AsVoidPtr(image_ptr));
-  auto *user = static_cast<blender::ImageUser *>(PyLong_AsVoidPtr(user_ptr));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  if (!scene || !image || !user || index < 0) {
-    Py_RETURN_NONE;
-  }
-  blender::RenderResult *result = blender::BKE_image_acquire_renderresult(scene, image);
-  PyObject *name = nullptr;
-  if (result) {
-    /* The image editor prepends Composite or Sequence to the actual render layers. */
-    const blender::RenderView *view = result->views.first();
-    const bool combined = view && view->ibuf &&
-                          (view->ibuf->float_data() || view->ibuf->byte_data());
-    const blender::RenderLayer *layer = nullptr;
-    if (combined && index == 0) {
-      layer = result->layers.is_single() ? result->layers.first() : nullptr;
-    }
-    else {
-      layer = static_cast<const blender::RenderLayer *>(
-          blender::BLI_findlink(&result->layers, index - int(combined)));
-    }
-    const int view_index = blender::BKE_image_is_stereo(image) &&
-                                   (user->flag & blender::IMA_SHOW_STEREO) ?
-                               user->multiview_eye :
-                               user->view;
-    const auto *selected = static_cast<const blender::RenderView *>(
-        blender::BLI_findlink(&result->views, view_index));
-    if (layer && selected) {
-      name = Py_BuildValue("(ss)", layer->name, selected->name);
-    }
-  }
-  blender::BKE_image_release_renderresult(scene, image, result);
-  if (!name && !PyErr_Occurred()) {
-    Py_RETURN_NONE;
-  }
-  return name;
-}
-
-/* The GPU fold and background publisher run outside the UI thread. Copy the native display
- * processor while the scene is available; subsequent pixel transforms need no Blender IDs. */
-static constexpr char query_processor_capsule[] = "cycles.query_display_processor";
-
-static void query_display_free(PyObject *capsule)
-{
-  delete static_cast<blender::ColormanageProcessor *>(
-      PyCapsule_GetPointer(capsule, query_processor_capsule));
-}
-
-static PyObject *query_display_processor_func(PyObject *, PyObject *arg)
-{
-  auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(arg));
-  if (!scene || PyErr_Occurred()) {
-    if (!PyErr_Occurred()) {
-      PyErr_SetString(PyExc_ValueError, "A scene is required for the query preview");
-    }
-    return nullptr;
-  }
-  auto processor = std::make_unique<blender::ColormanageProcessor>(
-      blender::ColormanageProcessor::display_processor_new(&scene->view_settings,
-                                                           &scene->display_settings));
-  PyObject *capsule = PyCapsule_New(processor.get(), query_processor_capsule, query_display_free);
-  if (!capsule) {
-    return nullptr;
-  }
-  processor.release();
-  float luma[3];
-  blender::IMB_colormanagement_get_luminance_coefficients(luma);
-  return Py_BuildValue("(N(fff))", capsule, luma[0], luma[1], luma[2]);
-}
-
-static PyObject *query_display_apply_func(PyObject *, PyObject *args)
-{
-  PyObject *capsule, *image;
-  if (!PyArg_ParseTuple(args, "OO", &capsule, &image)) {
-    return nullptr;
-  }
-  auto *processor = static_cast<blender::ColormanageProcessor *>(
-      PyCapsule_GetPointer(capsule, query_processor_capsule));
-  if (!processor) {
-    return nullptr;
-  }
-  Py_buffer buffer;
-  if (PyObject_GetBuffer(image, &buffer, PyBUF_C_CONTIGUOUS | PyBUF_WRITABLE | PyBUF_FORMAT) < 0) {
-    return nullptr;
-  }
-  if (buffer.ndim != 3 || buffer.shape[2] != 3 || strcmp(buffer.format, "f") != 0 ||
-      buffer.shape[0] > INT_MAX || buffer.shape[1] > INT_MAX)
-  {
-    PyBuffer_Release(&buffer);
-    PyErr_SetString(PyExc_ValueError, "Expected a contiguous float32 RGB image");
-    return nullptr;
-  }
-  Py_BEGIN_ALLOW_THREADS;
-  processor->apply(
-      static_cast<float *>(buffer.buf), int(buffer.shape[1]), int(buffer.shape[0]), 3, false);
-  Py_END_ALLOW_THREADS;
-  PyBuffer_Release(&buffer);
-  Py_RETURN_NONE;
-}
-
-/* The diagnostic process owns a single CPU render and reads back sparse rows after join. */
-static PyObject *query_begin_func(PyObject *, PyObject *args)
-{
-  int total_light = 0;
-  if (!PyArg_ParseTuple(args, "|p", &total_light)) {
-    return nullptr;
-  }
-  if (!blender::G.background || lpe_query_active()) {
-    PyErr_SetString(PyExc_RuntimeError, "A contribution query needs a separate background worker");
-    return nullptr;
-  }
-  lpe_query_begin(total_light != 0);
-  Py_RETURN_NONE;
-}
-
-static PyObject *query_pause_func(PyObject *, PyObject *arg)
-{
-  lpe_query_set_paused(arg == Py_True);
-  Py_RETURN_NONE;
-}
-
-static PyObject *query_rows(const QueryResults &data)
-{
-  PyObject *rows = PyList_New(0), *objects = PyDict_New(), *materials = PyDict_New();
-  const auto names = [](PyObject *dict, const auto &entries) {
-    for (const auto &[id, name] : entries) {
-      PyObject *key = PyLong_FromLong(id), *value = PyUnicode_FromString(name.c_str());
-      PyDict_SetItem(dict, key, value);
-      Py_DECREF(key);
-      Py_DECREF(value);
-    }
-  };
-  names(objects, data.objects);
-  names(materials, data.materials);
-  for (const auto &[key, image] : data.images) {
-    PyObject *path = PyTuple_New(key.first.size());
-    for (size_t i = 0; i < key.first.size(); ++i) {
-      const auto &v = key.first[i];
-      PyTuple_SET_ITEM(path, i, Py_BuildValue("(iii)", v[0], v[1], v[2]));
-    }
-    PyObject *pixels = PyList_New(image.size());
-    Py_ssize_t i = 0;
-    for (const auto &[point, rgb] : image) {
-      PyList_SET_ITEM(pixels, i++, Py_BuildValue("(iiddd)", point[0], point[1], rgb[0], rgb[1], rgb[2]));
-    }
-    PyObject *row = Py_BuildValue("(NiN)", path, int(key.second), pixels);
-    PyList_Append(rows, row);
-    Py_DECREF(row);
-  }
-  return Py_BuildValue("(NNNi)", rows, objects, materials, data.world);
-}
-
-static PyObject *query_take_func(PyObject *, PyObject *arg)
-{
-  return query_rows(lpe_query_take(arg == Py_True));
-}
-
-using TicketPtr = std::shared_ptr<QueryTicket>;
-static constexpr char query_capsule[] = "cycles.contribution_query";
-static void query_ticket_free(PyObject *capsule)
-{
-  auto *ptr = static_cast<TicketPtr *>(PyCapsule_GetPointer(capsule, query_capsule));
-  if (ptr) {
-    (*ptr)->cancelled = true;
-    delete ptr;
-  }
-}
-
-static PyObject *photon_viewport_probe(PyObject *, PyObject *owner)
-{
-  auto *bs = static_cast<BlenderSession *>(PyLong_AsVoidPtr(owner));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  if (!bs || bs->background || !bs->session) {
-    Py_RETURN_NONE;
-  }
-  const auto p = bs->session->get_photon_viewport_probe();
-  return Py_BuildValue("(IKKKKKffKKKKKKIIIIIidIKK)", p.maps, (unsigned long long)p.emitted,
-                       (unsigned long long)p.stored, (unsigned long long)p.sampled,
-                       (unsigned long long)p.isolated, (unsigned long long)p.wider_helped,
-                       p.radius, p.max_scale, (unsigned long long)p.in_frame,
-                       (unsigned long long)p.subpixel, (unsigned long long)p.radius_limited,
-                       (unsigned long long)p.pixel_scale_sum, (unsigned long long)p.volume_stored,
-                       (unsigned long long)p.device_maps, p.completed, p.requested, p.capacity,
-                       p.interval, p.sample_limit, int(p.has_volumes), p.deposit_cv, p.max_emission,
-                       (unsigned long long)p.all_emitted, (unsigned long long)p.all_stored);
-}
-
-static PyObject *query_gpu_ready(PyObject *, PyObject *owner)
-{
-  auto *bs = static_cast<BlenderSession *>(PyLong_AsVoidPtr(owner));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  return PyLong_FromLong(int(bs && bs->session ? bs->session->gpu_query_status.load() :
-                                                Session::GPUQueryStatus::UNAVAILABLE));
-}
-
-static PyObject *query_gpu_input_size(PyObject *, PyObject *owner)
-{
-  auto *bs = static_cast<BlenderSession *>(PyLong_AsVoidPtr(owner));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  if (bs && bs->session) {
-    const int2 size = bs->session->gpu_query_input_size.load();
-    if (size.x && size.y) {
-      return Py_BuildValue("(ii)", size.x, size.y);
-    }
-  }
-  Py_RETURN_NONE;
-}
-
-static PyObject *query_gpu_submit(PyObject *, PyObject *args)
-{
-  PyObject *owner;
-  QuerySlice s;
-  int total_light = 0;
-  unsigned long long stream = 0;
-  int last_slice = 0;
-  if (!PyArg_ParseTuple(args, "O(ii)(iiii)ii|pKp", &owner, &s.frame_w, &s.frame_h, &s.x, &s.y,
-                        &s.w, &s.h, &s.sample, &s.count, &total_light, &stream, &last_slice)) return nullptr;
-  s.stream = stream;
-  s.last_slice = last_slice != 0;
-  s.total_light = total_light != 0;
-  if (s.frame_w < 1 || s.frame_h < 1 || s.x < 0 || s.y < 0 || s.w < 1 || s.h < 1 ||
-      s.w > s.frame_w - s.x || s.h > s.frame_h - s.y || s.sample < 0 || s.count < 1 ||
-      s.count > 4096 || int64_t(s.w)*s.h > 4096 / s.count || s.sample > INT_MAX - s.count) {
-    PyErr_SetString(PyExc_ValueError, "Invalid GPU contribution query slice");
-    return nullptr;
-  }
-  auto *bs = static_cast<BlenderSession *>(PyLong_AsVoidPtr(owner));
-  if (PyErr_Occurred()) return nullptr;
-  if (!bs || !bs->session || (bs->background && !blender::G.background)) Py_RETURN_NONE;
-  auto ticket = std::make_shared<QueryTicket>();
-  ticket->slice = s;
-  auto owner_ticket = std::make_unique<TicketPtr>(ticket);
-  PyObject *capsule = PyCapsule_New(owner_ticket.get(), query_capsule, query_ticket_free);
-  if (!capsule) return nullptr;
-  owner_ticket.release();
-  Py_BEGIN_ALLOW_THREADS;
-  bs->session->enqueue_query(ticket);
-  Py_END_ALLOW_THREADS;
-  return capsule;
-}
-
-static PyObject *query_gpu_release(PyObject *, PyObject *args)
-{
-  PyObject *owner;
-  unsigned long long stream;
-  if (!PyArg_ParseTuple(args, "OK", &owner, &stream)) return nullptr;
-  auto *bs = static_cast<BlenderSession *>(PyLong_AsVoidPtr(owner));
-  if (PyErr_Occurred()) return nullptr;
-  if (bs && bs->session) bs->session->release_query(stream);
-  Py_RETURN_NONE;
-}
-
-static PyObject *query_gpu_poll(PyObject *, PyObject *args)
-{
-  PyObject *capsule;
-  int with_stats = 0;
-  if (!PyArg_ParseTuple(args, "O|p", &capsule, &with_stats)) return nullptr;
-  auto *ptr = static_cast<TicketPtr *>(PyCapsule_GetPointer(capsule, query_capsule));
-  if (!ptr) return nullptr;
-  if (!(*ptr)->finished) Py_RETURN_NONE;
-  const auto &out = (*ptr)->result;
-  if (with_stats) {
-    return Py_BuildValue("(sKnNKK)", out.error.c_str(), (*ptr)->revision, Py_ssize_t(out.bytes),
-                         query_rows(out.data), out.photon_builds, out.photon_reuses);
-  }
-  return Py_BuildValue("(sKnN)", out.error.c_str(), (*ptr)->revision,
-                       Py_ssize_t(out.bytes), query_rows(out.data));
-}
-
 static PyMethodDef methods[] = {
-    {"query_render_source", query_render_source_func, METH_VARARGS, nullptr},
-    {"query_display_processor", query_display_processor_func, METH_O, nullptr},
-    {"query_display_apply", query_display_apply_func, METH_VARARGS, nullptr},
-    {"query_gpu_ready", query_gpu_ready, METH_O, nullptr},
-    {"query_gpu_input_size", query_gpu_input_size, METH_O, nullptr},
-    {"photon_viewport_probe", photon_viewport_probe, METH_O, nullptr},
-    {"photon_device_memory", photon_device_memory_func, METH_VARARGS, nullptr},
-    {"query_gpu_submit", query_gpu_submit, METH_VARARGS, nullptr},
-    {"query_gpu_poll", query_gpu_poll, METH_VARARGS, nullptr},
-    {"query_gpu_release", query_gpu_release, METH_VARARGS, nullptr},
-    {"query_begin", query_begin_func, METH_VARARGS, nullptr},
-    {"query_take", query_take_func, METH_O, nullptr},
-    {"query_pause", query_pause_func, METH_O, nullptr},
-    {"vcm_fallback_reason", vcm_fallback_reason_func, METH_O, ""},
-    {"photon_world_region", photon_world_region_func, METH_O, ""},
-    {"viewport_debug_display", viewport_debug_display_func, METH_VARARGS, ""},
-    {"viewport_debug_state", viewport_debug_state_func, METH_O, ""},
-    {"lpe_viewport_catalog", lpe_viewport_catalog_func, METH_O, ""},
-    {"lpe_state_budget", lpe_state_budget_func, METH_VARARGS, ""},
-    {"lpe_viewport_select", lpe_viewport_select_func, METH_VARARGS, ""},
-    {"lpe_viewport_outputs", lpe_viewport_outputs_func, METH_O, ""},
-    {"configure_lpe_controls", configure_lpe_controls_func, METH_O, ""},
     {"init", init_func, METH_VARARGS, ""},
     {"exit", exit_func, METH_VARARGS, ""},
     {"create", create_func, METH_VARARGS, ""},
@@ -1602,7 +910,6 @@ static PyMethodDef methods[] = {
     {"osl_compile", osl_compile_func, METH_VARARGS, ""},
 #endif
     {"available_devices", available_devices_func, METH_VARARGS, ""},
-    {"prewarm_optix_cache", prewarm_optix_cache_func, METH_VARARGS, ""},
     {"system_info", system_info_func, METH_NOARGS, ""},
 
     /* Standalone denoising */

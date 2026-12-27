@@ -1981,16 +1981,12 @@ static bool save_image_op(
 
   WM_cursor_wait(false);
 
-  if (!ok) {
-    return false;
-  }
-
   /* Remember file path for next save. */
   STRNCPY(G.filepath_last_image, opts->filepath);
 
   WM_main_add_notifier(NC_IMAGE | NA_EDITED, ima);
 
-  return true;
+  return ok;
 }
 
 static ImageSaveData *image_save_as_init(bContext *C, wmOperator *op)
@@ -2066,15 +2062,15 @@ static wmOperatorStatus image_save_as_exec(bContext *C, wmOperator *op)
   image_save_options_from_op(bmain, &isd->opts, op);
   BKE_image_save_options_update(&isd->opts, isd->image);
 
-  const bool saved = save_image_op(bmain, isd->image, isd->iuser, op, &isd->opts);
+  save_image_op(bmain, isd->image, isd->iuser, op, &isd->opts);
 
-  if (saved && !isd->opts.save_copy) {
+  if (isd->opts.save_copy == false) {
     BKE_image_free_packedfiles(isd->image);
   }
 
   image_save_as_free(op);
 
-  return saved ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
+  return OPERATOR_FINISHED;
 }
 
 static bool image_save_as_check(bContext *C, wmOperator *op)

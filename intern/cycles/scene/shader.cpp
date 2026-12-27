@@ -4,9 +4,6 @@
 
 #include "device/device.h"
 
-#include "kernel/sample/photon_rgb_spectrum.h"
-#include "kernel/tables.h"
-
 #include "scene/background.h"
 #include "scene/camera.h"
 #include "scene/integrator.h"
@@ -53,13 +50,6 @@ NODE_DEFINE(Shader)
 
   SOCKET_BOOLEAN(use_transparent_shadow, "Use Transparent Shadow", true);
   SOCKET_BOOLEAN(use_bump_map_correction, "Bump Map Correction", true);
-  SOCKET_BOOLEAN(use_disney_glossy_terminator, "Glossy Terminator Smoothing (Disney)", false);
-  SOCKET_BOOLEAN(caustics_reflective, "Reflective Caustics", false);
-  SOCKET_BOOLEAN(caustics_refractive, "Refractive Caustics", false);
-  SOCKET_BOOLEAN(photon_caustics_zero_roughness, "Force Zero Roughness for Photons", false);
-  SOCKET_BOOLEAN(photon_caustics_geometry_normal, "Ignore Material Normals for Photons", false);
-  SOCKET_INT(nested_dielectric_priority, "Medium Priority", 0);
-  SOCKET_BOOLEAN(use_nested_dielectric_union, "Merge Same Material", false);
 
   static NodeEnum volume_sampling_method_enum;
   volume_sampling_method_enum.insert("distance", VOLUME_SAMPLING_DISTANCE);
@@ -366,10 +356,12 @@ void Shader::tag_update(Scene *scene)
    * e.g. surface attributes when there is only a volume shader. this could
    * be more fine grained but it's better than nothing */
   OutputNode *output = graph->output();
+  const bool prev_has_volume = has_volume;
   has_surface = has_surface || output->input("Surface")->link;
+  has_volume = has_volume || output->input("Volume")->link;
   has_displacement = has_displacement || output->input("Displacement")->link;
 
-  if (!has_surface && !has_volume_connected) {
+  if (!has_surface && !has_volume) {
     /* If we need to output surface AOVs, add a Transparent BSDF so that the
      * surface shader runs. */
     for (ShaderNode *node : graph->nodes) {
@@ -431,18 +423,15 @@ void Shader::tag_update(Scene *scene)
 
   need_update_shadow_transparency = prev_has_surface_shadow_transparency;
 
-  if (nested_dielectric_priority_is_modified()) {
-    /* The effective occurrence flag also depends on the material. Persistent
-     * Data can change this socket without changing an Object node. */
-    scene->dscene.objects.tag_modified();
-    scene->object_manager->tag_update(scene, ObjectManager::OBJECT_MODIFIED);
-    scene->camera->need_flags_update = true;
-  }
-  if (volume_step_rate != prev_volume_step_rate || nested_dielectric_priority_is_modified()) {
+  if (has_volume != prev_has_volume || volume_step_rate != prev_volume_step_rate) {
     scene->geometry_manager->need_flags_update = true;
     scene->object_manager->need_flags_update = true;
     scene->volume_manager->need_update_step_size = true;
     prev_volume_step_rate = volume_step_rate;
+  }
+
+  if (has_volume || prev_has_volume) {
+    scene->volume_manager->tag_update(this);
   }
 }
 
@@ -529,46 +518,6 @@ int ShaderManager::get_shader_id(const Shader *shader, bool smooth)
   return id;
 }
 
-static void update_volume_usage(DeviceScene *dscene, Scene *scene)
-{
-  bool has_volumes = false;
-  for (const Shader *shader : scene->shaders) {
-    if (shader->reference_count() && shader->has_volume) {
-      has_volumes = true;
-      break;
-    }
-  }
-
-  /* Set this early as it is needed by volume rendering passes and photon emission. */
-  KernelIntegrator *kintegrator = &dscene->data.integrator;
-  if (bool(kintegrator->use_volumes) != has_volumes) {
-    scene->tag_has_volume_modified();
-    kintegrator->use_volumes = has_volumes;
-    scene->camera->need_flags_update = true;
-  }
-}
-
-/* Only explicit capture controls feeding Surface enable photon crossings.
- * A connection to a shader AOV, displacement or volume alone is insufficient. */
-static bool feeds_surface(const ShaderOutput *output,
-                          const ShaderInput *surface,
-                          ShaderNodeSet &visited)
-{
-  for (const ShaderInput *user : output->links) {
-    if (user == surface) {
-      return true;
-    }
-    if (visited.insert(user->parent).second) {
-      for (const ShaderOutput *next : user->parent->outputs) {
-        if (feeds_surface(next, surface, visited)) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
 void ShaderManager::device_update_pre(Device * /*device*/,
                                       DeviceScene *dscene,
                                       Scene *scene,
@@ -577,9 +526,6 @@ void ShaderManager::device_update_pre(Device * /*device*/,
   /* This optimizes the shader graphs, but does not update anything on the device yet.
    * After this we'll know the kernel features actually used, to load the kernels. */
   if (!need_update()) {
-    /* Visibility/deletion changes shader references without editing the shader.
-     * Keep use_volumes in sync with feature-dependent GPU volume stack allocation. */
-    update_volume_usage(dscene, scene);
     return;
   }
 
@@ -597,6 +543,8 @@ void ShaderManager::device_update_pre(Device * /*device*/,
   assert(scene->default_gsplat->reference_count() != 0);
 
   /* Preprocess shader graph. */
+  bool has_volumes = false;
+
   for (Shader *shader : scene->shaders) {
     if (shader->is_modified()) {
       ShaderNode *output = shader->graph->output();
@@ -614,17 +562,7 @@ void ShaderManager::device_update_pre(Device * /*device*/,
       shader->has_surface_raytrace = false;
       shader->has_surface_bssrdf = false;
       shader->has_surface_spatial_varying = false;
-      /* Detect volume changes after finalize, which may remove the volume output. */
-      const bool prev_has_volume = shader->has_volume;
       shader->has_volume = output->input("Volume")->link != nullptr;
-      if (shader->has_volume != prev_has_volume) {
-        scene->geometry_manager->need_flags_update = true;
-        scene->object_manager->need_flags_update = true;
-        scene->volume_manager->need_update_step_size = true;
-      }
-      if (shader->has_volume || prev_has_volume) {
-        scene->volume_manager->tag_update(shader);
-      }
       shader->has_volume_spatial_varying = false;
       shader->has_volume_attribute_dependency = false;
       shader->has_displacement = output->input("Displacement")->link != nullptr;
@@ -633,28 +571,12 @@ void ShaderManager::device_update_pre(Device * /*device*/,
 
       /* Determine both properties. */
       shader->has_light_path_node = false;
-      shader->has_surface_photon_capture = false;
-      shader->has_surface_photon_receiver_eval = false;
       shader->has_aov_output_node = false;
       shader->has_time_dependency = false;
       for (ShaderNode *node : shader->graph->nodes) {
         if (node->special_type == SHADER_SPECIAL_TYPE_LIGHT_PATH) {
           /* TODO: check if the light path node is linked to the volume output. */
           shader->has_light_path_node = true;
-          if (!shader->has_surface_photon_receiver_eval &&
-              node->type == PhotonPathNode::get_node_type())
-          {
-            ShaderNodeSet visited;
-            shader->has_surface_photon_receiver_eval = feeds_surface(
-                node->output("Is Photon Receiver Evaluation"), output->input("Surface"), visited);
-          }
-        }
-        else if (!shader->has_surface_photon_capture &&
-                 node->type == PhotonCaptureNode::get_node_type())
-        {
-          ShaderNodeSet visited;
-          shader->has_surface_photon_capture = feeds_surface(
-              node->output("Shader"), output->input("Surface"), visited);
         }
         else if (node->special_type == SHADER_SPECIAL_TYPE_OUTPUT_AOV) {
           shader->has_aov_output_node = true;
@@ -665,8 +587,17 @@ void ShaderManager::device_update_pre(Device * /*device*/,
       }
     }
 
+    if (shader->reference_count()) {
+      has_volumes |= shader->has_volume;
+    }
   }
-  update_volume_usage(dscene, scene);
+
+  /* Set this early as it is needed by volume rendering passes. */
+  KernelIntegrator *kintegrator = &dscene->data.integrator;
+  if (bool(kintegrator->use_volumes) != has_volumes) {
+    scene->tag_has_volume_modified();
+    kintegrator->use_volumes = has_volumes;
+  }
 }
 
 void ShaderManager::device_update_post(Device *device,
@@ -681,117 +612,11 @@ void ShaderManager::device_update_post(Device *device,
   dscene->svm_nodes.copy_to_device_if_modified();
 }
 
-/* The explicit area-density replay is specialized for single Lambert or ideal closures.
- * Procedural, layered and rough surfaces use Cycles closure-mixture sampling on both subpaths. */
-static bool vcm_simple_surface(Shader *shader)
-{
-  const ShaderOutput *surface = shader->graph->output()->input("Surface")->link;
-  if (!surface) {
-    return true;
-  }
-  ShaderNode *node = surface->parent;
-  if (node->type == DiffuseBsdfNode::get_node_type()) {
-    return !node->input("Roughness")->link &&
-           static_cast<DiffuseBsdfNode *>(node)->get_roughness() == 0;
-  }
-  if (node->type == GlassBsdfNode::get_node_type()) {
-    const auto *glass = static_cast<GlassBsdfNode *>(node);
-    return !node->input("Roughness")->link && glass->get_roughness() == 0 &&
-           !node->input("Thin Film Thickness")->link && glass->get_thin_film_thickness() == 0;
-  }
-  if (node->type == GlossyBsdfNode::get_node_type()) {
-    return !node->input("Roughness")->link &&
-           static_cast<GlossyBsdfNode *>(node)->get_roughness() == 0;
-  }
-  if (node->type == PrincipledBsdfNode::get_node_type()) {
-    const auto *bsdf = static_cast<PrincipledBsdfNode *>(node);
-    for (const ShaderInput *socket : node->inputs) {
-      if (socket->link) {
-        return false;
-      }
-    }
-    return bsdf->get_metallic() == 1 && bsdf->get_roughness() == 0 &&
-           bsdf->get_alpha() == 1 && bsdf->get_coat_weight() == 0 &&
-           bsdf->get_sheen_weight() == 0 && bsdf->get_emission_strength() == 0 &&
-           bsdf->get_thin_film_thickness() == 0;
-  }
-  return false;
-}
-
-/* Integrate the same interpolated CIE/D65 response used by wavelength_to_rgb_d65.
- * The wavelength PDF cancels in the expectation. Discarding the negative RGB lobes
- * alone would brighten even uniform illumination. Both integrals have the same units. */
-void ShaderManager::compute_photon_spectrum()
-{
-  const float3 rows[] = {xyz_to_r, xyz_to_g, xyz_to_b};
-  float3 peaks = zero_float3();
-  for (int c = 0; c < 3; ++c) {
-    float highest = 0.0f;
-    for (int i = 0; i <= WAVELENGTH_RESOLUTION; ++i) {
-      const float *v = cie_color_match[i];
-      const float response = dot(rows[c], make_float3(v[0], v[1], v[2])) * cie_d65_spd[i];
-      if (response > highest) {
-        highest = response;
-        peaks[c] = WAVELENGTH_CIE_MIN + i * WAVELENGTH_DLAMBDA;
-      }
-    }
-  }
-  /* An unusual OCIO space may have coincident peaks or no conventional RGB
-   * ordering. Use the D65/Rec.709 landmarks; calibrate with its actual observer. */
-  if (!(peaks.x > peaks.y && peaks.y > peaks.z)) {
-    peaks = make_float3(0.605f, 0.535f, 0.450f);
-  }
-  float3 signed_sum = zero_float3();
-  float3 positive_sum = zero_float3();
-  float3 moments[3] = {};
-  constexpr int steps = 8;
-  for (int i = 0; i < WAVELENGTH_RESOLUTION; i++) {
-    const float *a = cie_color_match[i], *b = cie_color_match[i + 1];
-    for (int j = 0; j < steps; j++) {
-      const float t = (float(j) + 0.5f) / steps;
-      const float3 xyz = mix(make_float3(a[0], a[1], a[2]), make_float3(b[0], b[1], b[2]), t);
-      const float d65 = mix(cie_d65_spd[i], cie_d65_spd[i + 1], t);
-      const float3 rgb = make_float3(dot(xyz_to_r, xyz), dot(xyz_to_g, xyz), dot(xyz_to_b, xyz)) *
-                         d65;
-      signed_sum += rgb;
-      const float3 positive = max(rgb, zero_float3());
-      positive_sum += positive;
-      const float wavelength = WAVELENGTH_CIE_MIN + (float(i) + t) * WAVELENGTH_DLAMBDA;
-      const float3 basis = photon_rgb_spectral_basis(wavelength, peaks);
-      for (int c = 0; c < 3; ++c) {
-        moments[c] += positive[c] * basis;
-      }
-    }
-  }
-  photon_dispersion_norm = safe_divide(max(signed_sum, zero_float3()), positive_sum);
-  for (int c = 0; c < 3; ++c) {
-    const float3 response = (positive_sum[c] > 0.0f) ? moments[c] / positive_sum[c] : zero_float3();
-    photon_spectrum_response[c] = make_float4(response, peaks[c]);
-  }
-}
-
 void ShaderManager::device_update_common(Device * /*device*/,
                                          DeviceScene *dscene,
                                          Scene *scene,
                                          Progress & /*progress*/)
 {
-  dscene->vcm_native_bsdf = false;
-  if (dscene->use_vcm) {
-    for (Geometry *geometry : scene->geometry) {
-      if (geometry->is_light()) {
-        continue;
-      }
-      for (Node *material : geometry->get_used_shaders()) {
-        if (material && !vcm_simple_surface(static_cast<Shader *>(material))) {
-          dscene->vcm_native_bsdf = true;
-          break;
-        }
-      }
-      if (dscene->vcm_native_bsdf) {
-        break;
-      }
-    }
-  }
   dscene->shaders.free();
 
   if (scene->shaders.empty()) {
@@ -800,7 +625,6 @@ void ShaderManager::device_update_common(Device * /*device*/,
 
   KernelShader *kshader = dscene->shaders.alloc(scene->shaders.size());
   bool has_transparent_shadow = false;
-  dscene->data.use_dielectric_union = false;
 
   for (Shader *shader : scene->shaders) {
     uint flag = 0;
@@ -823,14 +647,6 @@ void ShaderManager::device_update_common(Device * /*device*/,
     }
     if (shader->has_surface_raytrace) {
       flag |= SD_HAS_RAYTRACE;
-    }
-    if (shader->has_surface_photon_capture) {
-      flag |= SD_HAS_PHOTON_CAPTURE;
-      /* A path socket can select a custom measurement response on an explicit
-       * control surface, but cannot enable a recording by itself. */
-      if (shader->has_surface_photon_receiver_eval) {
-        flag |= SD_HAS_PHOTON_RECEIVER_EVAL;
-      }
     }
     if (shader->has_volume) {
       flag |= SD_HAS_VOLUME;
@@ -873,17 +689,6 @@ void ShaderManager::device_update_common(Device * /*device*/,
     if (shader->get_use_bump_map_correction()) {
       flag |= SD_USE_BUMP_MAP_CORRECTION;
     }
-    if (shader->get_photon_caustics_zero_roughness() &&
-        (shader->get_caustics_reflective() || shader->get_caustics_refractive()))
-    {
-      flag |= SD_PHOTON_ZERO_ROUGHNESS;
-    }
-    if (shader->get_photon_caustics_geometry_normal()) {
-      flag |= SD_PHOTON_GEOMETRY_NORMAL;
-    }
-    if (shader->get_use_disney_glossy_terminator()) {
-      flag |= SD_USE_DISNEY_GLOSSY_TERMINATOR;
-    }
 
     /* constant emission check */
     if (shader->emission_is_constant) {
@@ -896,10 +701,6 @@ void ShaderManager::device_update_common(Device * /*device*/,
     if (shader->has_dispersion) {
       flag |= SD_REQUIRES_WAVELENGTH;
     }
-    if (shader->get_use_nested_dielectric_union()) {
-      flag |= SD_NESTED_DIELECTRIC_UNION;
-      dscene->data.use_dielectric_union |= shader->get_nested_dielectric_priority() > 0;
-    }
 
     const uint32_t cryptomatte_id = util_murmur_hash3(
         shader->name.c_str(), shader->name.length(), 0);
@@ -907,9 +708,6 @@ void ShaderManager::device_update_common(Device * /*device*/,
     /* regular shader */
     kshader->flags = flag;
     kshader->pass_id = shader->get_pass_id();
-    kshader->nested_dielectric_priority = shader->get_nested_dielectric_priority();
-    kshader->caustics_flags = (shader->get_caustics_reflective() ? SHADER_CAUSTICS_REFLECT : 0) |
-                             (shader->get_caustics_refractive() ? SHADER_CAUSTICS_TRANSMIT : 0);
     kshader->constant_emission[0] = shader->emission_estimate.x;
     kshader->constant_emission[1] = shader->emission_estimate.y;
     kshader->constant_emission[2] = shader->emission_estimate.z;
@@ -944,13 +742,9 @@ void ShaderManager::device_update_common(Device * /*device*/,
   /* film */
   KernelFilm *kfilm = &dscene->data.film;
   /* color space, needs to be here because e.g. displacement shaders could depend on it */
-  /* The fourth component of each padded row normalizes the photon response in this space. */
-  kfilm->xyz_to_r = make_float4(xyz_to_r, photon_dispersion_norm.x);
-  kfilm->xyz_to_g = make_float4(xyz_to_g, photon_dispersion_norm.y);
-  kfilm->xyz_to_b = make_float4(xyz_to_b, photon_dispersion_norm.z);
-  kfilm->photon_spectrum_r = photon_spectrum_response[0];
-  kfilm->photon_spectrum_g = photon_spectrum_response[1];
-  kfilm->photon_spectrum_b = photon_spectrum_response[2];
+  kfilm->xyz_to_r = make_float4(xyz_to_r);
+  kfilm->xyz_to_g = make_float4(xyz_to_g);
+  kfilm->xyz_to_b = make_float4(xyz_to_b);
   kfilm->rgb_to_y = make_float4(rgb_to_y);
   kfilm->white_xyz = make_float4(white_xyz);
   kfilm->rec709_to_r = make_float4(rec709_to_r);
@@ -1251,7 +1045,6 @@ void ShaderManager::init_xyz_transforms()
   white_xyz = transform_direction(&rgb_to_xyz, one_float3());
 
   compute_thin_film_table(xyz_to_rgb);
-  compute_photon_spectrum();
 }
 
 size_t ShaderManager::ensure_bsdf_table_impl(DeviceScene *dscene,

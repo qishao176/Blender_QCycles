@@ -160,20 +160,6 @@ function(cuda_get_toolkit_for_arch arch out_root_dir out_nvcc_executable out_ver
   # No suitable explicit toolkit found. Fallback to the default.
 
   cuda_get_arch_supported("${CUDA_NVCC_EXECUTABLE}" "${arch}" _is_supported)
-  # Keep existing PTX and OptiX toolchains when only the native binary needs a newer nvcc.
-  if(NOT _is_supported AND QCYCLES_WINDOWS_KERNELS AND arch STREQUAL "sm_120")
-    file(TO_CMAKE_PATH "$ENV{CUDA_PATH_V12_9}" _root)
-    if(EXISTS "${_root}/bin/nvcc.exe")
-      cuda_get_arch_supported("${_root}/bin/nvcc.exe" "${arch}" _supported)
-      if(_supported)
-        cuda_get_version("${_root}/bin/nvcc.exe" _version)
-        set(${out_root_dir} "${_root}" PARENT_SCOPE)
-        set(${out_nvcc_executable} "${_root}/bin/nvcc.exe" PARENT_SCOPE)
-        set(${out_version} "${_version}" PARENT_SCOPE)
-        return()
-      endif()
-    endif()
-  endif()
   if(NOT _is_supported)
     return()
   endif()
@@ -247,9 +233,6 @@ if(WITH_CYCLES_CUDA_BINARIES)
     ${SRC_KERNEL_DEVICE_CUDA_HEADERS}
     $<TARGET_PROPERTY:cycles_kernel,INTERFACE_SOURCES>
   )
-  foreach(header IN LISTS SRC_KERNEL_LIGHT_HEADERS_NVIDIA)
-    list(APPEND cuda_sources "${CMAKE_CURRENT_SOURCE_DIR}/../../${header}")
-  endforeach()
   set(cuda_cubins "")
 
   # Modifies in parent scope:
@@ -335,7 +318,7 @@ if(WITH_CYCLES_CUDA_BINARIES)
       unset(cuda_nvcc_executable)
       unset(cuda_toolkit_root_dir)
     else()
-      if(WITH_STRICT_BUILD_OPTIONS OR QCYCLES_WINDOWS_KERNELS)
+      if(WITH_STRICT_BUILD_OPTIONS)
         message(FATAL_ERROR "Unable to find CUDA toolkit for ${arch}")
       else()
         message(WARNING "Unable to find CUDA toolkit for ${arch}, skipping the architecture")
@@ -353,26 +336,6 @@ if(WITH_CYCLES_CUDA_BINARIES)
   source_group("device\\cuda" FILES ${SRC_KERNEL_DEVICE_CUDA} ${SRC_KERNEL_DEVICE_CUDA_HEADERS})
 
   add_dependencies(cycles_kernel cycles_kernel_cuda)
-
-  # Incremental installs leave binaries for architectures no longer built.
-  # Only this list may be selected, so an old cubin cannot shadow fresh PTX.
-  set(cuda_manifest "")
-  foreach(cuda_binary IN LISTS cuda_cubins)
-    get_filename_component(cuda_binary_name "${cuda_binary}" NAME)
-    string(APPEND cuda_manifest "${cuda_binary_name}\n")
-  endforeach()
-  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/kernel_cuda_manifest.txt"
-    CONTENT "${cuda_manifest}")
-  delayed_install("${CMAKE_CURRENT_BINARY_DIR}" "kernel_cuda_manifest.txt" "${CYCLES_INSTALL_PATH}/lib")
-  add_custom_command(TARGET cycles_kernel_cuda POST_BUILD
-    COMMAND ${CMAKE_COMMAND}
-      "-DMANIFEST=${CMAKE_CURRENT_BINARY_DIR}/kernel_cuda_manifest.txt"
-      "-DKERNEL_DIR=${CMAKE_CURRENT_BINARY_DIR}"
-      "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/kernel_cuda_build_info.txt"
-      -P "${CMAKE_CURRENT_SOURCE_DIR}/write_build_info.cmake"
-    VERBATIM
-  )
-  delayed_install("${CMAKE_CURRENT_BINARY_DIR}" "kernel_cuda_build_info.txt" "${CYCLES_INSTALL_PATH}/lib")
 endif()
 
 delayed_install(${CMAKE_CURRENT_SOURCE_DIR} "${SRC_KERNEL_DEVICE_CUDA}" ${CYCLES_INSTALL_PATH}/source/kernel/device/cuda)

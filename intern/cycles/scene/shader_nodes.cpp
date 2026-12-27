@@ -4,8 +4,6 @@
 
 #include "shader_nodes.h"
 
-#include <iterator>
-
 #include "kernel/svm/node_types.h"
 #include "kernel/svm/types.h"
 #include "kernel/types.h"
@@ -2184,17 +2182,10 @@ BsdfBaseNode::BsdfBaseNode(const NodeType *node_type) : ShaderNode(node_type)
 
 bool BsdfBaseNode::has_bump()
 {
-  /* Include layered normals (for example Principled Coat Normal), not only
-   * the base normal. Photon spatial derivatives need the same complete flag. */
-  for (ShaderInput *in : inputs) {
-    if ((in->flags() & SocketType::LINK_NORMAL) && in->link &&
-        (in->link->parent->special_type != SHADER_SPECIAL_TYPE_GEOMETRY ||
-         in->link->name() != "Normal"))
-    {
-      return true;
-    }
-  }
-  return false;
+  /* detect if anything is plugged into the normal input besides the default */
+  ShaderInput *normal_in = input("Normal");
+  return (normal_in && normal_in->link &&
+          normal_in->link->parent->special_type != SHADER_SPECIAL_TYPE_GEOMETRY);
 }
 
 /* BSDF Closure */
@@ -3244,40 +3235,6 @@ void BackgroundNode::constant_fold(const ConstantFolder &folder)
   }
 }
 
-/* Photon path controls. No BSDF or closure storage on ordinary rays. */
-
-NODE_DEFINE(PhotonCaptureNode)
-{
-  NodeType *type = NodeType::add("photon_capture", create, NodeType::SHADER);
-  SOCKET_IN_FLOAT(capture_gain, "Capture Gain", 1.0f);
-  SOCKET_IN_FLOAT(transmission_gain, "Transmission Gain", 0.0f);
-  SOCKET_IN_INT(refract_photons, "Refract Photons", 0);
-  SOCKET_IN_FLOAT(refraction_boost, "Refraction Boost", 0.0f);
-  SOCKET_IN_FLOAT(surface_mix_weight, "SurfaceMixWeight", 0.0f, SocketType::SVM_INTERNAL);
-  SOCKET_OUT_CLOSURE(shader, "Shader");
-  return type;
-}
-
-PhotonCaptureNode::PhotonCaptureNode() : ShaderNode(get_node_type()) {}
-
-void PhotonCaptureNode::compile(SVMCompiler &compiler)
-{
-  compiler.add_node(this,
-                    NODE_PHOTON_CAPTURE,
-                    SVMNodePhotonCapture{
-                        .capture_gain = compiler.input_float("Capture Gain"),
-                        .transmission_gain = compiler.input_float("Transmission Gain"),
-                        .refract_photons = compiler.input_int("Refract Photons"),
-                        .refraction_boost = compiler.input_float("Refraction Boost"),
-                        .mix_weight_offset = compiler.closure_mix_weight_offset(),
-                    });
-}
-
-void PhotonCaptureNode::compile(OSLCompiler &compiler)
-{
-  compiler.add(this, "node_photon_capture");
-}
-
 /* Holdout Closure */
 
 NODE_DEFINE(HoldoutNode)
@@ -3658,7 +3615,7 @@ PrincipledVolumeNode::PrincipledVolumeNode() : VolumeNode(get_node_type())
 
 void PrincipledVolumeNode::attributes(Shader *shader, AttributeRequestSet *attributes)
 {
-  if (shader->has_volume_connected) {
+  if (shader->has_volume) {
 
     if (input("Density")->link || density > 0.0f) {
       attributes->add_name_or_standard(density_attribute);
@@ -4159,7 +4116,7 @@ void TextureCoordinateNode::attributes(Shader *shader, AttributeRequestSet *attr
     }
   }
 
-  if (shader->has_volume_connected) {
+  if (shader->has_volume) {
     if (!from_dupli) {
       if (!output("Generated")->links.empty()) {
         attributes->add(ATTR_STD_GENERATED_TRANSFORM);
@@ -4496,84 +4453,6 @@ void UVMapNode::compile(OSLCompiler &compiler)
 }
 
 /* Light Path */
-
-/* Photon Path. Reuse the Light Path SVM opcode with a disjoint output range. */
-NODE_DEFINE(PhotonPathNode)
-{
-  NodeType *type = NodeType::add("photon_path", create, NodeType::SHADER);
-  SOCKET_OUT_FLOAT(is_camera_ray, "Is Camera Ray");
-  SOCKET_OUT_FLOAT(is_photon_ray, "Is Photon Ray");
-  SOCKET_OUT_FLOAT(is_diffuse_ray, "Is Diffuse Ray");
-  SOCKET_OUT_FLOAT(is_glossy_ray, "Is Glossy Ray");
-  SOCKET_OUT_FLOAT(is_transparent_ray, "Is Transparent Ray");
-  SOCKET_OUT_FLOAT(is_transmission_ray, "Is Transmission Ray");
-  SOCKET_OUT_FLOAT(is_singular_ray, "Is Singular Ray");
-  SOCKET_OUT_FLOAT(photon_ray_length, "Photon Ray Length");
-  SOCKET_OUT_FLOAT(photon_depth, "Photon Depth");
-  SOCKET_OUT_FLOAT(diffuse_length, "Diffuse Length");
-  SOCKET_OUT_FLOAT(diffuse_depth, "Diffuse Depth");
-  SOCKET_OUT_FLOAT(glossy_length, "Glossy Length");
-  SOCKET_OUT_FLOAT(glossy_depth, "Glossy Depth");
-  SOCKET_OUT_FLOAT(reflection_length, "Reflection Length");
-  SOCKET_OUT_FLOAT(reflection_depth, "Reflection Depth");
-  SOCKET_OUT_FLOAT(transmission_length, "Transmission Length");
-  SOCKET_OUT_FLOAT(transmission_depth, "Transmission Depth");
-  SOCKET_OUT_FLOAT(volume_length, "Volume Length");
-  SOCKET_OUT_FLOAT(volume_depth, "Volume Depth");
-  SOCKET_OUT_FLOAT(volume_layers, "Volume Layers");
-  SOCKET_OUT_FLOAT(portal_depth, "Portal Depth");
-  SOCKET_OUT_FLOAT(is_photon_receiver_evaluation, "Is Photon Receiver Evaluation");
-  return type;
-}
-
-PhotonPathNode::PhotonPathNode() : ShaderNode(get_node_type())
-{
-  special_type = SHADER_SPECIAL_TYPE_LIGHT_PATH;
-}
-
-void PhotonPathNode::compile(SVMCompiler &compiler)
-{
-  if (!output("Is Camera Ray")->links.empty()) {
-    compiler.add_node(this,
-                      NODE_LIGHT_PATH,
-                      SVMNodeLightPath{.path_type = NODE_LP_camera,
-                                       .out_offset = compiler.output("Is Camera Ray")});
-  }
-  const char *names[] = {"Is Photon Ray",
-                         "Is Singular Ray",
-                         "Photon Ray Length",
-                         "Photon Depth",
-                         "Diffuse Length",
-                         "Diffuse Depth",
-                         "Glossy Length",
-                         "Glossy Depth",
-                         "Reflection Length",
-                         "Reflection Depth",
-                         "Transmission Length",
-                         "Transmission Depth",
-                         "Volume Length",
-                         "Volume Depth",
-                         "Volume Layers",
-                         "Portal Depth",
-                         "Is Photon Receiver Evaluation",
-                         "Is Diffuse Ray",
-                         "Is Glossy Ray",
-                         "Is Transparent Ray",
-                         "Is Transmission Ray"};
-  for (uint i = 0; i < std::size(names); ++i) {
-    if (!output(names[i])->links.empty()) {
-      compiler.add_node(this,
-                        NODE_LIGHT_PATH,
-                        SVMNodeLightPath{.path_type = NodeLightPath(NODE_LP_photon_begin + i),
-                                         .out_offset = compiler.output(names[i])});
-    }
-  }
-}
-
-void PhotonPathNode::compile(OSLCompiler &compiler)
-{
-  compiler.add(this, "node_photon_path");
-}
 
 NODE_DEFINE(LightPathNode)
 {
@@ -5278,7 +5157,7 @@ VolumeInfoNode::VolumeInfoNode() : ShaderNode(get_node_type()) {}
  */
 void VolumeInfoNode::attributes(Shader *shader, AttributeRequestSet *attributes)
 {
-  if (shader->has_volume_connected) {
+  if (shader->has_volume) {
     if (!output("Color")->links.empty()) {
       attributes->add(ATTR_STD_VOLUME_COLOR);
     }
@@ -6391,7 +6270,7 @@ void AttributeNode::attributes(Shader *shader, AttributeRequestSet *attributes)
     attributes->add_name_or_standard(attribute);
   }
 
-  if (shader->has_volume_connected) {
+  if (shader->has_volume) {
     attributes->add(ATTR_STD_GENERATED_TRANSFORM);
   }
 

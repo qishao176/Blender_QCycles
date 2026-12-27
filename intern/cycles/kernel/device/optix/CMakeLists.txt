@@ -13,8 +13,6 @@ set(INC_SYS
 set(SRC_KERNEL_DEVICE_OPTIX
   kernel.cu
   kernel_mnee.cu
-  kernel_photon_caustics.cu
-  kernel_light_tracing.cu
   kernel_shader_raytrace.cu
 )
 
@@ -77,19 +75,11 @@ if(WITH_CYCLES_CUDA_BINARIES AND WITH_CYCLES_DEVICE_OPTIX)
 
     cuda_add_common_flags(${cuda_version} ${arch} "${cuda_flags}" cuda_flags)
 
-    set(light_dependencies)
-    if(input STREQUAL "kernel_light_tracing.cu")
-      foreach(header IN LISTS SRC_KERNEL_LIGHT_HEADERS_NVIDIA)
-        list(APPEND light_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/../../${header}")
-      endforeach()
-    endif()
-
     add_custom_command(
       OUTPUT
         ${output}
       DEPENDS
         ${input}
-        ${light_dependencies}
         ${SRC_KERNEL_DEVICE_OPTIX_HEADERS}
         $<TARGET_PROPERTY:cycles_kernel,INTERFACE_SOURCES>
       COMMAND
@@ -122,16 +112,6 @@ if(WITH_CYCLES_CUDA_BINARIES AND WITH_CYCLES_DEVICE_OPTIX)
     kernel_optix_mnee
     "${cuda_nvcc_executable}" "${cuda_version}"
     "kernel_mnee.cu"
-    "")
-  cycles_optix_kernel_add(
-    kernel_optix_photon_caustics
-    "${cuda_nvcc_executable}" "${cuda_version}"
-    "kernel_photon_caustics.cu"
-    "")
-  cycles_optix_kernel_add(
-    kernel_optix_light_tracing
-    "${cuda_nvcc_executable}" "${cuda_version}"
-    "kernel_light_tracing.cu"
     "")
   cycles_optix_kernel_add(
     kernel_optix_shader_raytrace

@@ -65,13 +65,6 @@ CCL_NAMESPACE_BEGIN
 /* MNEE. */
 #define KERNEL_FEATURE_MNEE (1ULL << 24ULL)
 
-/* Mutually exclusive with MNEE. Keep these independent of the shader node masks. */
-#define KERNEL_FEATURE_PHOTON_CAUSTICS (1ULL << 35ULL)
-#define KERNEL_FEATURE_LIGHT_TRACING (1ULL << 36ULL)
-#if !defined(__KERNEL_GPU__) || defined(__KERNEL_CUDA__) || defined(__KERNEL_OPTIX__)
-#  define __PHOTON_CAUSTICS__
-#endif
-
 /* Path guiding. */
 #define KERNEL_FEATURE_PATH_GUIDING (1ULL << 25ULL)
 
@@ -91,14 +84,6 @@ CCL_NAMESPACE_BEGIN
 
 /* Gaussian splats. */
 #define KERNEL_FEATURE_GSPLATS (1ULL << 32ULL)
-
-/* Explicit, object-priority dielectric media. */
-#define KERNEL_FEATURE_NESTED_DIELECTRICS (1ULL << 33ULL)
-#define KERNEL_FEATURE_GPU_PATH_GUIDING (1ULL << 34ULL)
-
-#if defined(__KERNEL_CUDA__) || defined(__KERNEL_OPTIX__)
-#  define __GPU_PATH_GUIDING__
-#endif
 
 /* Shader node feature mask, to specialize shader evaluation for kernels. */
 
@@ -165,9 +150,6 @@ CCL_NAMESPACE_BEGIN
 #define __VISIBILITY_FLAG__
 #define __SVM__
 #define __SPECTRAL__
-
-/* Deep EXR output - accumulates per-pixel samples with depth. */
-#define __DEEP_OUTPUT__
 
 /* Device specific features */
 

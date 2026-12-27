@@ -10,7 +10,6 @@ from bpy.props import (
     CollectionProperty,
     EnumProperty,
     FloatProperty,
-    FloatVectorProperty,
     IntProperty,
     PointerProperty,
     StringProperty,
@@ -29,7 +28,6 @@ import warnings
 
 from . import engine
 from . import camera
-from .translations import CONTEXT as photon_caustics_context
 
 enum_devices = (
     ('CPU', "CPU", "Use CPU for rendering"),
@@ -51,11 +49,6 @@ enum_filter_types = (
     ('BOX', "Box", "Box filter"),
     ('GAUSSIAN', "Gaussian", "Gaussian filter"),
     ('BLACKMAN_HARRIS', "Blackman-Harris", "Blackman-Harris filter"),
-)
-
-enum_overscan_modes = (
-    ('PERCENTAGE', "Percentage", "QCycles: Use the same overscan percentage on all four sides"),
-    ('PIXELS', "Pixels", "QCycles: Set overscan pixels independently for each side"),
 )
 
 enum_curve_shape = (
@@ -213,17 +206,12 @@ enum_view3d_shading_render_pass = (
     ('BACKGROUND', "Background", "Show the Background render pass"),
     ('AO', "Ambient Occlusion", "Show the Ambient Occlusion render pass"),
     ('SHADOW_CATCHER', "Shadow Catcher", "Show the Shadow Catcher render pass"),
-    ('CAUSTICS', "Photon", "QCycles: Show the caustics render pass; switching this native pass restarts sampling"),
 
     ('', "Light", ""),
 
     ('DIFFUSE_DIRECT', "Diffuse Direct", "Show the Diffuse Direct render pass"),
     ('DIFFUSE_INDIRECT', "Diffuse Indirect", "Show the Diffuse Indirect render pass"),
     ('DIFFUSE_COLOR', "Diffuse Color", "Show the Diffuse Color render pass"),
-
-    ('SUBSURFACE_DIRECT', "SSS Direct", "QCycles: Show the SSS Direct render pass"),
-    ('SUBSURFACE_INDIRECT', "SSS Indirect", "QCycles: Show the SSS Indirect render pass"),
-    ('SUBSURFACE_COLOR', "SSS Color", "QCycles: Show the SSS Color render pass"),
 
     ('GLOSSY_DIRECT', "Glossy Direct", "Show the Glossy Direct render pass"),
     ('GLOSSY_INDIRECT', "Glossy Indirect", "Show the Glossy Indirect render pass"),
@@ -330,11 +318,9 @@ def enum_preview_denoiser(self, context):
 
 
 def enum_denoiser(self, context):
-    items = enum_optix_denoiser(self, context)
+    items = []
+    items += enum_optix_denoiser(self, context)
     items += enum_openimagedenoise_denoiser(self, context)
-    # Upstream offers DLSS in the viewport. Only the final render option is ours.
-    if enum_dlss_denoiser(self, context):
-        items.append(('DLSS', "DLSS", n_("QCycles: Use NVIDIA DLSS Ray Reconstruction for final renders"), 8))
     return items
 
 
@@ -413,35 +399,13 @@ enum_direct_light_sampling_type = (
 
 
 def update_render_passes(self, context):
-    # The edited layer may belong to a scene other than the active window's.
-    # The native method refreshes all layers of its owning scene.
-    scene = self.id_data if isinstance(self.id_data, bpy.types.Scene) else context.scene
-    if scene.view_layers:
-        scene.view_layers[0].update_render_passes()
+    view_layer = context.view_layer
+    view_layer.update_render_passes()
 
 
 def update_render_engine(self, context):
     scene = context.scene
     scene.update_render_engine()
-
-
-def overscan_controls_enabled(self):
-    if getattr(self, "overscan_mode", 'PERCENTAGE') == 'PIXELS':
-        return any(
-            getattr(self, prop_name) > 0
-            for prop_name in ("overscan_left", "overscan_right", "overscan_bottom", "overscan_top")
-        )
-
-    return getattr(self, "overscan_size", 0.0) > 0.0
-
-
-def update_overscan_controls(self, context):
-    enabled = overscan_controls_enabled(self)
-    if getattr(self, "use_overscan", False) != enabled:
-        self.use_overscan = enabled
-        return
-
-    update_render_engine(self, context)
 
 
 def update_world(self, context):
@@ -459,54 +423,6 @@ def set_transform_preview_pause(self, value, current_value, is_set):
     )
     return value
 
-# Keep enum strings alive: Blender retains callback item pointers.
-_PHOTON_RENDER_ORDERS = (
-    ('BEFORE', "Before Sampling", "QCycles: Calculate caustics before native lighting", 0),
-    ('AFTER', "After Sampling", "QCycles: Calculate caustics after native lighting", 1),
-    ('SIMULTANEOUS', "Simultaneous", "QCycles: Alternate native lighting and caustic samples", 2),
-)
-
-
-def photon_render_order_items(self, context):
-    sequential = self.use_auto_tile or (self.caustics_method == 'PHOTON' and self.use_photon_denoising)
-    return _PHOTON_RENDER_ORDERS[:2] if sequential else _PHOTON_RENDER_ORDERS
-
-
-def photon_render_order_get(self):
-    value = self.get('photon_cache_order', 2 if self.caustics_method == 'LIGHT_TRACING' else 0)
-    if (self.use_auto_tile or (self.caustics_method == 'PHOTON' and self.use_photon_denoising)) and value == 2:
-        return 0
-    return value
-
-
-def photon_render_order_set(self, value):
-    self['photon_cache_order'] = value
-
-
-def caustics_participation_update(self, context):
-    # Persistent Data must reevaluate the owner's Cycles properties before the next render.
-    owner = self.id_data
-    owner.update_tag(refresh={'OBJECT'} if isinstance(owner, bpy.types.Object) else set())
-
-
-def caustics_method_update(self, context):
-    caustics_participation_update(self, context)
-    if any(layer.cycles.use_pass_gaussian_surface for layer in self.id_data.view_layers):
-        update_render_passes(self, context)
-
-
-def dlss_preview_density_get(settings):
-    # Preserve the pixel count chosen by older .blend files until the slider is edited.
-    if "dlss_preview_density" in settings:
-        return settings["dlss_preview_density"]
-    return {'NONE': 100.0, 'QUALITY': 100.0 * 4 / 9, 'BALANCED': 33.64,
-            'PERFORMANCE': 25.0, 'ULTRA_PERFORMANCE': 100.0 / 9}.get(
-                settings.preview_denoising_upscale_quality, 33.64)
-
-
-def dlss_preview_density_set(settings, value):
-    settings["dlss_preview_density"] = value
-
 
 class CyclesRenderSettings(bpy.types.PropertyGroup):
     __slots__ = ()
@@ -517,21 +433,6 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         items=enum_devices,
         default='CPU',
         update=update_render_passes,
-    )
-    integrator_method: EnumProperty(
-        description="QCycles: Choose the path integration algorithm",
-        name="Integrator",
-        items=(
-            ('PATH_TRACING', "Path Tracing", "Use the Cycles unidirectional path tracer"),
-            ('VCM', "Vertex Connection and Merging (VCM)", "QCycles: Connect and merge light and camera paths"),
-        ),
-        default='PATH_TRACING',
-        update=update_render_passes,
-    )
-    vcm_paths_per_round: IntProperty(
-        name="Light Paths per Round",
-        description="QCycles: Light paths per round across all emission devices, each paired with a camera path",
-        min=1, max=4194304, soft_max=262144, default=65536,
     )
     shading_system: BoolProperty(
         name="Open Shading Language",
@@ -621,53 +522,6 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         name="Denoise Preview on GPU",
         description="Perform denoising on GPU devices configured in the system tab in the user preferences. This is significantly faster than on CPU, but requires additional GPU memory. When large scenes need more GPU memory, this option can be disabled",
         default=True,
-    )
-    dlss_progressive: BoolProperty(
-        update=caustics_participation_update,
-        name="Progressive Accumulation",
-        description="QCycles: Use real-time DLSS while navigating and accumulate samples when still. "
-                    "With this off, Light Edit restarts viewport sampling instead of reusing samples",
-        default=False,
-    )
-    dlss_reduce_navigation: BoolProperty(
-        description="QCycles: Lower DLSS input resolution while moving the view",
-        update=caustics_participation_update,
-        name="Reduce Density During Navigation",
-        default=False,
-    )
-    dlss_navigation_density: FloatProperty(
-        description="QCycles: Percentage of output pixels sampled during navigation",
-        update=caustics_participation_update,
-        name="Navigation Density", subtype='PERCENTAGE', min=1, max=100, default=15,
-    )
-    dlss_preview_density: FloatProperty(
-        update=caustics_participation_update,
-        name="Sampling Density", subtype='PERCENTAGE', min=1, max=100, default=33.64,
-        description="QCycles: Percentage of output pixels traced per sample before DLSS reconstruction",
-        get=dlss_preview_density_get, set=dlss_preview_density_set,
-    )
-    dlss_render_density: FloatProperty(
-        name="Sampling Density", subtype='PERCENTAGE', min=1, max=100, default=100,
-        description="QCycles: Percentage of output pixels traced per sample. DLSS reuses history between samples even at full density",
-        update=caustics_participation_update,
-    )
-    dlss_animation_first_samples: IntProperty(
-        name="First Frame Samples",
-        description="QCycles: Camera samples for stills, the first animation frame and frames without valid history",
-        min=1, max=(1 << 24), default=64,
-        update=caustics_participation_update,
-    )
-    dlss_animation_next_samples: IntProperty(
-        name="Subsequent Frame Samples",
-        description="QCycles: Camera samples for each consecutive frame with valid history. Increase for fast motion or newly visible detail",
-        min=1, max=(1 << 24), default=8,
-        update=caustics_participation_update,
-    )
-    dlss_denoise_passes: BoolProperty(
-        name="DLSS Denoise Passes",
-        description="QCycles: Share temporal reconstruction with Combined for lighting passes, light groups and LPE contributions. Deep EXR samples stay raw",
-        default=False,
-        update=caustics_participation_update,
     )
     preview_denoising_upscale_quality: EnumProperty(
         name="Viewport Denoising Upscale Quality",
@@ -839,393 +693,12 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         name="Reflective Caustics",
         description="Use reflective caustics, resulting in a brighter image (more noise but added realism)",
         default=True,
-        update=caustics_participation_update,
     )
 
     caustics_refractive: BoolProperty(
         name="Refractive Caustics",
         description="Use refractive caustics, resulting in a brighter image (more noise but added realism)",
         default=True,
-        update=caustics_participation_update,
-    )
-
-    use_far_origin_precision: BoolProperty(
-        name="Far Origin Precision",
-        translation_context=photon_caustics_context,
-        description="QCycles: Reduce triangle self-intersections and photon targeting errors far from the world origin",
-        default=False,
-        update=caustics_participation_update,
-    )
-
-    caustics_method: EnumProperty(
-        update=caustics_method_update,
-        name="Shadow Caustics Method",
-        translation_context=photon_caustics_context,
-        description="QCycles: Method for lights and objects with Shadow Caustics enabled",
-        items=(
-            ('MNEE', "Manifold", "Use manifold next-event estimation for shadow caustics", 0),
-            ('PHOTON', "Photon",
-             "QCycles: Photon reconstruction helps fill broad, reflected and volumetric caustics. "
-             "Small radii can leave gaps and large radii soften edges. Supports CPU, CUDA and OptiX", 1),
-            ('LIGHT_TRACING', "Light Tracing",
-             "QCycles: Light Tracing preserves fine lines and sharp edges in directly visible caustics. "
-             "Mirror views and fog can be sparse. Requires CUDA or OptiX and a perspective camera", 2),
-        ),
-        default='MNEE',
-    )
-
-    light_tracing_paths: IntProperty(
-        name="Final Light Paths per Round",
-        translation_context=photon_caustics_context,
-        description="QCycles: Total light paths per projection round in the final render, shared across devices",
-        min=1, max=262144, default=65536,
-    )
-
-    light_tracing_reflections: BoolProperty(
-        name="Mirror Caustics",
-        translation_context=photon_caustics_context,
-        description="QCycles: Follow ideal camera reflections to the receiver. Zero-radius point and spot lights also support refraction and multiple ideal bounces",
-        default=True,
-    )
-
-    light_tracing_radius: FloatProperty(
-        name="Photon Fallback Radius",
-        translation_context=photon_caustics_context,
-        description="QCycles: World-space radius for indirect caustics. Subpixel queries use the projected pixel footprint",
-        min=1e-6, soft_max=1.0, default=0.0001, precision=6,
-        subtype='DISTANCE', unit='LENGTH',
-        update=caustics_participation_update,
-    )
-
-    light_tracing_preview_paths: IntProperty(
-        name="Viewport Light Paths",
-        translation_context=photon_caustics_context,
-        description="QCycles: Light paths per projection round in the rendered viewport",
-        min=1, max=262144, default=32768,
-    )
-
-    caustics_volume_spread: FloatProperty(
-        name="Volume Spread",
-        translation_context=photon_caustics_context,
-        description="QCycles: Spread volume caustics only. Photon scales the volume radius. Light Tracing uses a pixel footprint. "
-                    "5 is the default. 1 restores the original width. Nonpositive values use 1",
-        default=5.0, precision=3, update=caustics_participation_update,
-    )
-
-    light_tracing_preview_interval: IntProperty(
-        name="Viewport Sample Interval",
-        translation_context=photon_caustics_context,
-        description="QCycles: Viewport only. At 1 every camera sample gets a light round. Final renders use the chosen light budget",
-        min=1, default=1,
-    )
-
-    use_photon_adaptive_radius: BoolProperty(
-        name="Adaptive Photon Radius",
-        translation_context=photon_caustics_context,
-        description="QCycles: Expand sparse photon kernels using a local coverage estimate. Independent of emission guiding; adds one neighborhood pass per emission round",
-        default=False,
-    )
-    use_photon_gradient_guard: BoolProperty(
-        name="Gradient Protection",
-        translation_context=photon_caustics_context,
-        description="QCycles: Limit adaptive expansion near reliable photon-flux and color gradients; ignores a statistical noise floor",
-        default=True,
-    )
-    photon_adaptive_neighbors: IntProperty(
-        name="Target Photon Neighbors",
-        translation_context=photon_caustics_context,
-        description="QCycles: Desired local photon coverage; larger values favor smoother reconstruction",
-        min=4, max=256, soft_max=64, default=16,
-    )
-    photon_adaptive_max_scale: FloatProperty(
-        name="Maximum Radius Multiplier",
-        translation_context=photon_caustics_context,
-        description="QCycles: Local Scalar and Adaptive Ellipse Multiplier: maximum expansion of each original ellipse. Regional modes: support relative to Gather Radius. 1 disables reconstruction",
-        min=1.0, max=4.0, soft_max=2.0, default=2.0,
-    )
-    photon_reconstruction_method: EnumProperty(
-        name="Reconstruction Method",
-        translation_context=photon_caustics_context,
-        description="QCycles: Bandwidth estimates preserving individual photon power and path membership",
-        items=(
-            ('LEGACY', "Local Scalar", "QCycles: Scale the original footprint uniformly using its local neighborhood", 0),
-            ('REGIONAL', "Regional Coverage", "QCycles: Use a separate statistical radius and effective weighted coverage to broaden sparse kernels", 1),
-            ('ANISOTROPIC', "Regional Anisotropic", "QCycles: Also protect directional gradients and differential structure with independent axis expansion", 2),
-            ('ELLIPSE_COVERAGE', "Adaptive Ellipse Multiplier", "QCycles: Choose each photon multiplier from original footprint overlap; keep its ellipse orientation and aspect ratio, using a bounded Gaussian overlap approximation for statistics", 3),
-        ), default='LEGACY',
-    )
-    use_photon_cell_statistics: BoolProperty(
-        name="Cell Adaptive Neighborhood",
-        translation_context=photon_caustics_context,
-        description="QCycles: Share cell occupancy to adapt the statistical search radius; preserves photon power and path identity. Requires statistical radius multiplier above 1",
-        default=True,
-    )
-
-    use_photon_neural_bandwidth: BoolProperty(
-        name="Local Neural Bandwidth",
-        translation_context=photon_caustics_context,
-        description="QCycles: Use a small pretrained network to refine surface photon width from local coverage, ellipse shape and dispersion",
-        default=False,
-    )
-
-    use_photon_neighbor_selection: BoolProperty(
-        name="Compatibility Neighbor Selection",
-        translation_context=photon_caustics_context,
-        description="QCycles: Sample ellipse reconstruction statistics from compatible neighbors with probability compensation. Adds variance; does not discard photon illumination or change LPE membership",
-        default=False,
-    )
-    photon_neighbor_samples: IntProperty(
-        name="Neighbor Evaluations",
-        translation_context=photon_caustics_context,
-        description="QCycles: Weighted evaluations from up to 32 pilot candidates per photon; sparse neighborhoods are evaluated exactly",
-        min=1, max=32, default=16,
-    )
-    use_photon_ser: BoolProperty(
-        name="OptiX Photon SER",
-        translation_context=photon_caustics_context,
-        description="QCycles: Reorder photon material shading on supported OptiX devices. Performance depends on shader diversity and live state; CPU and CUDA are unaffected",
-        default=False,
-    )
-    use_photon_query_index: BoolProperty(
-        name="Photon Query Index",
-        translation_context=photon_caustics_context,
-        description="QCycles: Group photon queries by light and surface or volume",
-        default=True,
-        update=caustics_participation_update,
-    )
-    photon_reconstruction_pilot_scale: FloatProperty(
-        name="Statistical Radius Multiplier",
-        translation_context=photon_caustics_context,
-        description="QCycles: Statistical radius relative to Gather Radius. Local Scalar: 1 keeps footprint-local statistics; larger values extend coverage statistics while keeping gradient protection local. Larger neighborhoods cost more",
-        min=1.0, max=4.0, soft_max=2.0, default=1.0,
-    )
-    use_photon_beam_continuity: BoolProperty(
-        name="Previous Interface Continuity",
-        translation_context=photon_caustics_context,
-        description="QCycles: Weight regional neighbors by last-interface position, normal derivatives and scattering identity. Uses 48 bytes per reserved record and GPU scratch lane",
-        default=False,
-    )
-    photon_reconstruction_filter: EnumProperty(
-        name="Reconstruction Neighbors",
-        translation_context=photon_caustics_context,
-        description="QCycles: Pilot-neighborhood filter preserving photon power and LPE path membership",
-        items=(
-            ('LEGACY', "Same Light and Receiver", "QCycles: Use the original local coverage and gradient estimate", 0),
-            ('NORMAL', "Last Interface Normal", "QCycles: Also compare the shading normal of the last sampled caster interface", 1),
-            ('PATH', "Full Caster Path", "QCycles: Also require the same ordered object, material and scattering events", 2),
-            ('PATH_NORMAL', "Caster Path and Normal", "QCycles: Require both matching caster paths and compatible last-interface normals", 3),
-        ),
-        default='LEGACY',
-    )
-    photon_reconstruction_normal_angle: FloatProperty(
-        name="Interface Normal Angle",
-        translation_context=photon_caustics_context,
-        description="QCycles: Normal comparison tolerance; interface continuity compares normals predicted from local derivatives",
-        subtype='ANGLE', min=0.0, max=pi, soft_max=pi / 2, default=pi / 6,
-    )
-    photon_gradient_strength: FloatProperty(
-        name="Gradient Protection Strength",
-        translation_context=photon_caustics_context,
-        description="QCycles: How strongly reliable gradients limit radius expansion. 0 is coverage-only reconstruction; does not change photon power",
-        min=0.0, soft_max=1.0, default=1.0,
-    )
-
-    use_photon_guiding: BoolProperty(
-        name="3D Gaussian Emission Guiding",
-        translation_context=photon_caustics_context,
-        description="QCycles: Guide emission in Light Tracing for stationary zero-radius Point and Spot lights. Photon mode also supports Area and Sun lights",
-        default=False,
-    )
-
-    use_photon_area_guiding: BoolProperty(
-        name="Area Light Texture Importance Sampling",
-        translation_context=photon_caustics_context,
-        description="QCycles: Learn where to emit on Area lights from actual textured emission and visible caustics; retains uniform exploration and supports zero Spread independently of directional guiding",
-        default=False,
-    )
-
-    photon_caustics_separate_sampling: BoolProperty(
-        name="Separate Photon Sampling",
-        update=caustics_participation_update,
-        translation_context=photon_caustics_context,
-        description="QCycles: Sample ordinary lighting and caustics separately, then combine their normalized estimates",
-        default=True,
-    )
-
-    photon_caustics_sampling_budget: EnumProperty(
-        description="QCycles: Choose whether photons use the scene sample limit or an independent limit",
-        name="Photon Sampling Budget",
-        update=caustics_participation_update,
-        translation_context=photon_caustics_context,
-        items=(
-            ('SHARED', "Shared Maximum Samples", "QCycles: Use the native maximum sample count for both estimators", 0),
-            ('INDEPENDENT', "Independent Maximum Samples", "QCycles: Set the caustic sample limit separately from ordinary lighting", 1),
-        ),
-        default='SHARED',
-    )
-
-    photon_caustics_samples: IntProperty(
-        name="Maximum Photon Samples",
-        update=caustics_participation_update,
-        translation_context=photon_caustics_context,
-        description="QCycles: Maximum camera samples for Photon or maximum light rounds for Light Tracing",
-        min=1, max=16777216, soft_max=4096, default=256,
-    )
-
-    photon_caustics_count: IntProperty(
-        name="Photons per Round",
-        update=caustics_participation_update,
-        translation_context=photon_caustics_context,
-        description="QCycles: Number of light paths attempted in each emission round. "
-        "More photons reduce noise at the cost of tracing and gathering time",
-        min=1024, max=0x1fffffff, soft_max=262144,  # PHOTON_MAX_EMISSIONS
-        default=65536,
-    )
-
-    photon_caustics_footprint: EnumProperty(
-        description="QCycles: Choose how photons are reconstructed on a surface",
-        update=caustics_method_update,
-        name="Photon Footprint",
-        translation_context=photon_caustics_context,
-        items=(
-            ('FIXED', "Fixed Radius", "QCycles: Reconstruct photons with a fixed circular kernel", 0),
-            ('DIFFERENTIAL', "Differential Ellipse",
-             "QCycles: Propagate ray differentials through specular surfaces to adapt photon size and shape", 1),
-            ('GAUSSIAN_SURFACE_DENSITY', "3D Gaussian Surface Density",
-             "QCycles: Estimate caustics at the first diffuse or rough reflective receiver using local 3D Gaussians fitted to photon flux", 2),
-        ),
-        default='DIFFERENTIAL',
-    )
-
-    use_photon_denoising: BoolProperty(
-        name="Independent Photon Denoising", translation_context=photon_caustics_context,
-        description="QCycles: Denoise photons separately and add them after scene denoising. When disabled, photons follow the scene denoising setting",
-        default=False, update=update_render_passes,
-    )
-    photon_denoising_method: EnumProperty(
-        name="Photon Denoiser", translation_context=photon_caustics_context,
-        description="QCycles: Filter the completed photon image separately from the scene",
-        items=(
-            ('OPTIX', "OptiX", "QCycles: Denoise photons with NVIDIA OptiX. Fall back to OpenImageDenoise on CPU or the RGB filter if unavailable", 2),
-            ('OPENIMAGEDENOISE', "OpenImageDenoise", "QCycles: Denoise the photon image with OpenImageDenoise on CPU", 3),
-            ('RGB', "RGB Color Noise", "QCycles: Reduce color noise in the finished photon image using local RGB contrast", 0),
-            ('PRESERVE_HUE', "Preserve Hue", "QCycles: Smooth intensity without changing the color ratios of each pixel", 1),
-        ),
-        default='OPTIX', update=caustics_participation_update,
-    )
-    photon_denoising_strength: IntProperty(
-        name="Photon Denoising Strength", translation_context=photon_caustics_context,
-        description="QCycles: OptiX blends more of the denoised image as strength increases. Level 5 protects color bands and 8 uses the full result. RGB uses more filter steps at higher levels",
-        min=1, max=8, default=5, update=caustics_participation_update,
-    )
-    use_photon_pass_denoising: BoolProperty(
-        name="Denoise Photon Passes", translation_context=photon_caustics_context,
-        description="QCycles: Apply the same RGB gains to photon contributions in Caustics, Light Groups and LPE",
-        default=False, update=caustics_participation_update,
-    )
-    gaussian_surface_support: FloatProperty(
-        name="Maximum Gaussian Support",
-        translation_context=photon_caustics_context,
-        description="QCycles: Upper bound on three standard deviations in world space before light size scaling",
-        subtype='DISTANCE', unit='LENGTH', min=1.0e-6, soft_max=1.0, default=0.05, precision=5,
-        update=caustics_participation_update,
-    )
-
-    gaussian_surface_neighbors: IntProperty(
-        name="Gaussian Target Neighbors",
-        translation_context=photon_caustics_context,
-        description="QCycles: Target local support for the covariance fit. Smaller values preserve finer detail",
-        min=4, max=128, default=16,
-        update=caustics_participation_update,
-    )
-
-    use_photon_spectral_differentials: BoolProperty(
-        name="Spectral Differentials",
-        translation_context=photon_caustics_context,
-        description="QCycles: Smooth color bands from dispersive glass by extending each photon ellipse along the wavelength differential",
-        default=True,
-    )
-
-    photon_caustics_gather_max: IntProperty(
-        name="Gather Limit",
-        translation_context=photon_caustics_context,
-        description="QCycles: Maximum photon evaluations per surface shading point across all lights. "
-        "0 evaluates all candidates; a finite limit adds sampling variance while preserving mean energy",
-        min=0, max=1048576, soft_max=4096, default=0,
-    )
-
-    photon_caustics_min_radius: FloatProperty(
-        name="Minimum Photon Radius",
-        translation_context=photon_caustics_context,
-        description="QCycles: Base ellipse semi-axis lower bound; 0 uses five percent of Photon Radius, before adaptive reconstruction",
-        min=0.0, soft_max=1.0,
-        default=0.0,
-        subtype='DISTANCE', unit='LENGTH',
-    )
-
-    photon_caustics_radius: FloatProperty(
-        name="Photon Radius",
-        translation_context=photon_caustics_context,
-        description="QCycles: Base world-space radius for photon density estimation before adaptive reconstruction. "
-        "Smaller radii preserve detail but require more photons",
-        min=1e-6, soft_max=1.0,
-        default=0.05,
-        subtype='DISTANCE', unit='LENGTH',
-    )
-
-    photon_caustics_scatter: FloatProperty(
-        name="Photon Scatter",
-        translation_context=photon_caustics_context,
-        description="QCycles: Smoothly spread photon spots by jittering the lookup in the surface tangent plane. "
-        "Measured in photon radii; 0 disables spreading. Use Photon Noise Strength for grains",
-        min=0.0, soft_max=1.0,
-        default=0.0,
-    )
-
-    photon_caustics_differential_scatter: FloatProperty(
-        name="Ellipse Scatter Factor",
-        translation_context=photon_caustics_context,
-        description="QCycles: Independently spread differential photon footprints, including circular fallbacks. "
-        "Measured in footprint radii; 0 disables spreading. Does not multiply Photon Scatter",
-        min=0.0, soft_max=1.0,
-        default=0.25,
-    )
-
-    photon_caustics_noise_strength: FloatProperty(
-        name="Photon Noise Strength",
-        translation_context=photon_caustics_context,
-        description="QCycles: Blue-noise grains in fixed-radius surface photons and volume photons. "
-        "0 keeps smooth kernels; 1 samples full-height grains. Preserves mean energy and converges with samples; does not enlarge photons",
-        min=0.0, soft_max=1.0,
-        default=1.0,
-    )
-
-    photon_caustics_ellipse_noise_strength: FloatProperty(
-        name="Ellipse Photon Noise Factor",
-        translation_context=photon_caustics_context,
-        description="QCycles: Independent blue-noise grain strength in differential footprint mode, including circular fallbacks. Not a multiplier of Photon Noise Strength",
-        min=0.0, soft_max=1.0,
-        default=0.25,
-    )
-
-    photon_caustics_roughness_spread: FloatProperty(
-        name="Rough Photon Spread",
-        translation_context=photon_caustics_context,
-        description="QCycles: Broaden local footprints around sampled BSDF directions. "
-        "Preserves native blue-noise query scatter; bounded to four times Photon Radius before adaptive reconstruction. "
-        "0 disables widening, not rough BSDF transport",
-        min=0.0, soft_max=1.0,
-        default=1.0,
-    )
-
-    photon_caustics_update_interval: IntProperty(
-        name="Emission Interval",
-        translation_context=photon_caustics_context,
-        description="QCycles: Camera samples between photon emission rounds. "
-        "1 emits a new photon map for every sample; larger values reuse each map longer "
-        "to reduce emission overhead, but average fewer independent photon maps",
-        min=1, max=4096, soft_max=64,
-        default=1,
     )
 
     blur_glossy: FloatProperty(
@@ -1235,25 +708,6 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         "this value to render caustics",
         min=0.0, max=10.0,
         default=1.0,
-    )
-
-    use_gpu_guiding: BoolProperty(
-        name="GPU Surface Path Guiding",
-        description="QCycles: Learn a bounded directional distribution on NVIDIA GPUs for reflective surfaces; photon emission keeps its own guiding",
-        translation_context=photon_caustics_context,
-        default=False,
-    )
-    gpu_guiding_training_samples: IntProperty(
-        name="GPU Guiding Training Samples",
-        description="QCycles: Initial camera samples used to update the guide, then freeze it; included in the render sample budget",
-        translation_context=photon_caustics_context,
-        min=1, soft_max=1024, default=128,
-    )
-    gpu_guiding_probability: FloatProperty(
-        name="GPU Guiding Probability",
-        description="QCycles: Fraction sampled from the learned guide; the remaining fraction uses the original BSDF",
-        translation_context=photon_caustics_context,
-        min=0.0, max=0.9, default=0.5,
     )
 
     use_guiding: BoolProperty(
@@ -1455,68 +909,6 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         min=0.0, soft_max=2**10, max=2**32,
         default=1.0,
     )
-    use_overscan: BoolProperty(
-        name="Overscan",
-        description="QCycles: Internally render past the image border for EXR output while keeping viewport "
-        "rendering on the native camera frame",
-        default=False,
-        update=update_render_engine,
-        options={'HIDDEN'},
-    )
-    overscan_mode: EnumProperty(
-        name="Mode",
-        description="QCycles: How overscan padding is controlled",
-        items=enum_overscan_modes,
-        default='PERCENTAGE',
-        update=update_overscan_controls,
-    )
-    overscan_size: FloatProperty(
-        name="Overscan Size",
-        description="QCycles: Percentage of render size to add as overscan to the internal render buffers, set to 0 to disable",
-        min=0.0,
-        soft_max=100.0,
-        max=100.0,
-        default=0.0,
-        precision=2,
-        subtype='PERCENTAGE',
-        update=update_overscan_controls,
-    )
-    overscan_left: IntProperty(
-        name="Left",
-        description="QCycles: Additional overscan pixels to render on the left side, set all sides to 0 to disable",
-        min=0,
-        soft_max=2048,
-        max=1048576,
-        default=0,
-        update=update_overscan_controls,
-    )
-    overscan_right: IntProperty(
-        name="Right",
-        description="QCycles: Additional overscan pixels to render on the right side",
-        min=0,
-        soft_max=2048,
-        max=1048576,
-        default=0,
-        update=update_overscan_controls,
-    )
-    overscan_bottom: IntProperty(
-        name="Bottom",
-        description="QCycles: Additional overscan pixels to render on the bottom side",
-        min=0,
-        soft_max=2048,
-        max=1048576,
-        default=0,
-        update=update_overscan_controls,
-    )
-    overscan_top: IntProperty(
-        name="Top",
-        description="QCycles: Additional overscan pixels to render on the top side",
-        min=0,
-        soft_max=2048,
-        max=1048576,
-        default=0,
-        update=update_overscan_controls,
-    )
     film_transparent_glass: BoolProperty(
         name="Transparent Glass",
         description="Render transmissive surfaces as transparent, for compositing glass over another background",
@@ -1656,19 +1048,6 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         unit='LENGTH'
     )
 
-    use_relative_motion_blur: BoolProperty(
-        name="Use Relative Motion Blur",
-        description="QCycles: Use shutter-time light transforms, rigid mount pivots and corrected "
-                    "shutter curve endpoints for regular paths",
-        default=False,
-    )
-    use_photon_motion_blur_correction: BoolProperty(
-        name="Correct Photon Motion Blur",
-        description="QCycles: Use moving lights, rigid mount pivots and corrected shutter curve "
-                    "endpoints for photon emission and camera gathering",
-        default=True,
-    )
-
     rolling_shutter_type: EnumProperty(
         name="Shutter Type",
         default='NONE',
@@ -1746,53 +1125,10 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         min=0, max=1024,
     )
 
-    # Display the effective final-render policy without overwriting the saved or viewport settings.
-    ui_dlss_tiling: BoolProperty(
-        name="Use Tiling", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: False,
-        description="QCycles: DLSS needs a single history for the whole frame. Turn off render DLSS to use tiling",
-    )
-    ui_dlss_tile_size: IntProperty(
-        name="Tile Size", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: self.tile_size,
-        description="QCycles: DLSS needs a single history for the whole frame. Turn off render DLSS to use tiling",
-    )
-    ui_dlss_separate: BoolProperty(
-        name="Separate Caustic Sampling", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: False,
-        description="QCycles: DLSS samples caustics with the scene using the camera sample limit. Turn off render DLSS to sample separately",
-    )
-    ui_tiled_separate: BoolProperty(
-        name="Separate Caustic Sampling", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: True,
-        description="QCycles: Tiling or photon denoising requires separate sampling and a full-frame caustic cache",
-    )
-    ui_dlss_cache: BoolProperty(
-        name="Use Photon Cache", options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: False,
-        description="QCycles: DLSS samples photons with the scene and does not use a separate full-frame photon cache",
-    )
-    ui_dlss_order: EnumProperty(
-        name="Render Calculation Order", translation_context="CyclesPhotonCaustics",
-        description="QCycles: DLSS samples caustics and the scene together. Turn off render DLSS to change the order",
-        items=_PHOTON_RENDER_ORDERS, options={'HIDDEN', 'SKIP_SAVE'}, get=lambda self: 2,
-    )
     use_auto_tile: BoolProperty(
-        update=caustics_participation_update,
-        name="Use Tiling",
-        translation_context="CyclesPhotonCaustics",
-        description="Render large images in tiles to reduce render buffer memory",
-        default=False,
-    )
-    use_photon_cache: BoolProperty(
-        name="Use Photon Cache",
-        translation_context="CyclesPhotonCaustics",
-        description="QCycles: Render the photon estimator once for the full image in a compact buffer, then combine with native render tiles",
+        name="Auto Tile",
+        description="Deprecated, tiling is always enabled",
         default=True,
-    )
-    photon_cache_order: EnumProperty(
-        description="QCycles: Choose when to calculate the photon image relative to scene sampling",
-        name="Render Calculation Order",
-        translation_context="CyclesPhotonCaustics",
-        items=photon_render_order_items,
-        update=caustics_participation_update,
-        get=photon_render_order_get,
-        set=photon_render_order_set,
     )
     tile_size: IntProperty(
         name="Tile Size",
@@ -1800,36 +1136,6 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         description="Render high resolution images in tiles of this size, to reduce memory usage. Tiles are cached to disk while rendering to save memory",
         min=8,
         max=8192,
-    )
-    deep_simple_mode: BoolProperty(
-        name="Simple Deep Color",
-        description="QCycles: Distribute Beauty over depth samples instead of recording physical depth colors. Deep LPE requires physical colors",
-        default=False,
-    )
-
-    deep_tile_budget_mb: IntProperty(
-        name="Deep Tile Budget",
-        description="QCycles: Limit Deep EXR tile buffer memory per device in megabytes. Set to 0 to disable the limit.",
-        default=1024,
-        min=0,
-        max=65536,
-    )
-
-    deep_photon_samples: IntProperty(
-        name="Deep Photon Depth Layers", translation_context=photon_caustics_context,
-        description="QCycles: Depth resolution for volume photon lighting in Deep EXR; more layers preserve depth detail and use more memory",
-        default=64, min=8, max=256, soft_max=128,
-    )
-
-    # DEPRECATED: deep_max_samples is no longer exposed in UI.
-    # Kept for backward compatibility with existing blend files.
-    # Internal default of 64 is used automatically.
-    deep_max_samples: IntProperty(
-        name="Deep Max Samples",
-        description="QCycles: (Deprecated) Maximum number of deep samples to store per pixel",
-        default=64,
-        min=1,
-        max=256,
     )
 
     # Various fine-tuning debug flags
@@ -1912,64 +1218,12 @@ class CyclesCustomCameraSettings(bpy.types.PropertyGroup):
 class CyclesMaterialSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
-    use_nested_dielectric_union: BoolProperty(
-        name="Merge Same Material",
-        description="QCycles: Treat overlapping objects sharing this material as one medium. Requires nonzero Medium Priority and Nested Dielectric on every object and instancer",
-        default=False,
-        update=caustics_participation_update,
-    )
-
-    nested_dielectric_priority: IntProperty(
-        name="Medium Priority",
-        description="QCycles: Zero disables nested dielectric handling for this material. Higher values replace lower values in overlaps. The object and every instancer must also enable Nested Dielectric",
-        default=0, min=0, soft_max=10,
-        update=caustics_participation_update,
-    )
-
-    caustics_reflective: BoolProperty(
-        name="Reflective Caustics",
-        description="QCycles: Allow this material to reflect shadow caustics on objects with Cast Shadow Caustics enabled",
-        translation_context=photon_caustics_context,
-        default=False,
-        update=caustics_participation_update,
-    )
-    caustics_refractive: BoolProperty(
-        name="Refractive Caustics",
-        description="QCycles: Allow this material to transmit shadow caustics on objects with Cast Shadow Caustics enabled",
-        translation_context=photon_caustics_context,
-        default=False,
-        update=caustics_participation_update,
-    )
-
-    photon_caustics_geometry_normal: BoolProperty(
-        name="Ignore Material Normals for Photons",
-        description="QCycles: Ignore material Normal Map and Bump for photon casting, keeping smooth and custom mesh normals and true displacement. Enable on the object for all its materials or on the material for every object using it. Disable both to use shader normals",
-        translation_context=photon_caustics_context,
-        default=False,
-        update=caustics_participation_update,
-    )
-
-    photon_caustics_zero_roughness: BoolProperty(
-        name="Force Zero Roughness for Photons",
-        description="QCycles: Use zero roughness for caustic photon reflection, transmission and coat. Enable on the object for all its materials or on the material for every object using it. Disable both to use shader roughness",
-        translation_context=photon_caustics_context,
-        default=False,
-        update=caustics_participation_update,
-    )
-
     emission_sampling: EnumProperty(
         name="Emission Sampling",
         description="Sampling strategy for emissive surfaces",
         translation_context=i18n_contexts.id_light,
         items=enum_emission_sampling,
         default="AUTO",
-    )
-
-    use_disney_glossy_terminator: BoolProperty(
-        name="Glossy Terminator Smoothing (Disney)",
-        description="QCycles: Smooth bumped glossy reflections at the light terminator while preserving the flake normals",
-        default=False,
-        update=caustics_participation_update,
     )
 
     use_bump_map_correction: BoolProperty(
@@ -2015,26 +1269,11 @@ class CyclesMaterialSettings(bpy.types.PropertyGroup):
 class CyclesLightSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
-    photon_strength: FloatProperty(
-        name="Photon Strength", translation_context=photon_caustics_context,
-        description="QCycles: Scale this light's caustics in Photon and Light Tracing. A value of 1 preserves the physical light power",
-        default=1.0, min=0.0, soft_max=2.0,
-        update=caustics_participation_update,
-    )
-    photon_radius_scale: FloatProperty(
-        name="Photon Size", translation_context=photon_caustics_context,
-        description="QCycles: Scale this light's final surface and volume photon kernels after reconstruction, preserving their integrated energy",
-        default=1.0, min=0.001, soft_min=0.1, soft_max=2.0,
-        update=caustics_participation_update,
-    )
-
-
     max_bounces: IntProperty(
         name="Max Bounces",
         description="Maximum number of bounces the light will contribute to the render",
         min=0, max=1024,
         default=1024,
-        update=caustics_participation_update,
     )
     use_multiple_importance_sampling: BoolProperty(
         name="Multiple Importance Sample",
@@ -2050,10 +1289,9 @@ class CyclesLightSettings(bpy.types.PropertyGroup):
     )
     is_caustics_light: BoolProperty(
         name="Shadow Caustics",
-        description="Generate caustics using the selected Shadow Caustics Method. "
-        "Mark lights and casting objects. Only MNEE requires marked receiving objects",
+        description="Generate approximate caustics in shadows of refractive surfaces. "
+        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
         default=False,
-        update=caustics_participation_update,
     )
 
     @classmethod
@@ -2069,57 +1307,14 @@ class CyclesLightSettings(bpy.types.PropertyGroup):
         del bpy.types.Light.cycles
 
 
-def photon_world_overlay_update(self, context):
-    for window in context.window_manager.windows:
-        for area in window.screen.areas:
-            if area.type == 'VIEW_3D':
-                area.tag_redraw()
-
-
 class CyclesWorldSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
-    photon_sun_threshold: FloatProperty(
-        name="Photon Source Contrast",
-        description="QCycles: Minimum peak brightness relative to the World average for HDR photon emission; lower values accept weaker bright regions",
-        default=32.0, min=1.0, soft_max=64.0,
-        update=update_world,
-    )
-    photon_sun_radius_scale: FloatProperty(
-        name="Photon Source Radius",
-        description="QCycles: Scale the detected photon source angular radius, up to 90 degrees; emission evaluates the original World shader with its sampling PDF",
-        default=1.0, min=0.01, soft_max=4.0,
-        update=update_world,
-    )
-    show_photon_sun: BoolProperty(
-        name="Show Photon Source",
-        description="QCycles: Draw the actual detected World photon cone as a red viewport overlay during rendered preview",
-        default=False,
-        update=photon_world_overlay_update,
-    )
-
-    visible_photon: BoolProperty(
-        name="Photon",
-        description="QCycles: Allow the detected World sun region to emit caustic photons independently of other ray visibility",
-        default=True,
-        update=caustics_participation_update,
-    )
-
     is_caustics_light: BoolProperty(
         name="Shadow Caustics",
-        description="Generate caustics using the selected Shadow Caustics Method. "
-        "Mark lights and casting objects. Only MNEE requires marked receiving objects",
+        description="Generate approximate caustics in shadows of refractive surfaces. "
+        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
         default=False,
-        update=caustics_participation_update,
-    )
-    shadow_color: FloatVectorProperty(
-        name="Shadow Color",
-        description="QCycles: Color of shadows cast by the world background light",
-        subtype='COLOR',
-        size=3,
-        min=0.0, max=1.0,
-        default=(0.0, 0.0, 0.0),
-        update=update_world,
     )
     sampling_method: EnumProperty(
         name="Sampling Method",
@@ -2139,7 +1334,6 @@ class CyclesWorldSettings(bpy.types.PropertyGroup):
         description="Maximum number of bounces the background light will contribute to the render",
         min=0, max=1024,
         default=1024,
-        update=caustics_participation_update,
     )
     volume_sampling: EnumProperty(
         name="Volume Sampling",
@@ -2318,49 +1512,19 @@ class CyclesObjectSettings(bpy.types.PropertyGroup):
         subtype='DISTANCE',
     )
 
-    visible_photon: BoolProperty(
-        name="Photon",
-        description="QCycles: Allow this light instance to emit caustic photons independently of other ray visibility",
-        default=True,
-        update=caustics_participation_update,
-    )
     is_caustics_caster: BoolProperty(
         name="Cast Shadow Caustics",
-        description="Generate shadow caustics when the object and material allow them. "
-        "Every instancer in the instance hierarchy must also enable Cast Shadow Caustics. "
-        "Only MNEE requires marked receiving objects",
+        description="With refractive materials, generate approximate caustics in shadows of this object. "
+        "Up to 10 bounces inside this object are taken into account. Lights, caster and receiver objects "
+        "must have shadow caustics options set to enable this",
         default=False,
-        update=caustics_participation_update,
-    )
-
-    use_nested_dielectric: BoolProperty(
-        name="Nested Dielectric",
-        description="QCycles: Enable extra medium tracking for closed dielectrics. Requires a positive material Medium Priority and this switch on every instancer",
-        default=False,
-        update=caustics_participation_update,
-    )
-
-    photon_caustics_geometry_normal: BoolProperty(
-        name="Force Geometry Normals",
-        translation_context=photon_caustics_context,
-        description="QCycles: Ignore material Normal Map and Bump for photon casting, keeping smooth and custom mesh normals and true displacement. Enable on the object for all its materials or on the material for every object using it. Disable both to use shader normals",
-        default=True,
-        update=caustics_participation_update,
-    )
-
-    photon_caustics_zero_roughness: BoolProperty(
-        name="Force Zero Roughness for Photons",
-        description="QCycles: Use zero roughness for caustic photon reflection, transmission and coat. Enable on the object for all its materials or on the material for every object using it. Disable both to use shader roughness",
-        translation_context=photon_caustics_context,
-        default=False,
-        update=caustics_participation_update,
     )
 
     is_caustics_receiver: BoolProperty(
         name="Receive Shadow Caustics",
-        description="Mark a receiver for Manifold caustics. Photon and Light Tracing receive automatically",
+        description="Receive approximate caustics from refractive materials in shadows on this object. "
+        "Lights, caster and receiver objects must have shadow caustics options set to enable this",
         default=False,
-        update=caustics_participation_update,
     )
 
     @classmethod
@@ -2408,22 +1572,6 @@ class CyclesCurveRenderSettings(bpy.types.PropertyGroup):
 class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
-    use_pass_gaussian_surface: BoolProperty(
-        name="Gaussian Surface Diagnostics",
-        translation_context=photon_caustics_context,
-        description="QCycles: Write surface flux, density, radiance, confidence, support and rejection diagnostics",
-        default=False,
-        update=update_render_passes,
-    )
-
-    use_pass_caustics: BoolProperty(
-        name="Caustics",
-        translation_context=photon_caustics_context,
-        description="QCycles: Separate Photon, Light Tracing or Manifold caustics with material color. Combined retains the full image",
-        default=False,
-        update=update_render_passes,
-    )
-
     pass_debug_sample_count: BoolProperty(
         name="Debug Sample Count",
         description="Number of samples per pixel taken, divided by the maximum number of samples. To analyze adaptive sampling",
@@ -2466,6 +1614,7 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         default=False,
         update=update_render_passes,
     )
+
     use_pass_shadow_catcher: BoolProperty(
         name="Shadow Catcher",
         description="Pass containing shadows and light which is to be multiplied into backdrop",
@@ -2563,13 +1712,6 @@ class CyclesPreferences(bpy.types.AddonPreferences):
         description="Device to use for computation (rendering with Cycles)",
         default=CyclesPreferences.default_device(),
         items=CyclesPreferences.get_device_types,
-    )
-
-    shader_cache_directory: StringProperty(
-        name="Shader Cache Directory",
-        description="QCycles: Directory for Cycles kernels, CUDA and OptiX disk caches; empty uses a separate per-user QCycles cache. Restart Blender after changing. Explicit cache environment variables take precedence",
-        subtype='DIR_PATH',
-        default="",
     )
 
     devices: CollectionProperty(type=CyclesDeviceSettings)
@@ -2959,16 +2101,11 @@ class CyclesPreferences(bpy.types.AddonPreferences):
         row.prop(self, "compute_device_type", expand=True)
 
         compute_device_type = self.get_compute_device_type()
-        devices = []
-        if compute_device_type != 'NONE':
-            row = layout.row()
-            devices = self.get_device_list(compute_device_type)
-            self._draw_devices(row, compute_device_type, devices)
-
-        layout.separator()
-        layout.prop(self, "shader_cache_directory")
         if compute_device_type == 'NONE':
             return
+        row = layout.row()
+        devices = self.get_device_list(compute_device_type)
+        self._draw_devices(row, compute_device_type, devices)
 
         import _cycles
         has_peer_memory = False
@@ -3031,9 +2168,6 @@ class CyclesPreferences(bpy.types.AddonPreferences):
         self.draw_impl(self.layout, context)
 
 
-from . import viewport as _viewport
-
-
 class CyclesView3DShadingSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
@@ -3047,29 +2181,6 @@ class CyclesView3DShadingSettings(bpy.types.PropertyGroup):
         enum_view3d_debug_render_pass if use_debug else enum_view3d_shading_render_pass,
         default='COMBINED',
     )
-    display_pass: EnumProperty(
-        name="Render Pass",
-        description="Render pass to show in the 3D Viewport",
-        items=_viewport.display_items,
-        get=_viewport.display_get,
-        set=_viewport.display_set,
-        update=_viewport.display_update,
-        options={'SKIP_SAVE'},
-    )
-    lpe_display_output: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
-    lpe_overlay: EnumProperty(
-        description="QCycles: Preview a cached LPE contribution over the rendered viewport",
-        name="LPE Preview Overlay",
-        items=_viewport.overlay_items,
-        get=_viewport.overlay_get,
-        set=_viewport.overlay_set,
-        update=_viewport.display_update,
-        options={'SKIP_SAVE'},
-    )
-    lpe_overlay_output: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
-    lpe_viewer_signature: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
-    lpe_previous_display: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
-
     show_active_pixels: BoolProperty(
         name="Show Active Pixels",
         description="When using adaptive sampling highlight pixels which are being sampled",

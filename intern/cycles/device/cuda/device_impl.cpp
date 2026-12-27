@@ -4,16 +4,10 @@
 
 #ifdef WITH_CUDA
 
-#  include <algorithm>
-#  include <thread>
 #  include <cstdio>
 #  include <cstdlib>
 #  include <cstring>
-#  include <fstream>
 #  include <iomanip>
-#  include <set>
-#  include <map>
-#  include <sstream>
 
 #  ifdef WITH_OSL
 #    include <OSL/oslversion.h>
@@ -43,47 +37,6 @@
 CCL_NAMESPACE_BEGIN
 
 class CUDADevice;
-
-/* Recheck at each compilation stage, after waiting for other devices and reading PTX.
- * Unknown availability falls back to the normal Cycles scheduler. */
-bool CUDADevice::scene_compilation_memory_available(const char *stage)
-{
-  uint64_t available = 0;
-#  ifdef _WIN32
-  MEMORYSTATUSEX status = {};
-  status.dwLength = sizeof(status);
-  if (GlobalMemoryStatusEx(&status)) {
-    available = status.ullAvailPhys;
-  }
-#  elif defined(__linux__)
-  std::ifstream meminfo("/proc/meminfo");
-  for (string line; std::getline(meminfo, line);) {
-    if (line.starts_with("MemAvailable:")) {
-      std::istringstream fields(line);
-      string key, unit;
-      uint64_t kib;
-      if (fields >> key >> kib >> unit && unit == "kB") {
-        available = kib * 1024;
-      }
-      break;
-    }
-  }
-#  endif
-  if (available >= (25ULL << 30)) {
-    return true;
-  }
-  LOG_INFO_IMPORTANT << stage << ": Using default Cycles compilation (available RAM "
-                     << (available ? string_human_readable_size(available) : "unknown")
-                     << ", threshold 25 GiB).";
-  return false;
-}
-
-void CUDADevice::set_compilation_threads(const int requested)
-{
-  const int available = std::max(1, int(std::thread::hardware_concurrency()));
-  compilation_threads = requested > 0 ? std::min(requested, available) :
-                                        std::max(1, available + requested);
-}
 
 bool CUDADevice::have_precompiled_kernels()
 {
@@ -116,7 +69,6 @@ CUDADevice::CUDADevice(const DeviceInfo &info, Stats &stats, Profiler &profiler,
 
   first_error = true;
 
-  set_compilation_threads(-2);
   cuDevId = info.num;
   cuDevice = 0;
   cuContext = nullptr;
@@ -310,17 +262,6 @@ string CUDADevice::compile_kernel_get_common_cflags(const uint64_t kernel_featur
   return cflags;
 }
 
-string CUDADevice::compile_kernel_cache_flags(const string &flags)
-{
-  string key = flags;
-  const string include = "-I\"" + path_get("source") + "\"";
-  const size_t offset = key.find(include);
-  if (offset != string::npos) {
-    key.replace(offset, include.size(), "-I<cycles-source>");
-  }
-  return key;
-}
-
 string CUDADevice::compile_kernel(const string &common_cflags, const char *name, bool optix)
 {
   /* Compute kernel name. */
@@ -338,49 +279,13 @@ string CUDADevice::compile_kernel(const string &common_cflags, const char *name,
   }
   /* Attempt to use kernel provided with Blender. */
   else if (!use_adaptive_compilation()) {
-    string manifest;
-    const bool has_manifest = path_read_text(path_get("lib/kernel_cuda_manifest.txt"), manifest);
-    std::set<string> bundled_kernels;
-    if (has_manifest) {
-      std::istringstream lines(manifest);
-      string line;
-      while (std::getline(lines, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty()) bundled_kernels.insert(line);
-      }
-    }
-    string build_info;
-    const bool has_build_info = path_read_text(path_get("lib/kernel_cuda_build_info.txt"), build_info);
-    std::map<string, std::pair<string, string>> builds;
-    if (has_build_info) {
-      std::istringstream lines(build_info);
-      string name, digest, timestamp;
-      while (lines >> name >> digest >> timestamp) builds[name] = {digest, timestamp};
-    }
-    string incompatible_kernel;
-    const auto bundled_kernel_exists = [&](const string &path) {
-      const string name = path_filename(path);
-      if ((has_manifest && !bundled_kernels.count(name)) || !path_exists(path)) return false;
-      if (has_build_info) {
-        const auto entry = builds.find(name);
-        MD5Hash hash;
-        if (entry == builds.end() || !hash.append_file(path) ||
-            string_to_lower(hash.get_hex()) != string_to_lower(entry->second.first)) {
-          LOG_WARNING << "Ignoring stale or modified CUDA kernel " << path;
-          incompatible_kernel = path;
-          return false;
-        }
-        LOG_INFO << "CUDA kernel built at " << entry->second.second << ": " << name;
-      }
-      return true;
-    };
     /* Binaries within a major version are compatible, so find the closest one. */
     int cubin_minor = minor;
     while (cubin_minor >= 0) {
       const string cubin = path_get(
           string_printf("lib/%s_sm_%d%d.cubin.zst", name, major, cubin_minor));
       LOG_INFO << "Testing for pre-compiled kernel " << cubin << ".";
-      if (bundled_kernel_exists(cubin)) {
+      if (path_exists(cubin)) {
         LOG_INFO << "Using precompiled kernel.";
         return cubin;
       }
@@ -394,7 +299,7 @@ string CUDADevice::compile_kernel(const string &common_cflags, const char *name,
       const string ptx = path_get(
           string_printf("lib/%s_compute_%d%d.ptx.zst", name, ptx_major, ptx_minor));
       LOG_INFO << "Testing for pre-compiled kernel " << ptx << ".";
-      if (bundled_kernel_exists(ptx)) {
+      if (path_exists(ptx)) {
         LOG_INFO << "Using precompiled kernel.";
         return ptx;
       }
@@ -407,11 +312,6 @@ string CUDADevice::compile_kernel(const string &common_cflags, const char *name,
         ptx_minor = 9;
       }
     }
-    if (!incompatible_kernel.empty()) {
-      set_error("CUDA kernel build info mismatch: " + incompatible_kernel +
-                ". Rebuild and install the kernels and build information together.");
-      return string();
-    }
   }
 
   /* Try to use locally compiled kernel. */
@@ -421,7 +321,7 @@ string CUDADevice::compile_kernel(const string &common_cflags, const char *name,
   /* We include cflags into md5 so changing cuda toolkit or changing other
    * compiler command line arguments makes sure cubin gets re-built.
    */
-  const string kernel_md5 = util_md5_string(source_md5 + compile_kernel_cache_flags(common_cflags));
+  const string kernel_md5 = util_md5_string(source_md5 + common_cflags);
 
   const char *const kernel_ext = optix ? "ptx" : "cubin";
   const char *const kernel_arch = optix ? "compute" : "sm";
@@ -526,128 +426,8 @@ string CUDADevice::compile_kernel(const string &common_cflags, const char *name,
   return cubin;
 }
 
-#  ifdef _WIN32
-/* The driver PTX JIT has no host thread-count option. Only assemble the generic CUDA PTX,
- * never the OptiX modules. Use an absolute executable path and no command shell. */
-static string cuda_ptxas_path()
-{
-  if (const char *override_path = getenv("CYCLES_CUDA_PTXAS")) {
-    return path_is_relative(override_path) ? string() : string(override_path);
-  }
-  const char *program_files = getenv("ProgramFiles");
-  if (program_files) {
-    const string compiler = path_join(program_files,
-                                      "NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin/ptxas.exe");
-    if (path_is_file(compiler)) {
-      return compiler;
-    }
-  }
-  if (const char *root = getenv("CUDA_PATH"); root && *root && !path_is_relative(root)) {
-    return path_join(root, "bin/ptxas.exe");
-  }
-  return {};
-}
-
-bool CUDADevice::load_parallel_cubin(const string &ptx, const bool prewarm)
-{
-  const int sm = cuDevArchitecture / 10;
-  const int threads = compilation_threads;
-  const char *disabled = getenv("CUDA_CACHE_DISABLE");
-  const string compiler = cuda_ptxas_path();
-  if ((disabled && strcmp(disabled, "1") == 0) || compiler.empty() || !path_is_file(compiler)) {
-    return false;
-  }
-
-  /* A second session or GPU in this process should reuse the first compilation. */
-  static thread_mutex mutex;
-  thread_scoped_lock lock(mutex);
-  const string arch = string_printf("sm_%d", sm);
-  const string directory = path_cache_get(path_join("ptxas", arch));
-  MD5Hash hash;
-  hash.append(ptx);
-  hash.append(arch);
-  if (!hash.append_file(compiler)) {
-    return false;
-  }
-  const string key = hash.get_hex();
-  const string cache = path_join(path_join(directory, "kernels"), key + ".cubin");
-  auto load = [&](const string &file) {
-    string binary;
-    return path_read_text(file, binary) && !binary.empty() &&
-           cuModuleLoadData(&cuModule, binary.data()) == CUDA_SUCCESS;
-  };
-  if (path_cache_kernel_exists_and_mark_used(cache) && load(cache)) {
-    LOG_INFO << "CUDA: Using cached native kernel " << cache;
-    return true;
-  }
-
-  /* A cache hit above needs no compiler working set. */
-  if (!prewarm && !scene_compilation_memory_available("CUDA")) {
-    return false;
-  }
-
-  const string temp = path_join(directory, key + string_printf(".%lu", GetCurrentProcessId()));
-  const string input = temp + ".ptx";
-  if (!path_write_text(input, ptx) || path_file_size(input) != ptx.size()) {
-    path_remove(input);
-    return false;
-  }
-  const wstring executable = string_to_wstring(compiler);
-  wstring command = string_to_wstring(string_printf(
-      "\"%s\" -arch=%s --split-compile=%d \"%s\" -o \"%s\"",
-      compiler.c_str(), arch.c_str(), threads, input.c_str(), temp.c_str()));
-  STARTUPINFOW startup = {};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process = {};
-  LOG_INFO_IMPORTANT << "CUDA: Compiling " << arch << " with up to " << threads << " CPU threads";
-  DWORD status = 1;
-  if (CreateProcessW(executable.c_str(),
-                     command.data(),
-                     nullptr,
-                     nullptr,
-                     FALSE,
-                     CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
-                     nullptr,
-                     nullptr,
-                     &startup,
-                     &process))
-  {
-    CloseHandle(process.hThread);
-    WaitForSingleObject(process.hProcess, INFINITE);
-    GetExitCodeProcess(process.hProcess, &status);
-    CloseHandle(process.hProcess);
-  }
-  path_remove(input);
-  if (status != 0 || !load(temp)) {
-    path_remove(temp);
-    LOG_WARNING << "CUDA: Native compilation failed, using driver PTX JIT";
-    return false;
-  }
-  path_create_directories(cache);
-  if (!MoveFileExW(string_to_wstring(temp).c_str(),
-                   string_to_wstring(cache).c_str(),
-                   MOVEFILE_REPLACE_EXISTING))
-  {
-    path_remove(temp);
-    LOG_WARNING << "CUDA: Could not save " << cache;
-  }
-  else {
-    path_cache_kernel_mark_added_and_clear_old(cache);
-  }
-  return true;
-}
-#  endif
-
 bool CUDADevice::load_kernels(const uint64_t kernel_features)
 {
-  return load_cuda_kernels(kernel_features, false);
-}
-
-bool CUDADevice::load_cuda_kernels(const uint64_t kernel_features, const bool prewarm)
-{
-#  ifndef _WIN32
-  (void)prewarm;
-#  endif
   /* TODO(sergey): Support kernels re-load for CUDA devices adaptive compile.
    *
    * Currently re-loading kernel will invalidate memory pointers,
@@ -685,15 +465,7 @@ bool CUDADevice::load_cuda_kernels(const uint64_t kernel_features, const bool pr
   CUresult result;
 
   if (path_read_compressed_text(cubin, cubin_data)) {
-#  ifdef _WIN32
-    if (string_endswith(cubin, ".ptx.zst") && load_parallel_cubin(cubin_data, prewarm)) {
-      result = CUDA_SUCCESS;
-    }
-    else
-#  endif
-    {
-      result = cuModuleLoadData(&cuModule, cubin_data.c_str());
-    }
+    result = cuModuleLoadData(&cuModule, cubin_data.c_str());
   }
   else {
     result = CUDA_ERROR_FILE_NOT_FOUND;
@@ -705,21 +477,6 @@ bool CUDADevice::load_cuda_kernels(const uint64_t kernel_features, const bool pr
   }
 
   if (result == CUDA_SUCCESS) {
-    /* Release builds must reject stale modules before copying host pointers or
-     * launching integrator_reset. Deep/LPE extensions change this layout. */
-    CUdeviceptr parameters = 0;
-    size_t parameter_bytes = 0;
-    const CUresult parameter_result = cuModuleGetGlobal(
-        &parameters, &parameter_bytes, cuModule, "kernel_params");
-    if (parameter_result != CUDA_SUCCESS || parameter_bytes != sizeof(KernelParamsCUDA)) {
-      set_error(string_printf(
-          "Incompatible CUDA kernel '%s': kernel_params is %zu bytes, expected %zu. "
-          "Rebuild and install the Cycles kernels together with Blender.",
-          cubin.c_str(), parameter_bytes, sizeof(KernelParamsCUDA)));
-      cuModuleUnload(cuModule);
-      cuModule = nullptr;
-      return false;
-    }
     kernels.load(this);
     reserve_local_memory(kernel_features);
   }
@@ -990,18 +747,12 @@ device_ptr CUDADevice::mem_alloc_sub_ptr(device_memory &mem, const size_t offset
 
 void CUDADevice::const_copy_to(const char *name, void *host, const size_t size)
 {
-  if (have_error() || !cuModule) {
-    return;
-  }
   CUDAContextScope scope(this);
-  CUdeviceptr mem = 0;
-  size_t bytes = 0;
+  CUdeviceptr mem;
+  size_t bytes;
 
-  const CUresult result = cuModuleGetGlobal(&mem, &bytes, cuModule, "kernel_params");
-  if (result != CUDA_SUCCESS || bytes != sizeof(KernelParamsCUDA)) {
-    set_error("CUDA kernel parameter layout mismatch; reinstall matching Cycles kernels");
-    return;
-  }
+  cuda_assert(cuModuleGetGlobal(&mem, &bytes, cuModule, "kernel_params"));
+  assert(bytes == sizeof(KernelParamsCUDA));
 
   if (strcmp(name, "data") == 0) {
     /* We need this value for shared memory size when launching integrator_sort_bucket_pass

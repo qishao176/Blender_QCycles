@@ -121,7 +121,6 @@ struct Render : public BaseRender {
   /* state settings */
   short flag = 0;
   bool ok = false;
-  bool direct_deep_output_written = false;
 
   /* if render with single-layer option, other rendered layers are stored here */
   RenderResult *pushedresult = nullptr;
@@ -152,8 +151,6 @@ struct Render : public BaseRender {
   /* main, scene, and its full copy of renderdata and world */
   struct Main *main = nullptr;
   Scene *scene = nullptr;
-  /* Set while rendering a source scene for another scene's compositor. */
-  const Scene *compositor_owner = nullptr;
   RenderData r = {};
   char single_view_layer[MAX_NAME] = "";
   struct Object *camera_override = nullptr;
@@ -238,6 +235,6 @@ struct RenderDisplay {
  * output node or a render layer input, and consequently no render result. In that case, the output
  * will be written from the File Output nodes, since the render pipeline will early fail if neither
  * a File Output nor a Group Output node exist in the scene. */
-#define R_SKIP_WRITE (1 << 1)
+#define R_SKIP_WRITE 1 << 1
 
 }  // namespace blender

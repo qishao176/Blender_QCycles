@@ -279,7 +279,6 @@ class ExternalOperation : public NodeOperation {
 
   void mark_external()
   {
-    context().has_external_image = true;
   }
 
   const char *plan_schema(const qx::Effect &effect,

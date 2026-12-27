@@ -1,13 +1,8 @@
 /* SPDX-FileCopyrightText: 2006 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-/** \file
- * \ingroup cmpnodes
- */
 
-#include <cmath>
-
-#include <fmt/format.h>
+#include <cstring>
 
 #include "BLI_assert.hh"
 #include "BLI_cpp_type.hh"
@@ -21,19 +16,16 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "DNA_layer_types.h"
 #include "DNA_node_types.h"
 #include "DNA_scene_types.h"
 
 #include "BLO_read_write.hh"
 
-#include "BKE_compositor.hh"
 #include "BKE_context.hh"
 #include "BKE_cryptomatte.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
 #include "BKE_main.hh"
-#include "BKE_report.hh"
 #include "BKE_scene.hh"
 
 #include "RNA_access.hh"
@@ -45,7 +37,6 @@
 #include "WM_api.hh"
 
 #include "IMB_imbuf.hh"
-#include "IMB_openexr.hh"
 
 #include "GPU_state.hh"
 #include "GPU_texture.hh"
@@ -55,19 +46,14 @@
 
 #include "NOD_compositor_file_output.hh"
 #include "NOD_node_extra_info.hh"
-#include "NOD_qx.hh"
 #include "NOD_socket_items_blend.hh"
 #include "NOD_socket_items_ops.hh"
 #include "NOD_socket_items_ui.hh"
 #include "NOD_socket_search_link.hh"
 
-#include "RE_deep_data.hh"
-
 #include "node_composite_util.hh"
 
 namespace blender::nodes::node_composite_file_output_cc {
-
-namespace path_templates = blender::bke::path_templates;
 
 NODE_STORAGE_FUNCS(NodeCompositorFileOutput)
 
@@ -88,7 +74,7 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   /* Inputs for multi-layer files need to be the same size, while they can be different for
    * individual file outputs. */
-  const bool is_multi_layer = ELEM(storage.format.imtype, R_IMF_IMTYPE_MULTILAYER, R_IMF_IMTYPE_DEEP_EXR);
+  const bool is_multi_layer = storage.format.imtype == R_IMF_IMTYPE_MULTILAYER;
   const CompositorInputRealizationMode realization_mode =
       is_multi_layer ? CompositorInputRealizationMode::OperationDomain :
                        CompositorInputRealizationMode::Transforms;
@@ -218,22 +204,6 @@ static void node_draw_buttons(ui::Layout &layout, bContext * /*context*/, Pointe
 {
   layout.prop(node_pointer, "directory", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
   layout.prop(node_pointer, "file_name", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
-  PointerRNA format = RNA_pointer_get(node_pointer, "format");
-  layout.prop(&format, "media_type", ui::ITEM_R_EXPAND, std::nullopt, ICON_NONE);
-  const NodeCompositorFileOutput &storage = node_storage(*node_pointer->data_as<bNode>());
-  bool has_deep_output = storage.format.imtype == R_IMF_IMTYPE_DEEP_EXR;
-  if (!has_deep_output && storage.format.imtype != R_IMF_IMTYPE_MULTILAYER) {
-    for (const int i : IndexRange(storage.items_count)) {
-      const auto &item = storage.items[i];
-      if (item.override_node_format && item.format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
-        has_deep_output = true;
-        break;
-      }
-    }
-  }
-  if (has_deep_output) {
-    layout.prop(node_pointer, "deep_output_mode", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-  }
 }
 
 static void format_layout(ui::Layout *layout,
@@ -250,8 +220,7 @@ static void format_layout(ui::Layout *layout,
            std::nullopt,
            ICON_NONE);
   const bool save_as_render = RNA_boolean_get(node_or_item_pointer, "save_as_render");
-  const bool is_node_format = RNA_struct_is_a(node_or_item_pointer->type, RNA_Node);
-  uiTemplateImageSettings(layout, context, format_pointer, save_as_render, nullptr, !is_node_format);
+  uiTemplateImageSettings(layout, context, format_pointer, save_as_render);
 
   if (!save_as_render) {
     ui::Layout *column = &layout->column(true);
@@ -371,8 +340,9 @@ static void node_draw_buttons_extended(ui::Layout &layout,
   node_draw_buttons(layout, context, node_pointer);
 
   PointerRNA format_pointer = RNA_pointer_get(node_pointer, "format");
-  const bool is_multi_layer = ELEM(RNA_enum_get(&format_pointer, "file_format"),
-                                   R_IMF_IMTYPE_MULTILAYER, R_IMF_IMTYPE_DEEP_EXR);
+  const bool is_multi_layer = RNA_enum_get(&format_pointer, "file_format") ==
+                              R_IMF_IMTYPE_MULTILAYER;
+  layout.prop(&format_pointer, "media_type", ui::ITEM_R_EXPAND, std::nullopt, ICON_NONE);
   if (ui::Layout *panel = layout.panel(context, "node_format", false, IFACE_("Node Format"))) {
     format_layout(panel, context, &format_pointer, node_pointer);
   }
@@ -473,116 +443,13 @@ class FileOutputOperation : public NodeOperation {
  public:
   using NodeOperation::NodeOperation;
 
-  bool domain_has_display_window(const Domain &domain) const
-  {
-    return domain.display_size != domain.data_size || domain.data_offset != int2(0) ||
-           int2(domain.transformation.location()) != int2(0);
-  }
-
   void execute() override
   {
-    /* Check if format is Deep EXR - if so, use deep data from render context. */
-    const NodeCompositorFileOutput &storage = node_storage(this->node());
-    if (storage.format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
-      this->execute_deep_exr(storage.format, "", nullptr);
-      return;
-    }
-
     if (this->is_multi_layer()) {
       this->execute_multi_layer();
     }
     else {
       this->execute_single_layer();
-    }
-  }
-
-  /* --------------------
-   * Deep EXR Output.
-   */
-
-  void execute_deep_exr(const ImageFormatData &format, const char *suffix, const bNodeSocket *input)
-  {
-    const RenderContext *render_context = this->context().render_context();
-    const auto skip = [&](const std::string &message) {
-      this->add_warning(nodes::NodeWarningType::Warning, message);
-      BKE_report(render_context ? render_context->reports : nullptr, RPT_WARNING, message.c_str());
-    };
-    if (!render_context || !render_context->is_scene_render) {
-      skip("Skipping Deep EXR output: render a scene to write new Deep samples");
-      return;
-    }
-    const NodeCompositorFileOutput &storage = node_storage(this->node());
-
-    /* Deep writes bypass RenderContext staging and cannot be rolled back if a later
-     * extension fails. Reject the combination before opening the file. */
-    for (const SceneCompositorEffect &effect : this->context().get_scene().compositor_effects) {
-      if (bke::compositor::is_effect_enabled(effect, bke::compositor::ExecutionMode::Render) &&
-          effect.node_group && qx::usage(*effect.node_group).external)
-      {
-        this->context().fail_evaluation();
-        const char *reason = "Direct Deep EXR output cannot be combined with QCycles image nodes";
-        this->add_warning(nodes::NodeWarningType::Error, reason);
-        BKE_report(render_context->reports, RPT_ERROR, reason);
-        return;
-      }
-    }
-    const auto sources = bke::compositor::deep_output_sources_from_node(
-        this->node(), this->context().get_scene(), input);
-    if (sources.is_empty()) {
-      skip("Skipping Deep EXR output: connect lighting passes from the same Render Layers source");
-      return;
-    }
-    const Scene *target_scene = sources[0].scene;
-    const int view_layer_id = sources[0].view_layer;
-    /* Compute output path. */
-    char image_path[FILE_MAX];
-    const char *view = this->context().get_view_name().data();
-    Vector<path_templates::Error> path_errors = this->get_image_path(
-        format, suffix, view, image_path);
-    if (!path_errors.is_empty()) {
-      return;
-    }
-
-    /* Get deep data and write it. */
-    blender::RenderDeepData *deep_data = nullptr;
-    int width = 0;
-    int height = 0;
-    if (!this->context().get_deep_data(
-            target_scene, view_layer_id, &deep_data, &width, &height))
-    {
-      const auto *layer = static_cast<const ViewLayer *>(
-          BLI_findlink(&target_scene->view_layers, view_layer_id));
-      const std::string message = fmt::format(
-          "Skipping Deep EXR output for scene '{}', view layer '{}': no Deep data.",
-          target_scene->id.name + 2,
-          layer->name);
-      skip(message);
-      return;
-    }
-
-    std::vector<DeepEXRLayer> layers;
-    for (const auto &source : sources) {
-      const auto *pixels = &deep_data->pixels;
-      if (source.pass != "Image" && source.pass != "Alpha" && source.pass != "Noisy Image" &&
-          source.pass != "Combined") {
-        const auto found = deep_data->passes.find(source.pass);
-        if (found == deep_data->passes.end()) {
-          skip("Skipping Deep EXR output: render again after connecting supported lighting passes");
-          return;
-        }
-        pixels = &found->second;
-      }
-      layers.push_back({source.name, pixels, source.pass == "Alpha"});
-    }
-    if (!IMB_exr_save_deep_layers(layers, width, height, image_path, format.exr_codec,
-          format.depth == R_IMF_CHAN_DEPTH_16, storage.deep_output_mode == 1,
-          deep_data->has_display_window, deep_data->display_size, deep_data->display_offset,
-          deep_data->data_offset, format.deep_merge_tolerance,
-          format.deep_alpha_merge_tolerance, deep_data->ppm))
-    {
-      const std::string message = fmt::format("Failed to write Deep EXR: {}", image_path);
-      this->add_warning(nodes::NodeWarningType::Error, message);
-      BKE_report(this->context().render_context()->reports, RPT_ERROR, message.c_str());
     }
   }
 
@@ -596,14 +463,6 @@ class FileOutputOperation : public NodeOperation {
     for (const int i : IndexRange(storage.items_count)) {
       const NodeCompositorFileOutputItem &item = storage.items[i];
       const std::string identifier = FileOutputItemsAccessor::socket_identifier_for_item(item);
-      const auto &format = item.override_node_format ? item.format : storage.format;
-      if (format.imtype == R_IMF_IMTYPE_DEEP_EXR) {
-        const bNodeSocket &input = this->node().input_socket(i);
-        if (input.is_directly_linked()) {
-          this->execute_deep_exr(format, item.name, &input);
-        }
-        continue;
-      }
       const Result &result = this->get_input(identifier);
       /* We only write images, not single values. */
       if (result.is_single_value()) {
@@ -615,6 +474,8 @@ class FileOutputOperation : public NodeOperation {
        * turn, stored in a render layer. On the other hand, in non-EXR images, the buffers need to
        * be stored in views. An exception to this is stereo images, which needs to have the same
        * structure as non-EXR images. */
+      const auto &format = item.override_node_format ? item.format :
+                                                       node_storage(this->node()).format;
       const bool save_as_render = item.override_node_format ?
                                       item.save_as_render :
                                       node_storage(this->node()).save_as_render;
@@ -633,17 +494,9 @@ class FileOutputOperation : public NodeOperation {
         continue;
       }
 
-      const Domain &domain = result.domain();
-      const int2 size = domain.data_size;
+      const int2 size = result.domain().data_size;
       FileOutput &file_output = this->context().render_context()->get_file_output(
-          image_path,
-          format,
-          size,
-          save_as_render,
-          this->domain_has_display_window(domain),
-          domain.display_size,
-          int2(domain.transformation.location()),
-          domain.data_offset);
+          image_path, format, size, save_as_render);
 
       this->add_view_for_result(file_output, result, context().get_view_name().data());
 
@@ -672,17 +525,9 @@ class FileOutputOperation : public NodeOperation {
       return;
     }
 
-    const Domain &domain = result.domain();
-    const int2 size = domain.data_size;
+    const int2 size = result.domain().data_size;
     FileOutput &file_output = this->context().render_context()->get_file_output(
-        image_path,
-        format,
-        size,
-        true,
-        this->domain_has_display_window(domain),
-        domain.display_size,
-        int2(domain.transformation.location()),
-        domain.data_offset);
+        image_path, format, size, true);
 
     /* The EXR stores all views in the same file, so we add the actual render view. Otherwise, we
      * add a default unnamed view. */
@@ -700,8 +545,7 @@ class FileOutputOperation : public NodeOperation {
   void execute_multi_layer()
   {
     /* We only write images, not single values. */
-    const Domain domain = this->compute_domain();
-    const int2 size = domain.data_size;
+    const int2 size = this->compute_domain().data_size;
     if (size == int2(1)) {
       return;
     }
@@ -721,14 +565,7 @@ class FileOutputOperation : public NodeOperation {
     }
 
     FileOutput &file_output = this->context().render_context()->get_file_output(
-        image_path,
-        format,
-        size,
-        true,
-        this->domain_has_display_window(domain),
-        domain.display_size,
-        int2(domain.transformation.location()),
-        domain.data_offset);
+        image_path, format, size, true);
 
     /* If we are saving views in separate files, we needn't store the view in the channel names, so
      * we add an unnamed view. */
@@ -927,9 +764,8 @@ class FileOutputOperation : public NodeOperation {
         r_image_path);
 
     if (!path_errors.is_empty()) {
-      BKE_report(this->context().render_context()->reports,
-                 RPT_ERROR,
-                 "Invalid path template in File Output node. Skipping writing file.");
+      BKE_report(
+          nullptr, RPT_ERROR, "Invalid path template in File Output node. Skipping writing file.");
     }
 
     return path_errors;

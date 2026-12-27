@@ -5,8 +5,6 @@
 from __future__ import annotations
 
 import bpy
-import os
-from functools import lru_cache
 from bpy.app.translations import contexts as i18n_contexts
 from bl_ui.utils import PresetPanel
 
@@ -23,10 +21,7 @@ from bl_ui.properties_view_layer import (
 from bl_ui.properties_object import has_geometry_visibility
 from bpy.app.translations import (
     pgettext_rpt as rpt_,
-    pgettext_iface as iface_,
 )
-from .engine import use_vcm, vcm_fallback_reason, vcm_lpe_outputs
-from .translations import CONTEXT as photon_caustics_context
 
 
 class CyclesPresetPanel(PresetPanel, Panel):
@@ -57,37 +52,6 @@ class CYCLES_PT_integrator_presets(CyclesPresetPanel):
     bl_label = "Integrator Presets"
     preset_subdir = "cycles/integrator"
     preset_add_operator = "render.cycles_integrator_preset_add"
-
-
-class CYCLES_PT_photon_presets(CyclesPresetPanel):
-    bl_label = "Photon Presets"
-    bl_translation_context = photon_caustics_context
-    preset_subdir = "cycles/photon"
-    preset_add_operator = "render.cycles_photon_preset_add"
-
-    def draw(self, context):
-        layout = self.layout
-        layout.emboss = 'PULLDOWN_MENU'
-        layout.operator_context = 'EXEC_DEFAULT'
-        paths = bpy.utils.preset_paths(self.preset_subdir)
-        # Keep bundled entries ordered, without hiding or overwriting artists' own presets.
-        bundled = [path for path in paths if bpy.utils.is_path_builtin(path)]
-        for name in ("High Precision", "Fog", "Fast"):
-            for path in bundled:
-                filename = os.path.join(path, name.replace(" ", "_") + ".py")
-                if os.path.isfile(filename):
-                    op = layout.operator(self.preset_operator, text=name, text_ctxt=photon_caustics_context)
-                    op.filepath, op.menu_idname = filename, self.bl_idname
-                    break
-        # Older installations can still contain the retired built-in Preview.py.
-        for path in bundled:
-            self.path_menu([path], self.preset_operator,
-                           filter_path=lambda name: name not in {"High_Precision.py", "Fog.py", "Fast.py", "Preview.py"},
-                           filter_ext=lambda ext: ext.lower() in {".py", ".xml"})
-        custom = [path for path in paths if path not in bundled]
-        self.path_menu(custom or bundled, self.preset_operator, add_operator=self.preset_add_operator,
-                       filter_ext=lambda ext: bool(custom) and ext.lower() in {".py", ".xml"},
-                       display_name=lambda name: bpy.path.display_name(name, title_case=False))
 
 
 class CYCLES_PT_performance_presets(CyclesPresetPanel):
@@ -178,6 +142,13 @@ def use_multi_device(context):
     return False
 
 
+def show_device_active(context):
+    cscene = context.scene.cycles
+    if cscene.device == 'CPU':
+        return True
+    return use_gpu(context)
+
+
 def show_preview_denoise_active(context):
     cscene = context.scene.cycles
     if not cscene.use_preview_denoising:
@@ -207,15 +178,7 @@ def show_denoise_active(context):
 
 def show_preview_dlss_active(context):
     cscene = context.scene.cycles
-    return (cscene.use_preview_denoising and cscene.preview_denoiser == 'DLSS' and
-            has_dlss_gpu_devices(context) and not use_vcm(context.scene, context.view_layer))
-
-
-def final_dlss_active(scene):
-    cscene = scene.cycles
-    return (cscene.use_denoising and cscene.denoiser == 'DLSS' and
-            cscene.integrator_method == 'PATH_TRACING' and
-            bpy.context.view_layer.cycles.use_denoising and not photon_caustics_uses_deep_output(scene))
+    return cscene.use_preview_denoising and cscene.preview_denoiser == 'DLSS' and has_dlss_gpu_devices(context)
 
 
 def get_effective_preview_denoiser(context, has_oidn_gpu):
@@ -315,28 +278,15 @@ class CYCLES_RENDER_PT_sampling_viewport_denoise(CyclesButtonsPanel, Panel):
         effective_preview_denoiser = get_effective_preview_denoiser(context, has_oidn_gpu)
 
         if effective_preview_denoiser == 'DLSS':
-            if use_vcm(scene, context.view_layer):
-                col.label(text="VCM viewport denoising requires OptiX or Open Image Denoise", icon='INFO')
-                return
             if has_dlss_gpu_devices(context):
-                if not cscene.dlss_progressive:
-                    col.prop(cscene, "preview_denoising_upscale_quality", text="Upscale Mode")
-                col.prop(cscene, "dlss_progressive")
-                if cscene.dlss_progressive:
-                    col.prop(cscene, "dlss_preview_density", slider=True)
-                    col.prop(cscene, "dlss_reduce_navigation")
-                    if cscene.dlss_reduce_navigation:
-                        col.prop(cscene, "dlss_navigation_density", slider=True)
+                col.prop(cscene, "preview_denoising_upscale_quality", text="Upscale Mode")
             else:
                 col.label_multiline(
                     text=rpt_("Requires NVIDIA GPU with compute capability %s and NVIDIA driver version %s or newer.") %
                     ("7.5", "620"), icon='STATUS_INFO', translate=False)
             return
 
-        if use_vcm(scene, context.view_layer):
-            col.label(text="Denoising input: color")
-        else:
-            col.prop(cscene, "preview_denoising_input_passes", text="Passes")
+        col.prop(cscene, "preview_denoising_input_passes", text="Passes")
 
         if effective_preview_denoiser == 'OPENIMAGEDENOISE':
             col.prop(cscene, "preview_denoising_prefilter", text="Prefilter")
@@ -365,12 +315,6 @@ class CYCLES_RENDER_PT_sampling_render(CyclesButtonsPanel, Panel):
 
         layout.use_property_split = True
         layout.use_property_decorate = False
-
-        if final_dlss_active(scene) and has_dlss_gpu_devices(context):
-            layout.prop(cscene, "dlss_animation_first_samples")
-            layout.prop(cscene, "dlss_animation_next_samples")
-            layout.prop(cscene, "time_limit")
-            return
 
         heading = layout.column(align=True, heading="Noise Threshold")
         row = heading.row(align=True)
@@ -413,67 +357,8 @@ class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
         sub = col.column()
         sub.active = show_denoise_active(context)
         sub.prop(cscene, "denoiser", text="Denoiser")
-        if cscene.denoiser == 'DLSS':
-            if not has_dlss_gpu_devices(context) or use_vcm(scene, context.view_layer):
-                col.label(text="DLSS requires a supported NVIDIA GPU and path tracing", icon='ERROR')
-                return
-            col.prop(cscene, "dlss_render_density", slider=True)
-            guide = getattr(self, "bl_category", "") == 'QCycles'
-            if guide and cscene.dlss_render_density >= 100:
-                col.label_multiline(text="100% density uses native resolution and keeps temporal reconstruction",
-                                    icon='INFO')
-            deep = photon_caustics_uses_deep_output(scene)
-            dlss = final_dlss_active(scene)
-            if dlss and (guide or cscene.use_auto_tile):
-                col.label_multiline(text="DLSS renders the full frame. Tiling is temporarily disabled",
-                                    icon='ERROR' if cscene.use_auto_tile else 'INFO')
-            if dlss and cscene.caustics_method == 'PHOTON' and cscene.use_photon_denoising and not deep:
-                col.label_multiline(text="DLSS reconstructs only the camera image. Independent photons are added "
-                                          "afterwards. Animation history is disabled", icon='INFO')
-            elif dlss and cscene.caustics_method in {'PHOTON', 'LIGHT_TRACING'} and (
-                    guide or cscene.photon_caustics_separate_sampling):
-                if cscene.photon_caustics_separate_sampling:
-                    col.label_multiline(text="DLSS disables separate caustic sampling during rendering", icon='ERROR')
-                else:
-                    col.label_multiline(text="DLSS shares the camera budget and caustics are sampled with the scene",
-                                        icon='INFO')
-            animation = col.box()
-            animation.use_property_split = False
-            animation.enabled = dlss
-            rd = scene.render
-            if guide:
-                settings = animation.column()
-                settings.use_property_split = True
-                settings.prop(cscene, "dlss_animation_first_samples")
-                settings.prop(cscene, "dlss_animation_next_samples")
-            if (deep or rd.use_border or rd.use_multiview or len(scene.view_layers) > 1 or
-                    cscene.use_sample_subset or cscene.use_overscan):
-                animation.label_multiline(
-                    text="Frame history unavailable. DLSS uses first frame samples for each render",
-                    icon='INFO')
-            else:
-                animation.label_multiline(
-                    text="Stills and camera cuts use first frame samples. Consecutive frames reuse history",
-                    icon='INFO')
-            if dlss and scene.frame_step > 1:
-                animation.label_multiline(text="Frame Step above 1 restarts history on each frame", icon='ERROR')
-            passes = col.row()
-            passes.active = not deep and not scene.render.use_border
-            passes.prop(cscene, "dlss_denoise_passes")
-            if deep and cscene.use_denoising:
-                col.label_multiline(text="Deep EXR keeps original samples without DLSS reconstruction", icon='ERROR')
-            if guide and cscene.dlss_render_density < 100 and not cscene.dlss_denoise_passes:
-                col.label_multiline(
-                    text="DLSS reconstructs Combined progressively. Raw passes keep the sampling resolution",
-                    icon='INFO')
-            if cscene.use_denoising and cscene.dlss_render_density < 100 and (scene.render.use_border or deep):
-                col.label_multiline(text="Deep output and cropped renders use native resolution", icon='ERROR')
-            return
 
-        if use_vcm(scene, context.view_layer):
-            col.label(text="Denoising input: color")
-        else:
-            col.prop(cscene, "denoising_input_passes", text="Passes")
+        col.prop(cscene, "denoising_input_passes", text="Passes")
         if cscene.denoiser == 'OPENIMAGEDENOISE':
             col.prop(cscene, "denoising_prefilter", text="Prefilter")
             col.prop(cscene, "denoising_quality", text="Quality")
@@ -484,30 +369,6 @@ class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
             row.prop(cscene, "denoising_use_gpu", text="Use GPU")
 
 
-class CYCLES_RENDER_PT_sampling_gpu_guiding(CyclesButtonsPanel, Panel):
-    bl_label = "GPU Surface Path Guiding"
-    bl_translation_context = photon_caustics_context
-    bl_parent_id = "CYCLES_RENDER_PT_sampling"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    @classmethod
-    def poll(cls, context):
-        return use_cuda(context) or use_optix(context)
-
-    def draw_header(self, context):
-        self.layout.prop(context.scene.cycles, "use_gpu_guiding", text="")
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        cscene = context.scene.cycles
-        layout.active = cscene.use_gpu_guiding
-        layout.prop(cscene, "gpu_guiding_training_samples", text="Training Samples",
-                    text_ctxt=photon_caustics_context)
-        layout.prop(cscene, "gpu_guiding_probability")
-
-
 class CYCLES_RENDER_PT_sampling_path_guiding(CyclesButtonsPanel, Panel):
     bl_label = "Path Guiding"
     bl_parent_id = "CYCLES_RENDER_PT_sampling"
@@ -516,7 +377,7 @@ class CYCLES_RENDER_PT_sampling_path_guiding(CyclesButtonsPanel, Panel):
     @classmethod
     def poll(cls, context):
         from . import engine
-        return not use_vcm(context.scene, context.view_layer) and use_cpu(context) and engine.with_path_guiding()
+        return use_cpu(context) and engine.with_path_guiding()
 
     def draw_header(self, context):
         scene = context.scene
@@ -601,15 +462,11 @@ class CYCLES_RENDER_PT_sampling_advanced(CyclesButtonsPanel, Panel):
         cscene = scene.cycles
 
         row = layout.row(align=True)
-        row.active = not use_vcm(scene, context.view_layer)
         row.prop(cscene, "sampling_pattern", text="Pattern")
 
         row = layout.row(align=True)
         row.prop(cscene, "seed")
         row.prop(cscene, "use_animated_seed", text="", icon='TIME')
-
-        if use_vcm(scene, context.view_layer):
-            return
 
         layout.separator()
 
@@ -771,44 +628,7 @@ class CYCLES_RENDER_PT_light_paths(CyclesButtonsPanel, Panel):
         CYCLES_PT_integrator_presets.draw_panel_header(self.layout)
 
     def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        layout.prop(context.scene.cycles, "use_far_origin_precision")
-
-
-class CYCLES_RENDER_PT_light_paths_integrator(CyclesButtonsPanel, Panel):
-    bl_label = "Integrator"
-    bl_parent_id = "CYCLES_RENDER_PT_light_paths"
-
-    @classmethod
-    def poll(cls, context):
-        # VCM is currently enabled through scene.cycles.integrator_method in Python.
-        return super().poll(context) and context.scene.cycles.integrator_method == 'VCM'
-
-    def draw(self, context):
-        cscene = context.scene.cycles
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        reason = vcm_fallback_reason(context.scene, context.view_layer)
-        if reason:
-            layout.label(text="Rendering with Cycles Path Tracing", icon='INFO')
-            layout.label(text=reason)
-            return
-        if cscene.device == 'GPU' and (get_device_type(context) != 'OPTIX' or
-                                       not backend_has_active_gpu(context)):
-            layout.label(text="Select an OptiX GPU in Preferences", icon='ERROR')
-        layout.prop(cscene, "vcm_paths_per_round")
-        if context.view_layer.lpe_node_tree:
-            layout.label(text="VCM LPE: connect Light or World Total Light directly to an output", icon='INFO')
-            for name, _, supported in vcm_lpe_outputs(context.view_layer):
-                if not supported:
-                    layout.label(text=rpt_("Unsupported VCM light paths: %s") % name,
-                                 translate=False, icon='ERROR')
-        layout.label(text="Final passes are listed under View Layer")
-        if context.scene.render.use_motion_blur and cscene.rolling_shutter_type != 'NONE':
-            layout.label(text="VCM uses a global shutter", icon='INFO')
+        pass
 
 
 class CYCLES_RENDER_PT_light_paths_max_bounces(CyclesButtonsPanel, Panel):
@@ -853,253 +673,9 @@ class CYCLES_RENDER_PT_light_paths_clamping(CyclesButtonsPanel, Panel):
         col.prop(cscene, "sample_clamp_indirect", text="Indirect Light")
 
 
-def photon_caustics_inactive_reason(context):
-    # Missing selections are informational. Instances and final light enable flags
-    # require evaluated scene data, so the renderer remains authoritative.
-    has_light = has_caster = False
-    for ob in context.view_layer.objects:
-        if ob.hide_render:
-            continue
-        if ob.instance_type != 'NONE':
-            return None
-        if ob.type == 'LIGHT':
-            light = ob.data
-            has_light |= (ob.cycles.visible_photon and light.cycles.is_caustics_light and
-                          light.energy != 0 and any(light.color))
-        elif ob.type in {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT'}:
-            has_caster |= ob.cycles.is_caustics_caster
-    world = context.view_layer.world_override or context.scene.world
-    has_light |= bool(world and world.cycles.visible_photon and world.cycles.is_caustics_light)
-    if not (has_light and has_caster):
-        return "No caustic light or caster: continuing ordinary path tracing"
-    return None
-
-
-def photon_caustics_uses_deep_output(scene):
-    if scene.render.image_settings.file_format == 'DEEP_EXR':
-        return True
-    if not scene.render.use_compositing:
-        return False
-    visited = set()
-
-    def has_deep(tree):
-        if tree is None or tree.as_pointer() in visited:
-            return False
-        visited.add(tree.as_pointer())
-        for node in tree.nodes:
-            if node.mute:
-                continue
-            if node.bl_idname == 'CompositorNodeOutputFile':
-                if getattr(node.format, "file_format", None) == 'DEEP_EXR':
-                    return True
-                for slot in getattr(node, "file_slots", ()):
-                    if (not slot.use_node_format and slot.format.file_format == 'DEEP_EXR'):
-                        return True
-            if has_deep(getattr(node, "node_tree", None)):
-                return True
-        return False
-
-    return any(has_deep(effect.node_group) for effect in scene.compositor_effects
-               if effect.enable_for_render)
-
-
-def photon_caustics_test_hybrid(devices):
-    return (os.environ.get("CYCLES_PHOTON_TEST_HYBRID") == "1" and
-            sorted(d.type for d in devices) == ['CPU', 'OPTIX'])
-
-
-def caustics_matching_gpus(devices):
-    return (bool(devices) and devices[0].type in {'CUDA', 'OPTIX'} and
-            all(d.type == devices[0].type and d.name == devices[0].name for d in devices))
-
-
-def light_tracing_device_warning(context):
-    if not (use_optix(context) or use_cuda(context)):
-        return "Select a CUDA or OptiX GPU and use GPU Compute"
-    prefs = context.preferences.addons[__package__].preferences
-    devices = [d for d in prefs.get_devices_for_type(get_device_type(context)) if d.use and d.type != 'CPU']
-    if not caustics_matching_gpus(devices):
-        return "Use matching GPU models with the same backend"
-    return None
-
-
-def photon_caustics_unavailable_reason(context):
-    # Cheap authoring checks. Evaluated shaders, instances and bake state are validated
-    # by Cycles during scene upload and produce an error, never an estimator switch.
-    if photon_caustics_inactive_reason(context):
-        return None
-    scene = context.scene
-    cscene = scene.cycles
-    preferences = context.preferences.addons[__package__].preferences
-    multi = False
-    if not use_cpu(context):
-        backend = get_device_type(context)
-        devices = [d for d in preferences.get_devices_for_type(backend) if d.use]
-        multi = len(devices) > 1
-        if multi:
-            if not photon_caustics_test_hybrid(devices) and not caustics_matching_gpus(devices):
-                return "Use matching CUDA or OptiX GPUs without CPU"
-        elif backend not in {'CUDA', 'OPTIX'} or len(devices) != 1:
-            return "Use CPU, CUDA or OptiX for photon caustics"
-    if (scene.render.use_motion_blur and context.view_layer.use_motion_blur and
-            cscene.rolling_shutter_type != 'NONE'):
-        return "Rolling shutter is not supported"
-    if cscene.shading_system:
-        return "OSL is not supported"
-    if photon_caustics_uses_deep_output(scene):
-        if multi:
-            return "Multi-GPU photon rendering in Deep EXR is not supported"
-
-    world = context.view_layer.world_override or scene.world
-    world_volume = (world and world.use_nodes and world.node_tree and
-                    any(node.type == 'OUTPUT_WORLD' and node.is_active_output and
-                        node.inputs['Volume'].is_linked for node in world.node_tree.nodes))
-    geometry_types = {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'VOLUME', 'CURVES', 'POINTCLOUD'}
-    visibility = ('visible_diffuse', 'visible_glossy', 'visible_transmission',
-                  'visible_volume_scatter', 'visible_shadow')
-    for ob in context.view_layer.objects:
-        if ob.hide_render:
-            continue
-        if ob.type not in geometry_types and ob.type != 'LIGHT':
-            continue
-        if ob.type == 'LIGHT':
-            light = ob.data
-            if (not ob.cycles.visible_photon or not light.cycles.is_caustics_light or
-                    light.energy == 0 or not any(light.color)):
-                continue
-        # Camera rays use the native prefix in both sampling branches.
-        if ob.type != 'LIGHT' and any(not getattr(ob, prop, True) for prop in visibility):
-            return "Custom ray visibility is not supported"
-        if ob.type != 'LIGHT' and ob.is_shadow_catcher:
-            return "Shadow catchers are not supported"
-        if ob.cycles.is_caustics_caster:
-            if ob.type in {'CURVES', 'POINTCLOUD'}:
-                return "Use mesh casters"
-        if ob.type == 'LIGHT':
-            light = ob.data
-            linking = ob.light_linking
-            if linking.blocker_collection:
-                return "Shadow linking on caustic lights is not supported"
-            if light.type not in {'POINT', 'SPOT', 'SUN', 'AREA'}:
-                return "Only Point, Spot, Sun and Area lights are supported"
-            if light.type == 'SUN' and world_volume:
-                return "Sun photon caustics require bounded mesh or VDB volumes"
-            if not light.use_shadow:
-                return "Enable Cast Shadow on caustic lights"
-            if any(light.shadow_color):
-                return "Colored caustic shadows are not supported"
-    return None
-
-
-def photon_caustics_performance_hint(context):
-    if context.scene.cycles.caustics_method == 'PHOTON' and use_cuda(context):
-        return "CUDA photon caustics may be slow; prefer OptiX"
-    return None
-
-
-class CYCLES_MT_caustics_method(Menu):
-    bl_label = "Shadow Caustics Method"
-    bl_translation_context = photon_caustics_context
-
-    def draw(self, context):
-        layout = self.layout
-        cscene = context.scene.cycles
-        layout.prop_enum(cscene, "caustics_method", 'MNEE')
-        unavailable_reason = photon_caustics_unavailable_reason(context)
-        row = layout.row()
-        row.enabled = unavailable_reason is None
-        row.prop_enum(cscene, "caustics_method", 'PHOTON')
-        layout.prop_enum(cscene, "caustics_method", 'LIGHT_TRACING')
-        if unavailable_reason:
-            layout.separator()
-            layout.label(text=unavailable_reason, text_ctxt=photon_caustics_context, icon='INFO')
-
-
-def draw_caustic_sampling(layout, scene, *, guide=False):
-    cscene = scene.cycles
-    lt = cscene.caustics_method == 'LIGHT_TRACING'
-    deep = photon_caustics_uses_deep_output(scene)
-    filtering = cscene.caustics_method == 'PHOTON' and not deep and cscene.use_photon_denoising
-    reconstruct = final_dlss_active(scene)
-    dlss = reconstruct and not filtering
-    tiled = cscene.use_auto_tile and not reconstruct and not deep
-    sampling = layout.column(align=True)
-    sampling.enabled = not deep
-    label = "Separate Caustic Sampling" if lt else "Separate Photon Sampling"
-    separate = sampling.row()
-    separate.enabled = not (dlss or tiled or filtering)
-    prop = ("ui_dlss_separate" if dlss else "ui_tiled_separate" if tiled or filtering else
-            "photon_caustics_separate_sampling")
-    separate.prop(cscene, prop, text=label, text_ctxt=photon_caustics_context)
-    if dlss:
-        if cscene.photon_caustics_separate_sampling:
-            sampling.label_multiline(text="DLSS disables separate caustic sampling during rendering", icon='ERROR')
-        return
-    if cscene.photon_caustics_separate_sampling or tiled or filtering:
-        sampling.prop(cscene, "photon_caustics_sampling_budget",
-                      text="Caustic Sampling Budget" if lt else "Photon Sampling Budget",
-                      text_ctxt=photon_caustics_context)
-        if cscene.photon_caustics_sampling_budget == 'INDEPENDENT':
-            sampling.prop(cscene, "photon_caustics_samples",
-                          text="Maximum Light Rounds" if lt else "Maximum Photon Samples",
-                          text_ctxt=photon_caustics_context)
-            if guide and not deep and cscene.preview_samples and cscene.photon_caustics_separate_sampling:
-                maximum = (cscene.preview_samples // cscene.light_tracing_preview_interval
-                           if lt else cscene.preview_samples)
-                sampling.label(text=iface_("Viewport limit", photon_caustics_context) +
-                               f"  {min(maximum, cscene.photon_caustics_samples)}", translate=False)
-    if tiled and (guide or not cscene.photon_caustics_separate_sampling):
-        sampling.label_multiline(text="Tiling automatically separates caustics and shares one full-frame cache", icon='INFO')
-    elif guide and not deep and not filtering and not cscene.photon_caustics_separate_sampling:
-        sampling.label(text="Using camera sample limit", text_ctxt=photon_caustics_context, icon='INFO')
-    elif guide and not deep and cscene.photon_caustics_sampling_budget == 'SHARED':
-        sampling.label_multiline(text="Shared keeps the camera limit. Select Independent Maximum Samples to set a different limit", icon='INFO')
-    if deep and (guide or cscene.photon_caustics_separate_sampling):
-        layout.label(text="Deep output uses combined convergence", text_ctxt=photon_caustics_context, icon='INFO')
-
-
-def draw_light_tracing_sampling(layout, context, *, guide=False):
-    cscene = context.scene.cycles
-    col = layout.column(align=True)
-    col.prop(cscene, "light_tracing_paths")
-    draw_caustic_sampling(col, context.scene, guide=guide)
-    col.prop(cscene, "light_tracing_preview_paths")
-    col.prop(cscene, "light_tracing_preview_interval")
-    if 0 < cscene.preview_samples < cscene.light_tracing_preview_interval:
-        col.label(text="Viewport samples below first projection interval",
-                  text_ctxt=photon_caustics_context, icon='ERROR')
-
-
-def draw_light_tracing_footprint(layout, context):
-    cscene = context.scene.cycles
-    col = layout.column(align=True)
-    col.prop(cscene, "light_tracing_reflections")
-    if cscene.light_tracing_reflections:
-        col.prop(cscene, "light_tracing_radius")
-    col.prop(cscene, "caustics_volume_spread")
-
-
-def draw_light_tracing_guiding(layout, context):
-    layout.prop(context.scene.cycles, "use_photon_guiding", text="3D Gaussian · Point / Spot (radius 0)",
-                text_ctxt=photon_caustics_context)
-
-
-def draw_light_tracing_settings(layout, context):
-    draw_light_tracing_sampling(layout, context)
-    draw_light_tracing_footprint(layout, context)
-    draw_light_tracing_guiding(layout, context)
-    warning = light_tracing_device_warning(context)
-    if warning:
-        layout.label_multiline(text=warning, text_ctxt=photon_caustics_context, icon='ERROR')
-
-
 class CYCLES_RENDER_PT_light_paths_caustics(CyclesButtonsPanel, Panel):
     bl_label = "Caustics"
     bl_parent_id = "CYCLES_RENDER_PT_light_paths"
-
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and not use_vcm(context.scene, context.view_layer)
 
     def draw(self, context):
         layout = self.layout
@@ -1114,492 +690,6 @@ class CYCLES_RENDER_PT_light_paths_caustics(CyclesButtonsPanel, Panel):
         col = layout.column(heading="Caustics", align=True)
         col.prop(cscene, "caustics_reflective", text="Reflective")
         col.prop(cscene, "caustics_refractive", text="Refractive")
-        unavailable_reason = photon_caustics_unavailable_reason(context)
-        row = layout.row(heading="Shadow Caustics Method", heading_ctxt=photon_caustics_context)
-        method = cscene.bl_rna.properties["caustics_method"].enum_items[cscene.caustics_method]
-        row.menu("CYCLES_MT_caustics_method", text=method.name, text_ctxt=photon_caustics_context)
-        if cscene.caustics_method == 'LIGHT_TRACING':
-            draw_light_tracing_settings(layout, context)
-
-        if cscene.caustics_method == 'PHOTON':
-            if unavailable_reason:
-                layout.label(text=unavailable_reason, text_ctxt=photon_caustics_context, icon='ERROR')
-            elif (inactive_reason := photon_caustics_inactive_reason(context)):
-                layout.label_multiline(text=inactive_reason, text_ctxt=photon_caustics_context, icon='ERROR')
-
-
-@lru_cache(maxsize=32)
-def _photon_device_memory(backend, device_id):
-    # Total memory is stable for an enumerated board. Never create a CUDA context in draw().
-    import _cycles
-    query = getattr(_cycles, "photon_device_memory", None)
-    return query(backend, device_id) if query else 0
-
-
-def _photon_vram(context):
-    backend = get_device_type(context)
-    if context.scene.cycles.device != 'GPU' or backend not in {'OPTIX', 'CUDA'}:
-        return None
-    prefs = context.preferences.addons[__package__].preferences
-    # Each device traces the full budget. Do not pool capacities or count a hybrid CPU.
-    return min((_photon_device_memory(backend, d.id) for d in prefs.get_devices_for_type(backend)
-                if d.type == backend and d.use and d.meets_driver_requirement), default=None)
-
-
-def _photon_map_cost(c, lpe, receiver):
-    # Match PathTraceWorkGPU::alloc_photon_caustics and resize_photon_detector_map.
-    # Charge a full map before the first IPR probe. A sparse first frame says little
-    # about later guided rounds or the next frame of an animation.
-    gaussian = c.photon_caustics_footprint == 'GAUSSIAN_SURFACE_DENSITY'
-    adaptive = not gaussian and c.use_photon_adaptive_radius and c.photon_adaptive_max_scale > 1
-    method = c.photon_reconstruction_method if adaptive else 'LEGACY'
-    ellipse = method == 'ELLIPSE_COVERAGE'
-    statistics = ellipse and c.use_photon_cell_statistics and c.photon_reconstruction_pilot_scale > 1
-    pilot = ellipse or (adaptive and method != 'REGIONAL' and c.use_photon_gradient_guard and
-                        c.photon_gradient_strength > 0 and c.photon_caustics_footprint == 'DIFFERENTIAL')
-    filter_mode = c.photon_reconstruction_filter if adaptive else 'LEGACY'
-    history = gaussian or lpe or filter_mode in {'PATH', 'PATH_NORMAL'}
-    events = 12 * (c.max_bounces + 1 + c.transparent_max_bounces) if history else 0
-    guide = 16 if c.use_photon_guiding or c.use_photon_area_guiding else 0
-    beam = 48 if method != 'LEGACY' and c.use_photon_beam_continuity else 0
-    query = 4 if c.use_photon_query_index else 0
-    record = 64 + 4 + query + 16 * pilot + 8 * (filter_mode != 'LEGACY') + beam + events
-    if gaussian:
-        record += 96  # KernelGaussianSurface
-    bucket = 4 + query + 8 * statistics
-    detector = record + 4 * (ellipse and c.use_photon_neighbor_selection) if receiver else 0
-
-    def map_bytes(n):
-        # The bucket count doubles just above powers of two. Histories also need
-        # scratch rows for the current batch, bounded by 16 MiB of events.
-        buckets = 1 << (2 * n - 1).bit_length()
-        batch = min(n, 65536, max(4096, n // 8))
-        if events:
-            batch = min(batch, max(1, (16 << 20) // events))
-        slots = n + n // 8 + 1 if receiver else 0
-        return (n * (record + guide) + slots * detector + batch * (guide + beam + events) +
-                (buckets * bucket + 8 * statistics) * (2 if receiver else 1))
-
-    return record + guide, map_bytes
-
-
-def _photon_memory_advice(scene, vram):
-    # Reserve the rest for PT, film, acceleration structures, other applications
-    # and transient allocations. This is an advisory budget, never a clamp.
-    lpe = any(layer.lpe_node_tree is not None for layer in scene.view_layers)
-    receiver = lpe or any(layer.cycles.use_pass_caustics for layer in scene.view_layers)
-    record, cost = _photon_map_cost(scene.cycles, lpe, receiver)
-    budget = vram // 4
-    lo, hi = 0, 0x1fffffff
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if cost(mid) <= budget:
-            lo = mid
-        else:
-            hi = mid - 1
-    return record, cost(scene.cycles.photon_caustics_count), lo
-
-
-def _draw_photon_memory(context, layout, *, guide=False):
-    vram = _photon_vram(context)
-    if vram is None:
-        return None
-    if not vram:
-        if guide:
-            layout.label(text="GPU memory size unavailable", icon='INFO', text_ctxt=photon_caustics_context)
-        return None
-    record, size, limit = _photon_memory_advice(context.scene, vram)
-    over = context.scene.cycles.photon_caustics_count > limit
-    if not over and not guide:
-        return limit
-    col = layout.column(align=True)
-    col.alert = over
-    if over:
-        col.label(text="Photon count may exhaust GPU memory", icon='ERROR', text_ctxt=photon_caustics_context)
-    tr = lambda value: iface_(value, photon_caustics_context)
-    col.label(text=tr("Suggested maximum per round: {:,}").format(limit), translate=False)
-    if guide:
-        col.label(text=tr("{:d} B per slot, full map ≈ {:.1f} MiB").format(record, size / (1 << 20)),
-                  translate=False)
-        col.label(text=tr("Photon budget: {:.0f} MiB of {:.1f} GiB").format(vram / (4 << 20), vram / (1 << 30)),
-                  translate=False)
-    if over:
-        col.label(text="Reduce photons per round before rendering", text_ctxt=photon_caustics_context)
-    return limit
-
-
-class CYCLES_RENDER_PT_photon_sampling(CyclesButtonsPanel, Panel):
-    bl_label = "Photon Sampling"
-    bl_translation_context = photon_caustics_context
-    bl_parent_id = "CYCLES_RENDER_PT_light_paths_caustics"
-
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON'
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        layout.active = photon_caustics_unavailable_reason(context) is None
-        cscene = context.scene.cycles
-        col = layout.column(align=True)
-        col.prop(cscene, "photon_caustics_count")
-        guide = getattr(self, "bl_category", "") == 'QCycles'
-        memory_limit = _draw_photon_memory(context, col, guide=guide)
-        col.prop(cscene, "photon_caustics_update_interval")
-        row = layout.row()
-        row.active = use_optix(context)
-        row.prop(cscene, "use_photon_ser")
-        layout.prop(cscene, "use_photon_query_index")
-        layout.separator()
-        draw_caustic_sampling(layout, context.scene, guide=guide)
-        if guide and cscene.photon_caustics_footprint != 'GAUSSIAN_SURFACE_DENSITY':
-            draw_photon_size_hint(context, layout, memory_limit)
-
-
-class CYCLES_RENDER_PT_photon_schedule(CyclesButtonsPanel, Panel):
-    bl_label = "Photon Rendering and Denoising"
-    bl_translation_context = photon_caustics_context
-    bl_parent_id = "CYCLES_RENDER_PT_light_paths_caustics"
-
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON'
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        draw_photon_cache_settings(layout, context.scene)
-
-
-def _photon_ipr_budget(cscene):
-    # The viewport never captures Deep output. Its independent estimator keeps its
-    # own sample limit even when the offline render is configured for Deep EXR.
-    independent = (cscene.photon_caustics_separate_sampling and
-                   cscene.photon_caustics_sampling_budget == 'INDEPENDENT')
-    limit = cscene.preview_samples
-    if independent:
-        limit = min(limit, cscene.photon_caustics_samples) if limit else cscene.photon_caustics_samples
-    return independent, limit
-
-
-def _photon_size_probe(context):
-    from math import isclose
-    from .engine import _photon_probes, _query_viewports
-
-    if not context.window or not context.view_layer:
-        return None
-    window = context.window.as_pointer()
-    area = context.area
-    scene = context.scene
-    cscene = scene.cycles
-    _, sample_limit = _photon_ipr_budget(cscene)
-    probes = []
-    for key, (_, uid, layer, _) in _query_viewports.items():
-        if key[0] != window or uid != scene.session_uid or layer != context.view_layer.name:
-            continue
-        if area and area.type == 'VIEW_3D' and key[1] != area.as_pointer():
-            continue
-        probe = _photon_probes.get(key)
-        if (probe and probe[13] and isclose(probe[6], cscene.photon_caustics_radius, rel_tol=1e-5)
-                and isclose(probe[7], cscene.photon_adaptive_max_scale, rel_tol=1e-5)
-                and probe[15] == cscene.photon_caustics_count
-                and probe[17] == cscene.photon_caustics_update_interval
-                and probe[18] == (sample_limit or (1 << 24))):
-            probes.append(probe)
-    return max(probes, key=lambda p: p[14], default=None)
-
-
-def _photon_hint_values(scene, probe, tr, memory_limit=None):
-    from math import ceil, log, log10, sqrt
-
-    cscene = scene.cycles
-    values = {"Probe status": tr("Waiting for IPR data")}
-    if probe is None:
-        return values
-    (maps, emitted, stored, sampled, isolated, helped, radius, scale,
-     in_frame, subpixel, radius_limited, pixel_scale_sum, volume, device_maps, completed, requested,
-     capacity, interval, sample_limit, has_volumes, deposit_cv, max_emission, all_emitted, all_stored) = probe
-
-    def length(value):
-        units = scene.unit_settings
-        if units.system == 'NONE':
-            return f"{value:.4g}"
-        return bpy.utils.units.to_string(units.system, 'LENGTH', value * units.scale_length, precision=4)
-
-    budget = (sample_limit + interval - 1) // interval
-    independent, configured_limit = _photon_ipr_budget(cscene)
-    unlimited = configured_limit == 0
-    values.update({
-        "Probe status": tr("Collecting observations") if maps < 3 else tr("Sampling"),
-        "Probed rounds / device maps": f"{maps:,} / {device_maps:,}",
-        "IPR sample budget": tr("Independent photon samples" if independent else "Shared viewport samples"),
-        "Camera samples per emission round": f"{interval:,}",
-        "Emitted per device / round": f"{emitted / device_maps:,.0f}",
-        "Surface deposits / round": f"{(stored - volume) / device_maps:,.0f}",
-        "Volume deposits / round": f"{volume / device_maps:,.0f}",
-        "Emission rounds / budget": f"{completed:,} / " + ("∞" if unlimited else f"{budget:,}"),
-    })
-    if all_emitted:
-        values["Stored / attempted (all devices)"] = (
-            f"{all_stored:,} / {all_emitted:,} ({100 * all_stored / all_emitted:.1f}%)")
-    if sampled:
-        values["Isolated / tested"] = f"{isolated:,} / {sampled:,} ({100 * isolated / sampled:.0f}%)"
-    if in_frame:
-        values["Subpixel / in-frame isolated"] = f"{subpixel:,} / {in_frame:,}"
-    if isolated:
-        values["Helped by widening / isolated"] = f"{helped:,} / {isolated:,}"
-    if maps >= 4 and deposit_cv >= 0:
-        values["Deposit count variation"] = f"{100 * deposit_cv:.0f}%"
-
-    if maps < 3:
-        return values
-    if not all_stored:
-        values["Probe status"] = tr("Check light and caster")
-        return values
-
-    surface_tested = (cscene.use_photon_adaptive_radius and
-                      cscene.photon_reconstruction_method == 'ELLIPSE_COVERAGE' and
-                      scale > 1 and sampled >= 64)
-    sparse = surface_tested and isolated > sampled / 2 + sqrt(sampled)
-    radius_first = False
-    if surface_tested:
-        values["Coverage evidence"] = tr("Sampled surface overlap")
-    else:
-        values["Coverage evidence"] = tr("Deposit counts only")
-    if has_volumes and not surface_tested:
-        values["Probe status"] = tr("Check beam coverage") if volume else tr("No volume hits yet")
-    elif surface_tested:
-        if sparse:
-            values["Probe status"] = tr("Sparse surface coverage")
-            if in_frame >= 64 and subpixel > in_frame / 2 + sqrt(in_frame):
-                if radius_limited > subpixel / 2 + sqrt(subpixel):
-                    values["Suggested gather radius"] = length(radius * pixel_scale_sum / (16 * radius_limited))
-                    radius_first = True
-            elif helped > isolated / 2 + sqrt(isolated):
-                values["Suggested gather radius"] = f"{length(radius * sqrt(scale))} – {length(radius * scale)}"
-                radius_first = True
-        elif isolated < sampled / 2 - sqrt(sampled):
-            values["Probe status"] = tr("Surface kernels overlap")
-            values["Suggested gather radius"] = length(radius)
-        else:
-            values["Probe status"] = tr("Mixed surface coverage")
-
-    limit = min(max_emission, memory_limit) if memory_limit is not None else max_emission
-    if memory_limit is not None and requested >= memory_limit:
-        values["Suggested photons / round"] = tr("At suggested memory limit")
-    elif capacity < requested or requested >= limit:
-        values["Suggested photons / round"] = tr("At capacity")
-    elif radius_first:
-        values["Suggested photons / round"] = f"{requested:,}"
-    elif sparse:
-        # A two-sigma Wilson lower bound tempers small or near-unanimous samples.
-        # The sparse check above is the matching score test against p = 0.5.
-        fraction = isolated / sampled
-        lower = ((fraction + 2 / sampled
-                  - 2 * sqrt((fraction * (1 - fraction) + 1 / sampled) / sampled))
-                 / (1 + 4 / sampled))
-        # Treat weak overlap as a proxy for an empty Poisson neighborhood:
-        # at fixed radius, a k-fold increase in density would leave p**k isolated.
-        growth = log(2) / max(-log(lower), log(2) / 3)
-        trial = min(requested * growth, limit)
-        step = 10 ** max(0, int(log10(trial)) - 1)
-        suggested = int(trial // step) * step
-        if suggested > requested:
-            values["Suggested photons / round"] = f"{suggested:,}"
-
-    # Use the observed per-map deposit-count CV as a proxy for relative error
-    # of the mean count. It cannot measure pixel noise or volume beam coverage.
-    if not unlimited and completed >= budget and maps >= 8 and deposit_cv >= 0:
-        estimate = ceil((deposit_cv / 0.05) ** 2)
-        if estimate <= budget:
-            values["Rounds / samples (5% count RSE)"] = tr("Deposit counts stable at current budget")
-        elif sample_limit >= 1 << 24:
-            values["Rounds / samples (5% count RSE)"] = tr("At capacity")
-        else:
-            samples = min(1 << 24, estimate * interval)
-            values["Rounds / samples (5% count RSE)"] = f"{ceil(samples / interval):,} / {samples:,}"
-    return values
-
-
-def draw_photon_size_hint(context, layout, memory_limit=None):
-    from bpy.app.translations import pgettext_iface
-
-    header, body = layout.panel("cycles_photon_sampling_advice", default_closed=True)
-    header.label(text="Photon Settings Advice", text_ctxt=photon_caustics_context)
-    if body is None:
-        return
-    tr = lambda text: pgettext_iface(text, photon_caustics_context)
-    if memory_limit is not None:
-        body.label_multiline(
-            text="The estimate uses 25% of the smallest enabled GPU's total memory and assumes all photons "
-                 "are stored. It includes hash tables and batch storage. Caustics or LPE passes reserve "
-                 "one extra receiver crossing per path in this estimate. Complex scenes or repeated "
-                 "crossings may need a lower count.", text_ctxt=photon_caustics_context)
-    values = _photon_hint_values(context.scene, _photon_size_probe(context), tr, memory_limit)
-    # Keep the same rows before the first probe, during IPR and after it stops.
-    for label in (
-        "Probe status", "Coverage evidence", "IPR sample budget", "Camera samples per emission round",
-        "Emission rounds / budget", "Probed rounds / device maps", "Stored / attempted (all devices)",
-        "Emitted per device / round", "Surface deposits / round", "Volume deposits / round", "Isolated / tested",
-        "Subpixel / in-frame isolated", "Helped by widening / isolated", "Deposit count variation",
-        "Suggested gather radius", "Suggested photons / round",
-        "Rounds / samples (5% count RSE)",
-    ):
-        split = body.split(factor=0.54)
-        split.label(text=label, text_ctxt=photon_caustics_context)
-        split.label(text=values.get(label, "—"), translate=False)
-
-    title, help_body = body.panel("cycles_photon_count_estimate", default_closed=True)
-    title.label(text="How the photon count is estimated", text_ctxt=photon_caustics_context)
-    if help_body is not None:
-        help_body.label_multiline(
-            text="An isolated deposit has fewer than 1.75 effective overlapping kernels. "
-                 "It can still have neighbors. With the scene and radius held fixed, a local "
-                 "Poisson approximation estimates a trial count aiming for half the tested "
-                 "deposits to be isolated.", text_ctxt=photon_caustics_context)
-        help_body.label_multiline(
-            text="The trial uses a conservative lower estimate of the isolated fraction. "
-                 "It is limited to three times the current count and the device capacity. "
-                 "This estimates surface coverage. Evaluate image noise separately.",
-            text_ctxt=photon_caustics_context)
-
-
-class CYCLES_RENDER_PT_photon_footprint(CyclesButtonsPanel, Panel):
-    bl_label = "Photon Behavior"
-    bl_translation_context = photon_caustics_context
-    bl_parent_id = "CYCLES_RENDER_PT_light_paths_caustics"
-
-    def draw_header_preset(self, context):
-        CYCLES_PT_photon_presets.draw_panel_header(self.layout)
-
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON'
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        layout.active = photon_caustics_unavailable_reason(context) is None
-        cscene = context.scene.cycles
-        differential = cscene.photon_caustics_footprint == 'DIFFERENTIAL'
-        col = layout.column(align=True)
-        col.prop(cscene, "photon_caustics_footprint")
-        if cscene.photon_caustics_footprint == 'GAUSSIAN_SURFACE_DENSITY':
-            col.prop(cscene, "gaussian_surface_support")
-            col.prop(cscene, "gaussian_surface_neighbors")
-            col.prop(cscene, "caustics_volume_spread")
-            col.prop(context.view_layer.cycles, "use_pass_gaussian_surface")
-            return
-        if differential:
-            col.prop(cscene, "use_photon_spectral_differentials")
-        col.prop(cscene, "photon_caustics_radius")
-        col.prop(cscene, "caustics_volume_spread")
-        if differential:
-            col.prop(cscene, "photon_caustics_min_radius")
-        col.prop(cscene, "photon_caustics_roughness_spread")
-        col.prop(cscene, "photon_caustics_gather_max")
-        layout.separator()
-        col = layout.column(align=True)
-        row = col.row()
-        row.active = not differential
-        row.prop(cscene, "photon_caustics_scatter")
-        if differential:
-            col.prop(cscene, "photon_caustics_differential_scatter")
-        layout.separator()
-        col = layout.column(align=True)
-        col.prop(cscene, "photon_caustics_noise_strength")
-        if differential:
-            col.prop(cscene, "photon_caustics_ellipse_noise_strength")
-
-
-class CYCLES_RENDER_PT_photon_adaptive_reconstruction(CyclesButtonsPanel, Panel):
-    bl_label = "Adaptive Photon Reconstruction"
-    bl_translation_context = photon_caustics_context
-    bl_parent_id = "CYCLES_RENDER_PT_photon_footprint"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    @classmethod
-    def poll(cls, context):
-        return (super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON' and
-                context.scene.cycles.photon_caustics_footprint != 'GAUSSIAN_SURFACE_DENSITY')
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        layout.active = photon_caustics_unavailable_reason(context) is None
-        cscene = context.scene.cycles
-        layout.prop(cscene, "use_photon_adaptive_radius")
-        if cscene.use_photon_adaptive_radius:
-            col = layout.column(align=True)
-            col.prop(cscene, "photon_reconstruction_method")
-            col.prop(cscene, "photon_adaptive_neighbors")
-            col.prop(cscene, "photon_adaptive_max_scale")
-            col = layout.column()
-            col.active = cscene.photon_adaptive_max_scale > 1
-            col.prop(cscene, "photon_reconstruction_pilot_scale")
-            if cscene.photon_reconstruction_method == 'ELLIPSE_COVERAGE':
-                cell_row = col.row()
-                cell_row.active = cscene.photon_reconstruction_pilot_scale > 1
-                cell_row.prop(cscene, "use_photon_cell_statistics")
-                neural_row = col.row()
-                neural_row.active = cell_row.active and cscene.use_photon_cell_statistics
-                neural_row.prop(cscene, "use_photon_neural_bandwidth")
-                col.prop(cscene, "use_photon_neighbor_selection")
-                if cscene.use_photon_neighbor_selection:
-                    col.prop(cscene, "photon_neighbor_samples")
-            if cscene.photon_reconstruction_method != 'LEGACY':
-                col.prop(cscene, "use_photon_beam_continuity")
-            col.prop(cscene, "photon_reconstruction_filter")
-            if (cscene.photon_reconstruction_filter in {'NORMAL', 'PATH_NORMAL'} or
-                    (cscene.photon_reconstruction_method != 'LEGACY' and cscene.use_photon_beam_continuity)):
-                col.prop(cscene, "photon_reconstruction_normal_angle")
-            layout.separator()
-            layout.prop(cscene, "use_photon_gradient_guard")
-            row = layout.row()
-            row.active = cscene.use_photon_gradient_guard
-            row.prop(cscene, "photon_gradient_strength")
-            if getattr(self, "bl_category", "") != 'QCycles':
-                return
-            if (cscene.photon_reconstruction_method == 'ELLIPSE_COVERAGE' and
-                    cscene.use_photon_cell_statistics and cscene.photon_adaptive_max_scale > 1 and
-                    cscene.photon_reconstruction_pilot_scale > 1):
-                layout.label(text="Cell statistics and adaptive queries per emission round",
-                             text_ctxt=photon_caustics_context, icon='INFO')
-            else:
-                layout.label(text="One neighborhood pass per emission round", text_ctxt=photon_caustics_context, icon='INFO')
-
-
-class CYCLES_RENDER_PT_photon_guiding(CyclesButtonsPanel, Panel):
-    bl_label = "Photon Guiding"
-    bl_translation_context = photon_caustics_context
-    bl_parent_id = "CYCLES_RENDER_PT_light_paths_caustics"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and context.scene.cycles.caustics_method == 'PHOTON'
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        layout.active = photon_caustics_unavailable_reason(context) is None
-        cscene = context.scene.cycles
-        layout.prop(cscene, "use_photon_guiding")
-        layout.prop(cscene, "use_photon_area_guiding")
-        if getattr(self, "bl_category", "") != 'QCycles':
-            return
-        if cscene.use_photon_guiding:
-            layout.label(text="Guides Area, Sun and zero-radius Point/Spot", text_ctxt=photon_caustics_context, icon='INFO')
-        if cscene.use_photon_area_guiding:
-            layout.label(text="Learns textured emission and visible contribution", text_ctxt=photon_caustics_context, icon='INFO')
-        if cscene.use_photon_guiding or cscene.use_photon_area_guiding:
-            layout.label(text="Zero Spread uses position guiding only", text_ctxt=photon_caustics_context)
 
 
 class CYCLES_RENDER_PT_light_paths_fast_gi(CyclesButtonsPanel, Panel):
@@ -1661,8 +751,6 @@ class CYCLES_RENDER_PT_motion_blur(CyclesButtonsPanel, Panel):
         col = layout.column()
         col.prop(rd, "motion_blur_position", text="Position")
         col.prop(rd, "motion_blur_shutter")
-        col.prop(cscene, "use_relative_motion_blur")
-        col.prop(cscene, "use_photon_motion_blur_correction")
         col.separator()
         col.prop(cscene, "rolling_shutter_type", text="Rolling Shutter")
         sub = col.column()
@@ -1760,11 +848,6 @@ class CYCLES_RENDER_PT_film_pixel_filter(CyclesButtonsPanel, Panel):
             col.prop(cscene, "filter_width", text="Width")
 
 
-# REMOVED: CYCLES_RENDER_PT_film_deep_output panel
-# Deep output is only available with DEEP_EXR format, which auto-enables it.
-# No separate UI panel needed.
-
-
 class CYCLES_RENDER_PT_performance(CyclesButtonsPanel, Panel):
     bl_label = "Performance"
     bl_options = {'DEFAULT_CLOSED'}
@@ -1807,49 +890,6 @@ class CYCLES_RENDER_PT_performance_threads(CyclesButtonsPanel, Panel):
         sub.prop(rd, "threads")
 
 
-def draw_photon_cache_settings(layout, scene):
-    cscene = scene.cycles
-    if cscene.caustics_method not in {'PHOTON', 'LIGHT_TRACING'}:
-        return
-    deep = photon_caustics_uses_deep_output(scene)
-    filtering = cscene.caustics_method == 'PHOTON' and not deep and cscene.use_photon_denoising
-    reconstruct = final_dlss_active(scene)
-    dlss = reconstruct and not filtering
-    tiled = cscene.use_auto_tile and not reconstruct and not deep
-    separate = not dlss and not deep and (cscene.photon_caustics_separate_sampling or tiled or filtering)
-    order = layout.row()
-    prop = "ui_dlss_order" if dlss else "photon_cache_order"
-    if cscene.caustics_method == 'LIGHT_TRACING':
-        order.enabled = not dlss and not deep
-        order.prop(cscene, prop)
-        return
-
-    order.enabled = separate
-    order.prop(cscene, prop, text="Photon Render Order", text_ctxt=photon_caustics_context)
-    cache = layout.row()
-    cache.enabled = separate and not filtering and not tiled and cscene.photon_cache_order != 'SIMULTANEOUS'
-    prop = "ui_dlss_cache" if dlss else "ui_tiled_separate" if tiled or filtering else "use_photon_cache"
-    cache.prop(cscene, prop, text="Use Photon Cache", text_ctxt=photon_caustics_context)
-    layout.separator()
-    denoise = layout.column(align=True)
-    denoise.enabled = not deep
-    denoise.prop(cscene, "use_photon_denoising")
-    options = denoise.column(align=True)
-    options.enabled = filtering
-    options.prop(cscene, "photon_denoising_method")
-    if cscene.photon_denoising_method in {'RGB', 'OPTIX'}:
-        options.prop(cscene, "photon_denoising_strength", slider=True)
-    options.prop(cscene, "use_photon_pass_denoising")
-    if not dlss and not deep:
-        if filtering or tiled:
-            layout.label_multiline(text="Tiling or photon denoising requires a full photon image. "
-                                        "Choose before or after scene sampling.",
-                                   text_ctxt=photon_caustics_context, icon='INFO')
-        elif not separate:
-            layout.label_multiline(text="Enable Separate Photon Sampling to choose the render order.",
-                                   text_ctxt=photon_caustics_context, icon='INFO')
-
-
 class CYCLES_RENDER_PT_performance_memory(CyclesButtonsPanel, Panel):
     bl_label = "Memory"
     bl_parent_id = "CYCLES_RENDER_PT_performance"
@@ -1862,26 +902,7 @@ class CYCLES_RENDER_PT_performance_memory(CyclesButtonsPanel, Panel):
         scene = context.scene
         cscene = scene.cycles
 
-        if use_vcm(scene, context.view_layer):
-            layout.label(text="VCM accumulates light paths across the full frame", icon='INFO')
-            return
-        dlss = final_dlss_active(scene)
-        tiling = layout.column()
-        tiling.enabled = not dlss
-        tiling.prop(cscene, "ui_dlss_tiling" if dlss else "use_auto_tile",
-                    text="Use Tiling", text_ctxt=photon_caustics_context)
-        tiles = tiling.row()
-        tiles.enabled = cscene.use_auto_tile and not dlss
-        tiles.prop(cscene, "ui_dlss_tile_size" if dlss else "tile_size")
-        if dlss and cscene.use_auto_tile:
-            layout.label_multiline(text="DLSS renders the full frame. Tiling is temporarily disabled", icon='ERROR')
-        if cscene.caustics_method == 'LIGHT_TRACING':
-            draw_photon_cache_settings(layout, scene)
-        layout.prop(cscene, "deep_simple_mode")
-        layout.prop(cscene, "deep_tile_budget_mb")
-        if (cscene.deep_simple_mode and cscene.caustics_method == 'PHOTON' and
-                photon_caustics_uses_deep_output(scene)):
-            layout.prop(cscene, "deep_photon_samples")
+        layout.prop(cscene, "tile_size")
 
 
 class CYCLES_RENDER_PT_performance_texture_cache(CyclesButtonsPanel, Panel):
@@ -2039,8 +1060,7 @@ class CYCLES_RENDER_PT_passes(CyclesButtonsPanel, Panel):
     bl_context = "view_layer"
 
     def draw(self, context):
-        if use_vcm(context.scene, context.view_layer):
-            self.layout.label(text="Available VCM passes are shown below", icon='INFO')
+        pass
 
 
 class CYCLES_RENDER_PT_passes_data(CyclesButtonsPanel, Panel):
@@ -2057,10 +1077,6 @@ class CYCLES_RENDER_PT_passes_data(CyclesButtonsPanel, Panel):
         rd = scene.render
         view_layer = context.view_layer
         cycles_view_layer = view_layer.cycles
-
-        if use_vcm(scene, view_layer):
-            layout.prop(cycles_view_layer, "pass_debug_sample_count", text="Sample Count")
-            return
 
         col = layout.column(heading="Include", align=True)
         col.prop(view_layer, "use_pass_combined")
@@ -2113,10 +1129,6 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
     bl_parent_id = "CYCLES_RENDER_PT_passes"
 
     def draw(self, context):
-        if use_vcm(context.scene, context.view_layer):
-            self.layout.prop(context.view_layer, "use_pass_emit")
-            self.layout.prop(context.view_layer, "use_pass_environment")
-            return
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
@@ -2128,11 +1140,6 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
         col.prop(view_layer, "use_pass_diffuse_direct", text="Direct")
         col.prop(view_layer, "use_pass_diffuse_indirect", text="Indirect")
         col.prop(view_layer, "use_pass_diffuse_color", text="Color")
-
-        col = layout.column(heading="SSS", align=True)
-        col.prop(view_layer, "use_pass_subsurface_direct", text="Direct")
-        col.prop(view_layer, "use_pass_subsurface_indirect", text="Indirect")
-        col.prop(view_layer, "use_pass_subsurface_color", text="Color")
 
         col = layout.column(heading="Glossy", align=True)
         col.prop(view_layer, "use_pass_glossy_direct", text="Direct")
@@ -2156,10 +1163,6 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
             col.prop(cycles_view_layer, "use_pass_volume_majorant", text="Majorant")
 
         col = layout.column(heading="Other", align=True)
-        col.prop(cycles_view_layer, "use_pass_caustics")
-        if (context.scene.cycles.caustics_method == 'PHOTON' and
-                context.scene.cycles.photon_caustics_footprint == 'GAUSSIAN_SURFACE_DENSITY'):
-            col.prop(cycles_view_layer, "use_pass_gaussian_surface")
         col.prop(view_layer, "use_pass_emit", text="Emission")
         col.prop(view_layer, "use_pass_environment")
         col.prop(view_layer, "use_pass_ambient_occlusion", text="Ambient Occlusion")
@@ -2171,60 +1174,17 @@ class CYCLES_RENDER_PT_passes_crypto(CyclesButtonsPanel, ViewLayerCryptomattePan
     bl_context = "view_layer"
     bl_parent_id = "CYCLES_RENDER_PT_passes"
 
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and not use_vcm(context.scene, context.view_layer)
-
-
 
 class CYCLES_RENDER_PT_passes_aov(CyclesButtonsPanel, ViewLayerAOVPanelHelper, Panel):
     bl_label = "Shader AOV"
     bl_context = "view_layer"
     bl_parent_id = "CYCLES_RENDER_PT_passes"
 
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and not use_vcm(context.scene, context.view_layer)
-
-
 
 class CYCLES_RENDER_PT_passes_lightgroups(CyclesButtonsPanel, ViewLayerLightgroupsPanelHelper, Panel):
     bl_label = "Light Groups"
     bl_context = "view_layer"
     bl_parent_id = "CYCLES_RENDER_PT_passes"
-
-
-class CYCLES_RENDER_PT_passes_lightgroups_light_pass_aovs(CyclesButtonsPanel, Panel):
-    bl_label = "Light Pass AOVs"
-    bl_context = "view_layer"
-    bl_parent_id = "CYCLES_RENDER_PT_passes_lightgroups"
-
-    bl_options = {'DEFAULT_CLOSED'}
-
-    @classmethod
-    def poll(cls, context):
-        return (super().poll(context) and context.view_layer.active_lightgroup is not None and
-                not use_vcm(context.scene, context.view_layer))
-
-    def draw(self, context):
-        group = context.view_layer.active_lightgroup
-        layout = self.layout
-        layout.use_property_decorate = False
-        layout.label(text=group.name, translate=False, icon='LIGHT_DATA')
-        lobes = ("Diffuse", "Glossy", "Transmission", "Subsurface", "Volume")
-        table = layout.split(factor=0.30)
-        labels = table.column(align=True)
-        labels.label(text="")
-        for lobe in lobes:
-            labels.label(text=lobe)
-        columns = table.row(align=True)
-        for component in ("All", "Combined", "Direct", "Indirect"):
-            col = columns.column(align=True)
-            col.alignment = 'CENTER'
-            col.label(text=component)
-            for lobe in lobes:
-                col.prop(group, f"use_pass_{lobe.lower()}_{component.lower()}", text="")
-        layout.prop(group, "use_pass_photon")
 
 
 class CYCLES_PT_post_processing(CyclesButtonsPanel, Panel):
@@ -2484,30 +1444,7 @@ class CYCLES_OBJECT_PT_shading_caustics(CyclesButtonsPanel, Panel):
         ob = context.object
         cob = ob.cycles
         col.prop(cob, "is_caustics_caster")
-        if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
-            sub = col.column()
-            sub.active = cob.is_caustics_caster
-            sub.prop(cob, "photon_caustics_geometry_normal")
-            sub.prop(cob, "photon_caustics_zero_roughness")
-        else:
-            col.prop(cob, "is_caustics_receiver")
-
-
-class CYCLES_OBJECT_PT_nested_dielectric(CyclesButtonsPanel, Panel):
-    bl_label = "Nested Dielectric"
-    bl_parent_id = "OBJECT_PT_shading"
-    bl_context = "object"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    @classmethod
-    def poll(cls, context):
-        return CyclesButtonsPanel.poll(context) and context.object.type in {
-            'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'CURVES', 'POINTCLOUD', 'VOLUME', 'EMPTY'}
-
-    def draw(self, context):
-        self.layout.use_property_split = True
-        self.layout.use_property_decorate = False
-        self.layout.prop(context.object.cycles, "use_nested_dielectric")
+        col.prop(cob, "is_caustics_receiver")
 
 
 class CYCLES_OBJECT_PT_lightgroup(CyclesButtonsPanel, Panel):
@@ -2588,9 +1525,6 @@ class CYCLES_OBJECT_PT_visibility_ray_visibility(CyclesButtonsPanel, Panel):
         col.prop(ob, "visible_transmission", text="Transmission")
         col.prop(ob, "visible_volume_scatter", text="Volume Scatter")
 
-        if ob.type == 'LIGHT' and scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
-            col.prop(ob.cycles, "visible_photon")
-
         if ob.type != 'LIGHT':
             sub = col.column()
             sub.prop(ob, "visible_shadow", text="Shadow")
@@ -2667,16 +1601,6 @@ class CYCLES_LIGHT_PT_preview(CyclesButtonsPanel, Panel):
         self.layout.template_preview(context.light)
 
 
-def draw_negative_caustic_light_notice(layout, light, scene):
-    if (light.energy < 0 and light.cycles.is_caustics_light and
-            scene.cycles.caustics_method == 'PHOTON' and
-            not (light.type == 'AREA' and light.cycles.is_portal)):
-        layout.label_multiline(
-            text="Negative power subtracts photon caustics on paths without dispersion. "
-                 "Paths with dispersion contribute zero from this light.",
-            text_ctxt=photon_caustics_context, icon='INFO')
-
-
 class CYCLES_LIGHT_PT_light(CyclesButtonsPanel, Panel):
     bl_label = "Light"
     bl_context = "data"
@@ -2725,7 +1649,6 @@ class CYCLES_LIGHT_PT_light(CyclesButtonsPanel, Panel):
 
         col = layout.column()
         col.prop(light, "energy")
-        draw_negative_caustic_light_notice(col, light, context.scene)
         col.prop(light, "exposure")
         col.prop(light, "normalize")
 
@@ -2774,16 +1697,8 @@ class CYCLES_LIGHT_PT_settings(CyclesButtonsPanel, Panel):
         sub = col.column(align=True)
         sub.active = not (light.type == 'AREA' and clamp.is_portal)
         sub.prop(light, "use_shadow", text="Cast Shadow")
-        sub.prop(light, "shadow_color", text="Shadow Color")
         sub.prop(clamp, "use_multiple_importance_sampling", text="Multiple Importance")
         sub.prop(clamp, "is_caustics_light", text="Shadow Caustics")
-        draw_negative_caustic_light_notice(col, light, context.scene)
-        if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
-            photon = col.column(align=True)
-            photon.active = clamp.is_caustics_light and not (light.type == 'AREA' and clamp.is_portal)
-            photon.prop(clamp, "photon_strength")
-            if context.scene.cycles.caustics_method == 'PHOTON':
-                photon.prop(clamp, "photon_radius_scale")
 
         if light.type == 'AREA':
             col.prop(clamp, "is_portal", text="Portal")
@@ -2936,8 +1851,6 @@ class CYCLES_WORLD_PT_ray_visibility(CyclesButtonsPanel, Panel):
         col.prop(visibility, "glossy")
         col.prop(visibility, "transmission")
         col.prop(visibility, "scatter")
-        if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
-            col.prop(world.cycles, "visible_photon")
 
 
 class CYCLES_WORLD_PT_settings(CyclesButtonsPanel, Panel):
@@ -2985,31 +1898,6 @@ class CYCLES_WORLD_PT_settings_surface(CyclesButtonsPanel, Panel):
         sub.prop(cworld, "max_bounces")
         sub.prop(cworld, "is_caustics_light", text="Shadow Caustics")
         sub.prop(cworld, "use_shadows", text="Cast Shadow")
-        shadow_col = sub.column()
-        shadow_col.active = cworld.use_shadows
-        shadow_col.prop(cworld, "shadow_color", text="Shadow Color")
-
-
-class CYCLES_WORLD_PT_photon_source(CyclesButtonsPanel, Panel):
-    bl_label = "HDR Photon Source"
-    bl_parent_id = "CYCLES_WORLD_PT_settings_surface"
-    bl_context = "world"
-
-    @classmethod
-    def poll(cls, context):
-        return (context.world and CyclesButtonsPanel.poll(context) and
-                context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'})
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        cworld = context.world.cycles
-        layout.active = (cworld.is_caustics_light and cworld.visible_photon and
-                         cworld.sampling_method != 'NONE')
-        layout.prop(cworld, "photon_sun_threshold")
-        layout.prop(cworld, "photon_sun_radius_scale")
-        layout.prop(cworld, "show_photon_sun")
 
 
 class CYCLES_WORLD_PT_settings_volume(CyclesButtonsPanel, Panel):
@@ -3186,56 +2074,6 @@ class CYCLES_MATERIAL_PT_settings_surface(CyclesButtonsPanel, Panel):
         col.prop(cmat, "emission_sampling")
         col.prop(mat, "use_transparent_shadow")
         col.prop(cmat, "use_bump_map_correction")
-        col.prop(cmat, "use_disney_glossy_terminator")
-
-    def draw(self, context):
-        self.draw_shared(self, context.material)
-
-
-class CYCLES_MATERIAL_PT_settings_caustics(CyclesButtonsPanel, Panel):
-    bl_label = "Caustics"
-    bl_parent_id = "CYCLES_MATERIAL_PT_settings"
-    bl_context = "material"
-
-    @staticmethod
-    def draw_shared(self, mat):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        col = layout.column(align=True)
-        col.prop(mat.cycles, "caustics_reflective", text="Reflective")
-        col.prop(mat.cycles, "caustics_refractive", text="Refractive")
-        col.prop(mat.cycles, "photon_caustics_geometry_normal")
-        col.prop(mat.cycles, "photon_caustics_zero_roughness")
-
-    def draw(self, context):
-        self.draw_shared(self, context.material)
-
-
-class CYCLES_MATERIAL_PT_settings_nested_dielectric(CyclesButtonsPanel, Panel):
-    bl_label = "Nested Dielectric"
-    bl_parent_id = "CYCLES_MATERIAL_PT_settings"
-    bl_context = "material"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    @staticmethod
-    def draw_shared(self, mat):
-        self.layout.use_property_decorate = False
-        enabled = mat.cycles.nested_dielectric_priority > 0
-        row = self.layout.split(factor=0.4)
-        label = row.row()
-        label.alignment = 'RIGHT'
-        label.active = enabled
-        label.label(text="Medium Priority")
-        # Zero is the enable control itself; keep the number editable.
-        row.prop(mat.cycles, "nested_dielectric_priority", text="")
-        row = self.layout.row()
-        row.active = enabled
-        row.prop(mat.cycles, "use_nested_dielectric_union")
-        if not enabled:
-            status = self.layout.row()
-            status.active = False
-            status.label(text="Disabled (Priority 0)")
 
     def draw(self, context):
         self.draw_shared(self, context.material)
@@ -3625,22 +2463,7 @@ class CYCLES_VIEW3D_PT_shading_render_pass(CyclesShadingButtonsPanel, Panel):
         shading = context.space_data.shading
 
         layout = self.layout
-        if use_vcm(context.scene, context.view_layer):
-            layout.label(text="Combined")
-        else:
-            layout.prop(shading.cycles, "display_pass", text="")
-
-
-class CYCLES_VIEW3D_PT_lpe_preview_overlay(CyclesShadingButtonsPanel, Panel):
-    bl_label = "LPE Preview Overlay"
-
-    @classmethod
-    def poll(cls, context):
-        return (super().poll(context) and context.view_layer.lpe_node_tree is not None and
-                not use_vcm(context.scene, context.view_layer))
-
-    def draw(self, context):
-        self.layout.prop(context.space_data.shading.cycles, "lpe_overlay", text="")
+        layout.prop(shading.cycles, "render_pass", text="")
 
 
 class CYCLES_VIEW3D_PT_shading_debug(CyclesDebugButtonsPanel,
@@ -3723,9 +2546,11 @@ def draw_device(self, context):
         cscene = scene.cycles
 
         col = layout.column()
+        col.active = show_device_active(context)
         col.prop(cscene, "device")
 
-        if not use_vcm(scene, context.view_layer) and engine.with_osl() and (
+        from . import engine
+        if engine.with_osl() and (
             use_cpu(context) or (
                 use_optix(context) and (
                 engine.osl_version()[1] >= 13 or engine.osl_version()[0] > 1))):
@@ -3764,7 +2589,6 @@ classes = (
     CYCLES_PT_sampling_presets,
     CYCLES_PT_viewport_sampling_presets,
     CYCLES_PT_integrator_presets,
-    CYCLES_PT_photon_presets,
     CYCLES_PT_performance_presets,
     CYCLES_RENDER_PT_sampling,
     CYCLES_RENDER_PT_sampling_viewport,
@@ -3772,22 +2596,14 @@ classes = (
     CYCLES_RENDER_PT_sampling_render,
     CYCLES_RENDER_PT_sampling_render_denoise,
     CYCLES_RENDER_PT_sampling_path_guiding,
-    CYCLES_RENDER_PT_sampling_gpu_guiding,
     CYCLES_RENDER_PT_sampling_path_guiding_debug,
     CYCLES_RENDER_PT_sampling_lights,
     CYCLES_RENDER_PT_sampling_advanced,
     CYCLES_RENDER_PT_sampling_advanced_sample_subset,
     CYCLES_RENDER_PT_light_paths,
-    CYCLES_RENDER_PT_light_paths_integrator,
     CYCLES_RENDER_PT_light_paths_max_bounces,
     CYCLES_RENDER_PT_light_paths_clamping,
-    CYCLES_MT_caustics_method,
     CYCLES_RENDER_PT_light_paths_caustics,
-    CYCLES_RENDER_PT_photon_sampling,
-    CYCLES_RENDER_PT_photon_schedule,
-    CYCLES_RENDER_PT_photon_footprint,
-    CYCLES_RENDER_PT_photon_adaptive_reconstruction,
-    CYCLES_RENDER_PT_photon_guiding,
     CYCLES_RENDER_PT_light_paths_fast_gi,
     CYCLES_RENDER_PT_volumes,
     CYCLES_RENDER_PT_subdivision,
@@ -3800,7 +2616,6 @@ classes = (
     CYCLES_VIEW3D_PT_simplify_greasepencil,
     CYCLES_VIEW3D_PT_shading_lighting,
     CYCLES_VIEW3D_PT_shading_render_pass,
-    CYCLES_VIEW3D_PT_lpe_preview_overlay,
     CYCLES_VIEW3D_PT_shading_debug,
     CYCLES_RENDER_PT_motion_blur,
     CYCLES_RENDER_PT_motion_blur_curve,
@@ -3822,7 +2637,6 @@ classes = (
     CYCLES_RENDER_PT_passes_crypto,
     CYCLES_RENDER_PT_passes_aov,
     CYCLES_RENDER_PT_passes_lightgroups,
-    CYCLES_RENDER_PT_passes_lightgroups_light_pass_aovs,
     CYCLES_RENDER_PT_filter,
     CYCLES_PT_post_processing,
     CYCLES_CAMERA_PT_dof,
@@ -3832,7 +2646,6 @@ classes = (
     CYCLES_OBJECT_PT_motion_blur,
     CYCLES_OBJECT_PT_shading_gi_approximation,
     CYCLES_OBJECT_PT_shading_caustics,
-    CYCLES_OBJECT_PT_nested_dielectric,
     CYCLES_OBJECT_PT_lightgroup,
     CYCLES_OBJECT_PT_visibility,
     CYCLES_OBJECT_PT_visibility_ray_visibility,
@@ -3849,7 +2662,6 @@ classes = (
     CYCLES_WORLD_PT_ray_visibility,
     CYCLES_WORLD_PT_settings,
     CYCLES_WORLD_PT_settings_surface,
-    CYCLES_WORLD_PT_photon_source,
     CYCLES_WORLD_PT_settings_volume,
     CYCLES_WORLD_PT_settings_light_group,
     CYCLES_MATERIAL_PT_preview,
@@ -3858,8 +2670,6 @@ classes = (
     CYCLES_MATERIAL_PT_displacement,
     CYCLES_MATERIAL_PT_settings,
     CYCLES_MATERIAL_PT_settings_surface,
-    CYCLES_MATERIAL_PT_settings_caustics,
-    CYCLES_MATERIAL_PT_settings_nested_dielectric,
     CYCLES_MATERIAL_PT_settings_volume,
     CYCLES_RENDER_PT_bake,
     CYCLES_RENDER_PT_bake_influence,
@@ -3869,8 +2679,6 @@ classes = (
     CYCLES_RENDER_PT_debug,
     node_panel(CYCLES_MATERIAL_PT_settings),
     node_panel(CYCLES_MATERIAL_PT_settings_surface),
-    node_panel(CYCLES_MATERIAL_PT_settings_caustics),
-    node_panel(CYCLES_MATERIAL_PT_settings_nested_dielectric),
     node_panel(CYCLES_MATERIAL_PT_settings_volume),
     node_panel(CYCLES_WORLD_PT_ray_visibility),
     node_panel(CYCLES_WORLD_PT_settings),

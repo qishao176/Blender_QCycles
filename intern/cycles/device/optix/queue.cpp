@@ -6,8 +6,6 @@
 
 #  include "device/optix/queue.h"
 #  include "device/optix/device_impl.h"
-#  include "util/log.h"
-#  include <cstdlib>
 
 #  define __KERNEL_OPTIX__
 #  include "kernel/device/optix/globals.h"
@@ -77,25 +75,10 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
         cuMemcpyHtoDAsync(launch_params_ptr + offset, args.values[arg], size, cuda_stream_));
   };
 
-  /* The OptiX launch width is exact. Only the first emission ID varies between
-   * launches. Queue its value in stream order without borrowing a host pointer
-   * or synchronizing every batch. The other parameters are frozen for the map. */
-  if (kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT) {
-    const uint offset = uint(*static_cast<const int *>(args.values[0]));
-    cuda_device_assert(cuda_device_,
-                       cuMemsetD32Async(launch_params_ptr + offsetof(KernelParamsOptiX, integrator_state) +
-                                            offsetof(IntegratorStateGPU, photon_batch_offset),
-                                        offset,
-                                        1,
-                                        cuda_stream_));
-  }
-  else {
-    set_launch_param(offsetof(KernelParamsOptiX, path_index_array), sizeof(device_ptr), 0);
+  set_launch_param(offsetof(KernelParamsOptiX, path_index_array), sizeof(device_ptr), 0);
 
-    if (kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST || device_kernel_has_shading(kernel))
-    {
-      set_launch_param(offsetof(KernelParamsOptiX, render_buffer), sizeof(device_ptr), 1);
-    }
+  if (kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST || device_kernel_has_shading(kernel)) {
+    set_launch_param(offsetof(KernelParamsOptiX, render_buffer), sizeof(device_ptr), 1);
   }
   if (kernel == DEVICE_KERNEL_SHADER_EVAL_DISPLACE ||
       kernel == DEVICE_KERNEL_SHADER_EVAL_BACKGROUND ||
@@ -112,30 +95,12 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
     set_launch_param(offsetof(KernelParamsOptiX, max_tile_work_size), sizeof(int32_t), 3);
   }
 
-  if (kernel != DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT) {
-    cuda_device_assert(cuda_device_, cuStreamSynchronize(cuda_stream_));
-  }
+  cuda_device_assert(cuda_device_, cuStreamSynchronize(cuda_stream_));
 
   OptixPipeline pipeline = nullptr;
   OptixShaderBindingTable sbt_params = {};
 
   switch (kernel) {
-    case DEVICE_KERNEL_LIGHT_TRACING_EMIT:
-      pipeline = optix_device->pipelines[PIP_CAUSTICS_EMIT];
-      if (!pipeline || !optix_device->light_tracing_module) {
-        optix_device->set_error("OptiX Light Tracing emission pipeline unavailable.");
-        return false;
-      }
-      sbt_params.raygenRecord = sbt_data_ptr + PG_RGEN_LIGHT_TRACING_EMIT * sizeof(SbtRecord);
-      break;
-    case DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT:
-      pipeline = optix_device->pipelines[PIP_CAUSTICS_EMIT];
-      if (!pipeline || !optix_device->photon_caustics_module) {
-        optix_device->set_error("OptiX photon caustics pipeline is unavailable for this scene.");
-        return false;
-      }
-      sbt_params.raygenRecord = sbt_data_ptr + PG_RGEN_PHOTON_CAUSTICS_EMIT * sizeof(SbtRecord);
-      break;
     case DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND:
       pipeline = optix_device->pipelines[PIP_SHADE];
       sbt_params.raygenRecord = sbt_data_ptr + PG_RGEN_SHADE_BACKGROUND * sizeof(SbtRecord);
@@ -240,43 +205,12 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
   sbt_params.callablesRecordStrideInBytes = sizeof(SbtRecord);
 
 #  ifdef WITH_OSL
-  if ((osl_shading || osl_camera) && kernel != DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT) {
+  if (osl_shading || osl_camera) {
     sbt_params.callablesRecordCount += static_cast<unsigned int>(optix_device->osl_groups.size());
   }
 #  endif
 
   /* Launch the ray generation program. */
-  static const bool measure = std::getenv("CYCLES_OPTIX_LAUNCH_MEMORY") != nullptr;
-  size_t free_before = 0, total = 0;
-  if (measure) {
-    cuStreamSynchronize(cuda_stream_);
-    /* Probe resource reservation without touching the real launch block. The
-     * photon raygen checks index < capacity before executing any path work. */
-    static const bool empty = string(std::getenv("CYCLES_OPTIX_LAUNCH_MEMORY")) == "empty";
-    if (empty && kernel == DEVICE_KERNEL_INTEGRATOR_PHOTON_CAUSTICS_EMIT &&
-        !measured_empty_photon_)
-    {
-      measured_empty_photon_ = true;
-      CUdeviceptr zero = 0;
-      const size_t bytes = optix_device->launch_params.data_elements;
-      cuda_device_assert(cuda_device_, cuMemAlloc(&zero, bytes));
-      if (!zero) {
-        return false;
-      }
-      cuda_device_assert(cuda_device_, cuMemsetD8Async(zero, 0, bytes, cuda_stream_));
-      cuda_device_assert(cuda_device_, cuStreamSynchronize(cuda_stream_));
-      cuMemGetInfo(&free_before, &total);
-      optix_device_assert(optix_device,
-                          optixLaunch(pipeline, cuda_stream_, zero, bytes, &sbt_params, 1, 1, 1));
-      cuda_device_assert(cuda_device_, cuStreamSynchronize(cuda_stream_));
-      size_t after = 0;
-      cuMemGetInfo(&after, &total);
-      LOG_INFO << "OptiX empty photon launch: capacity 0, delta MiB "
-               << (double(free_before) - double(after)) / 1048576.0;
-      cuda_device_assert(cuda_device_, cuMemFree(zero));
-    }
-    cuMemGetInfo(&free_before, &total);
-  }
   optix_device_assert(optix_device,
                       optixLaunch(pipeline,
                                   cuda_stream_,
@@ -287,14 +221,6 @@ bool OptiXDeviceQueue::enqueue(DeviceKernel kernel,
                                   1,
                                   1));
 
-  if (measure) {
-    size_t free_after = 0;
-    cuStreamSynchronize(cuda_stream_);
-    cuMemGetInfo(&free_after, &total);
-    LOG_DEBUG << "OptiX launch memory " << device_kernel_as_string(kernel)
-              << " paths " << work_size << " delta MiB "
-              << (double(free_before) - double(free_after)) / 1048576.0;
-  }
   debug_enqueue_end();
 
   return !(optix_device->have_error());

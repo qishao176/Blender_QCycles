@@ -22,9 +22,6 @@ class OptiXDeviceQueue : public CUDADeviceQueue {
   bool enqueue(DeviceKernel kernel,
                const int work_size,
                const DeviceKernelArguments &args) override;
-
- private:
-  bool measured_empty_photon_ = false;
 };
 
 CCL_NAMESPACE_END

@@ -105,8 +105,7 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
                                ccl_private ShaderData *sd,
                                ccl_global float *render_buffer,
                                const PathRayVisibility path_visibility,
-                               const uint32_t path_flag,
-                               const bool geometry_normal = false)
+                               const uint32_t path_flag)
 {
 #ifdef __KERNEL_ONEAPI__
   /* On Intel GPUs, for large structs in private memory, an alignment of 64 gives the best
@@ -131,7 +130,7 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
       {
         const SVMNodeShaderJump jump = svm_node_get<SVMNodeShaderJump>(kg, &offset);
         if (type == SHADER_TYPE_SURFACE) {
-          offset = geometry_normal ? jump.offset_surface_geometry_normal : jump.offset_surface;
+          offset = jump.offset_surface;
         }
         else if (type == SHADER_TYPE_VOLUME) {
           offset = jump.offset_volume;
@@ -669,36 +668,6 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
       break;
       SVM_CASE(NODE_SCENE_TIME)
       svm_node_scene_time(kg, stack, svm_node_get<SVMNodeSceneTime>(kg, &offset));
-      break;
-      SVM_CASE(NODE_PHOTON_CAPTURE)
-      {
-        const ccl_global auto &node = svm_node_get<SVMNodePhotonCapture>(kg, &offset);
-        if (type == SHADER_TYPE_SURFACE) {
-          const float mix = stack_load_float_default(stack, node.mix_weight_offset, 1.0f);
-          if (!(mix > 0.0f)) {
-            break;
-          }
-          sd->runtime_flag |= SR_PHOTON_CAPTURE_ACTIVE;
-          if (sd->photon_path && sd->photon_path->capture) {
-            ccl_private PhotonCapture *control = sd->photon_path->capture;
-            const float capture = stack_load(stack, node.capture_gain);
-            const float transmission = stack_load(stack, node.transmission_gain);
-            if (stack_load(stack, node.refract_photons)) {
-              control->refract = true;
-              const float boost = stack_load(stack, node.refraction_boost);
-              if (boost > 0.0f && isfinite_safe(boost)) {
-                control->refraction_boost += mix * boost;
-              }
-            }
-            if (isfinite_safe(capture)) {
-              control->capture += mix * capture;
-            }
-            if (transmission > 0.0f && isfinite_safe(transmission)) {
-              control->transmission += mix * transmission;
-            }
-          }
-        }
-      }
       break;
       default:
         kernel_assert(!"Unknown node type was passed to the SVM machine");

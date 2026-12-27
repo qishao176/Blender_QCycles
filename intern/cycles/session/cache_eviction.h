@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <atomic>
 #include <chrono>
 
 #include "util/types.h"
@@ -34,7 +33,7 @@ class CacheEvictionManager {
  private:
   const bool background_;
 
-  std::atomic_bool navigating_{false};
+  bool navigating_ = false;
 
   double viewport_last_activity_ = 0.0;
   bool viewport_was_navigating_ = false;

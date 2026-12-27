@@ -5,15 +5,8 @@
 
 #ifdef WITH_OPTIX
 
-#  include "device/optix/device.h"
 #  include "device/optix/device_impl.h"
 #  include "device/optix/queue.h"
-
-#  include <optix.h>
-
-#  include <iterator>
-#  include <memory>
-#  include <OpenImageIO/filesystem.h>
 
 #  include "bvh/bvh.h"
 #  include "bvh/optix.h"
@@ -29,7 +22,6 @@
 #  include "util/log.h"
 #  include "util/path.h"
 #  include "util/progress.h"
-#  include "util/system.h"
 #  include "util/task.h"
 #  include "util/time.h"
 
@@ -38,27 +30,7 @@
 
 CCL_NAMESPACE_BEGIN
 
-/* Each child retains the timer until the last task of this module finishes.
- * Elapsed times include scheduling delays and can overlap across modules. */
-struct OptiXModuleTimer {
-  const char *label;
-  scoped_timer timer;
-
-  explicit OptiXModuleTimer(const char *name) : label(name)
-  {
-    LOG_INFO << "OptiX: Starting module " << label;
-  }
-
-  ~OptiXModuleTimer()
-  {
-    LOG_INFO << "OptiX: Module " << label << " elapsed " << timer.get_time() << " seconds.";
-  }
-};
-
-static void execute_optix_task(TaskPool &pool,
-                               OptixTask task,
-                               OptixResult &failure_reason,
-                               const std::shared_ptr<OptiXModuleTimer> &timer)
+static void execute_optix_task(TaskPool &pool, OptixTask task, OptixResult &failure_reason)
 {
   OptixTask additional_tasks[16];
   unsigned int num_additional_tasks = 0;
@@ -66,19 +38,13 @@ static void execute_optix_task(TaskPool &pool,
   const OptixResult result = optixTaskExecute(task, additional_tasks, 16, &num_additional_tasks);
   if (result == OPTIX_SUCCESS) {
     for (unsigned int i = 0; i < num_additional_tasks; ++i) {
-      pool.push([&pool, additional_task = additional_tasks[i], &failure_reason, timer] {
-        execute_optix_task(pool, additional_task, failure_reason, timer);
+      pool.push([&pool, additional_task = additional_tasks[i], &failure_reason] {
+        execute_optix_task(pool, additional_task, failure_reason);
       });
     }
   }
   else {
-    /* Multiple tasks for the same module can fail concurrently. The caller
-     * reads the result after wait_work(), but writers still need protection. */
-    static thread_mutex failure_mutex;
-    thread_scoped_lock lock(failure_mutex);
-    if (failure_reason == OPTIX_SUCCESS) {
-      failure_reason = result;
-    }
+    failure_reason = result;
   }
 }
 
@@ -125,31 +91,11 @@ OptiXDevice::OptiXDevice(const DeviceInfo &info, Stats &stats, Profiler &profile
   optix_assert(optixDeviceContextCreate(cuContext, &options, &context));
   optix_assert(optixDeviceContextSetLogCallback(
       context, options.logCallbackFunction, options.logCallbackData, options.logCallbackLevel));
-  int cache_enabled = 0;
-  char cache_location[4096] = {};
-  if (optixDeviceContextGetCacheEnabled(context, &cache_enabled) == OPTIX_SUCCESS &&
-      optixDeviceContextGetCacheLocation(context, cache_location, sizeof(cache_location)) ==
-          OPTIX_SUCCESS)
-  {
-    LOG_INFO << "OptiX disk cache " << (cache_enabled ? "enabled: " : "disabled: ")
-             << cache_location;
-  }
 
   unsigned int rtcore_version = 0;
   optix_assert(optixDeviceContextGetProperty(
       context, OPTIX_DEVICE_PROPERTY_RTCORE_VERSION, &rtcore_version, sizeof(rtcore_version)));
   this->info.use_hardware_raytracing = rtcore_version > 0;
-#  if OPTIX_VERSION >= 80000
-  unsigned int ser_flags = 0;
-  const OptixResult ser_result = optixDeviceContextGetProperty(
-      context, OPTIX_DEVICE_PROPERTY_SHADER_EXECUTION_REORDERING, &ser_flags, sizeof(ser_flags));
-  LOG_INFO << "OptiX photon SER hardware support: "
-           << (ser_result == OPTIX_SUCCESS &&
-                       (ser_flags &
-                        OPTIX_DEVICE_PROPERTY_SHADER_EXECUTION_REORDERING_FLAG_STANDARD) ?
-                   "available (opt-in)" :
-                   "unavailable (no-op)");
-#  endif
 
   /* Fix weird compiler bug that assigns wrong size. */
   launch_params.data_elements = sizeof(KernelParamsOptiX);
@@ -176,18 +122,12 @@ OptiXDevice::~OptiXDevice()
   if (mnee_module != nullptr) {
     optixModuleDestroy(mnee_module);
   }
-  if (photon_caustics_module != nullptr) {
-    optixModuleDestroy(photon_caustics_module);
-  }
-  if (light_tracing_module) {
-    optixModuleDestroy(light_tracing_module);
-  }
   if (shader_raytrace_module != nullptr) {
     optixModuleDestroy(shader_raytrace_module);
   }
-  for (const OptixModule module : builtin_modules) {
-    if (module != nullptr) {
-      optixModuleDestroy(module);
+  for (int i = 0; i < 2; ++i) {
+    if (builtin_modules[i] != nullptr) {
+      optixModuleDestroy(builtin_modules[i]);
     }
   }
   for (int i = 0; i < NUM_PIPELINES; ++i) {
@@ -258,19 +198,6 @@ static string get_optix_include_dir()
   return string();
 }
 
-string OptiXDevice::compile_kernel_cache_flags(const string &flags)
-{
-  string key = CUDADevice::compile_kernel_cache_flags(flags);
-  const string sdk = get_optix_include_dir();
-  const string include = "-I\"" + sdk + "\"";
-  const size_t offset = key.find(include);
-  if (offset != string::npos) {
-    /* SDK content still invalidates the cache, its installation path does not. */
-    key.replace(offset, include.size(), "-I<optix:" + path_files_md5_hash(sdk) + ">");
-  }
-  return key;
-}
-
 string OptiXDevice::compile_kernel_get_common_cflags(const uint64_t kernel_features)
 {
   string common_cflags = CUDADevice::compile_kernel_get_common_cflags(kernel_features);
@@ -290,10 +217,8 @@ void OptiXDevice::create_optix_module(TaskPool &pool,
                                       OptixModuleCompileOptions &module_options,
                                       string &ptx_data,
                                       OptixModule &module,
-                                      OptixResult &result,
-                                      const char *label)
+                                      OptixResult &result)
 {
-  const auto timer = label ? std::make_shared<OptiXModuleTimer>(label) : nullptr;
   OptixTask task = nullptr;
   result = optixModuleCreateWithTasks(context,
                                       &module_options,
@@ -304,8 +229,8 @@ void OptiXDevice::create_optix_module(TaskPool &pool,
                                       nullptr,
                                       &module,
                                       &task);
-  if (result == OPTIX_SUCCESS && task) {
-    pool.push([&pool, task, &result, timer] { execute_optix_task(pool, task, result, timer); });
+  if (result == OPTIX_SUCCESS) {
+    pool.push([&pool, task, &result] { execute_optix_task(pool, task, result); });
   }
 }
 
@@ -339,214 +264,7 @@ static unsigned int hit_program_continuation_stack_size(const OptixStackSizes *s
   return trace_css;
 }
 
-OptixResult OptiXDevice::create_denoiser(const bool albedo,
-                                         const bool normal,
-                                         const bool temporal,
-                                         const bool upscale,
-                                         OptixDenoiser *denoiser) const
-{
-  const OptixDenoiserModelKind model = temporal ?
-                                           (upscale ?
-                                                OPTIX_DENOISER_MODEL_KIND_TEMPORAL_UPSCALE2X :
-                                                OPTIX_DENOISER_MODEL_KIND_TEMPORAL) :
-                                           (upscale ? OPTIX_DENOISER_MODEL_KIND_UPSCALE2X :
-                                                      OPTIX_DENOISER_MODEL_KIND_AOV);
-  OptixDenoiserOptions options = {};
-  options.guideAlbedo = albedo;
-  options.guideNormal = normal;
-  options.denoiseAlpha = OPTIX_DENOISER_ALPHA_MODE_COPY;
-  return optixDenoiserCreate(context, model, &options, denoiser);
-}
-
-bool OptiXDevice::prewarm_denoisers()
-{
-  /* Use a small tile for setup. The real render allocates its own resolution-dependent state. */
-  constexpr int tile = 32;
-  for (const bool temporal : {false, true}) {
-    for (const bool upscale : {false, true}) {
-      for (int guides = 0; guides <= 2; guides++) {
-        OptixDenoiser denoiser = nullptr;
-        optix_assert(create_denoiser(guides >= 1, guides == 2, temporal, upscale, &denoiser));
-        if (have_error()) {
-          return false;
-        }
-        OptixDenoiserSizes sizes = {};
-        optix_assert(optixDenoiserComputeMemoryResources(denoiser, tile, tile, &sizes));
-        device_only_memory<uint8_t> buffer(this, "denoiser warm-up");
-        if (!have_error()) {
-          buffer.alloc_to_device(sizes.stateSizeInBytes + sizes.withoutOverlapScratchSizeInBytes);
-        }
-        if (!have_error()) {
-          optix_assert(optixDenoiserSetup(denoiser,
-                                          0,
-                                          tile,
-                                          tile,
-                                          buffer.device_pointer,
-                                          sizes.stateSizeInBytes,
-                                          buffer.device_pointer + sizes.stateSizeInBytes,
-                                          sizes.withoutOverlapScratchSizeInBytes));
-          cuda_assert(cuCtxSynchronize());
-        }
-        optix_assert(optixDenoiserDestroy(denoiser));
-        if (have_error()) {
-          return false;
-        }
-      }
-    }
-  }
-  return true;
-}
-
-/* The CUDA driver can compile without writing a disk cache. A cluster prewarm
- * must detect that case before spending time compiling a full set of profiles. */
-static bool prewarm_cuda_cache_writable(string &directory)
-{
-#  ifdef _WIN32
-  const wchar_t *path = _wgetenv(L"CUDA_CACHE_PATH");
-  directory = path ? string_from_wstring(path) : "";
-#  else
-  const char *path = getenv("CUDA_CACHE_PATH");
-  directory = path ? path : "";
-#  endif
-  if (directory.empty()) {
-    return true;
-  }
-  const string probe = path_join(directory, ".qcycles-" + OIIO::Filesystem::unique_path());
-  if (!path_create_directories(probe)) {
-    return false;
-  }
-  FILE *file = path_fopen(probe, "wbx");
-  if (!file) {
-    return false;
-  }
-  const bool written = fputc(0, file) != EOF;
-  const bool closed = fclose(file) == 0;
-  return OIIO::Filesystem::remove(probe) && written && closed;
-}
-
-bool OptiXDevice::prewarm_cache(const OptiXPrewarmOptions &options)
-{
-  const CUDAContextScope scope(this);
-  int cache_enabled = 0;
-  optix_assert(optixDeviceContextGetCacheEnabled(context, &cache_enabled));
-  if (have_error()) {
-    return false;
-  }
-  const char *cache_size = getenv("OPTIX_CACHE_MAXSIZE");
-  if (!cache_enabled || (cache_size && strcmp(cache_size, "0") == 0)) {
-    set_error("OptiX disk cache is disabled. Check OPTIX_CACHE_PATH and OPTIX_CACHE_MAXSIZE.");
-    return false;
-  }
-  const char *cuda_cache_disable = getenv("CUDA_CACHE_DISABLE");
-  if (cuda_cache_disable && strcmp(cuda_cache_disable, "1") == 0) {
-    set_error("CUDA_CACHE_DISABLE=1 disables the on-disk CUDA kernel cache used by OptiX.");
-    return false;
-  }
-  string cuda_cache_path;
-  if (!prewarm_cuda_cache_writable(cuda_cache_path)) {
-    set_error("Cannot write to CUDA_CACHE_PATH: " + cuda_cache_path);
-    return false;
-  }
-  if (use_adaptive_compilation()) {
-    set_error("Disable adaptive CUDA compilation to prewarm the generic built-in kernels.");
-    return false;
-  }
-
-  /* These are the independent SVM options that change module or pipeline creation in
-   * load_kernels(). Closure and shader node bytecode are scene data. A single all-features
-   * pipeline would miss e.g. the usual triangle-only pipeline without motion blur. */
-  /* Ribbons and point clouds both set CUSTOM in the module compile options.
-   * Group their three hit-group layouts together so they share the same modules. */
-  constexpr uint64_t geometry_bits[] = {KERNEL_FEATURE_OBJECT_MOTION, KERNEL_FEATURE_HAIR_THICK};
-  constexpr uint64_t custom_layouts[] = {
-      0,
-      KERNEL_FEATURE_HAIR_RIBBON,
-      KERNEL_FEATURE_POINTCLOUD,
-      KERNEL_FEATURE_HAIR_RIBBON | KERNEL_FEATURE_POINTCLOUD};
-  /* Each shading profile needs a distinct MNEE, photon and LT pipeline. Ordinary
-   * path tracing needs only the intersection and standalone shading pipelines
-   * already built by these profiles. Never link multiple estimators together. */
-  struct Variant {
-    const char *name;
-    uint64_t features;
-  };
-  constexpr Variant methods[] = {{"MNEE", KERNEL_FEATURE_MNEE},
-                                 {"PHOTON", KERNEL_FEATURE_PHOTON_CAUSTICS},
-                                 {"LIGHT_TRACING", KERNEL_FEATURE_LIGHT_TRACING}};
-  bool bundled = true;
-  for (const char *name : {"kernel_optix",
-                           "kernel_optix_mnee",
-                           "kernel_optix_photon_caustics",
-                           "kernel_optix_light_tracing",
-                           "kernel_optix_shader_raytrace"})
-  {
-    bundled &= path_is_file(path_get(string("lib/") + name + ".ptx.zst"));
-  }
-  constexpr Variant shading_modes[] = {{"RAYTRACE", KERNEL_FEATURE_NODE_RAYTRACE},
-                                       {"SUBSURFACE", KERNEL_FEATURE_SUBSURFACE},
-                                       {"SVM", 0}};
-  constexpr uint subsets = 1u << std::size(geometry_bits);
-  constexpr uint geometry_count = subsets * std::size(custom_layouts);
-  const bool all_geometry = options.geometry_profile == 0;
-  const bool full = all_geometry && options.method == "ALL" && options.shading == "ALL";
-  bool loaded = false;
-  uint profile = 0;
-  for (uint subset = 0; subset < subsets; ++subset) {
-    uint64_t base = KERNEL_FEATURE_PATH_TRACING;
-    for (uint i = 0; i < std::size(geometry_bits); i++) {
-      if (subset & (1u << i)) {
-        base |= geometry_bits[i];
-      }
-    }
-    for (const uint64_t layout : custom_layouts) {
-      ++profile;
-      if (!all_geometry && options.geometry_profile != int(profile)) {
-        continue;
-      }
-      LOG_INFO_IMPORTANT << "OptiX cache warm-up on " << info.description << ": geometry profile "
-                         << profile << "/" << geometry_count;
-      /* Start a new module set whenever the primitive flags change. Only bundled
-       * PTX is independent of the exact feature mask used by runtime NVCC. */
-      /* A single point-cloud profile has no preceding module set to reuse. */
-      ModuleLoad mode = bundled && all_geometry && (layout & KERNEL_FEATURE_POINTCLOUD) ?
-                            ModuleLoad::Reuse :
-                            ModuleLoad::Prewarm;
-      for (const Variant &shading : shading_modes) {
-        if (options.shading != "ALL" && options.shading != shading.name) {
-          continue;
-        }
-        for (const Variant &method : methods) {
-          if (options.method != "ALL" && options.method != method.name) {
-            continue;
-          }
-          if (!full) {
-            LOG_INFO_IMPORTANT << "OptiX cache warm-up: " << method.name << ", " << shading.name;
-          }
-          if (!load_kernels(base | layout | shading.features | method.features, mode)) {
-            return false;
-          }
-          loaded = true;
-          if (bundled) {
-            mode = ModuleLoad::Reuse;
-          }
-        }
-      }
-    }
-  }
-  if (!loaded) {
-    set_error("No matching OptiX geometry, shading and caustics profile.");
-    return false;
-  }
-  return !full || prewarm_denoisers();
-}
-
 bool OptiXDevice::load_kernels(const uint64_t kernel_features)
-{
-  return load_kernels(kernel_features, ModuleLoad::Render);
-}
-
-bool OptiXDevice::load_kernels(const uint64_t kernel_features,
-                               const ModuleLoad mode)
 {
   if (have_error()) {
     /* Abort early if context creation failed already. */
@@ -563,14 +281,6 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
 #  endif
   const bool use_shader_raytrace = (kernel_features & KERNEL_FEATURE_NODE_RAYTRACE);
   const bool use_mnee = (kernel_features & KERNEL_FEATURE_MNEE);
-  const bool use_photon_caustics = !use_osl_shading &&
-                                   (kernel_features & KERNEL_FEATURE_PHOTON_CAUSTICS);
-  const bool use_light_tracing = !use_osl_shading &&
-                                 (kernel_features & KERNEL_FEATURE_LIGHT_TRACING);
-  if (int(use_mnee) + int(use_photon_caustics) + int(use_light_tracing) > 1) {
-    set_error("OptiX requires a single caustics method.");
-    return false;
-  }
 
   /* Skip creating OptiX module if only doing denoising. */
   const bool need_optix_kernels = (kernel_features &
@@ -603,7 +313,7 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
   }
 
   /* Load CUDA modules because we need some of the utility kernels. */
-  if (!load_cuda_kernels(kernel_features, mode != ModuleLoad::Render)) {
+  if (!CUDADevice::load_kernels(kernel_features)) {
     return false;
   }
 
@@ -613,20 +323,23 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
 
   const CUDAContextScope scope(this);
 
-  if (mode != ModuleLoad::Reuse) {
-    for (OptixModule *module :
-         {&optix_module, &mnee_module, &photon_caustics_module, &light_tracing_module, &shader_raytrace_module})
-    {
-      if (*module) {
-        optixModuleDestroy(*module);
-        *module = nullptr;
-      }
-    }
+  /* Unload existing OptiX module and pipelines first. */
+  if (optix_module != nullptr) {
+    optixModuleDestroy(optix_module);
+    optix_module = nullptr;
   }
-  for (OptixModule &module : builtin_modules) {
-    if (module != nullptr) {
-      optixModuleDestroy(module);
-      module = nullptr;
+  if (mnee_module != nullptr) {
+    optixModuleDestroy(mnee_module);
+    mnee_module = nullptr;
+  }
+  if (shader_raytrace_module != nullptr) {
+    optixModuleDestroy(shader_raytrace_module);
+    shader_raytrace_module = nullptr;
+  }
+  for (int i = 0; i < 2; ++i) {
+    if (builtin_modules[i] != nullptr) {
+      optixModuleDestroy(builtin_modules[i]);
+      builtin_modules[i] = nullptr;
     }
   }
   for (int i = 0; i < NUM_PIPELINES; ++i) {
@@ -721,25 +434,17 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
     pipeline_options.traversableGraphFlags = OPTIX_TRAVERSABLE_GRAPH_FLAG_ALLOW_ANY;
   }
 
-  /* Reuse only modules already built with the same primitive and motion flags. Newly
-   * requested estimators are added lazily, without reloading the base module. */
-  const bool need_base = !optix_module;
-  const bool need_mnee = use_mnee && !mnee_module;
-  const bool need_photon = use_photon_caustics && !photon_caustics_module;
-  const bool need_lt = use_light_tracing && !light_tracing_module;
-  const bool need_raytrace = use_shader_raytrace && !shader_raytrace_module;
-  if (need_base || need_mnee || need_photon || need_lt || need_raytrace) {
+  { /* Load and compile PTX modules with OptiX kernels.
+     * All in one TaskPool so the OptiX driver can compile them concurrently. */
     string base_ptx_data;
-    if (need_base) {
-      if (use_adaptive_compilation() || path_file_size(ptx_filename) == -1) {
-        string cflags = compile_kernel_get_common_cflags(kernel_features);
-        ptx_filename = compile_kernel(cflags, ("kernel" + suffix).c_str(), true);
-      }
-      LOG_INFO << "OptiX: Loading module from " << ptx_filename;
-      if (ptx_filename.empty() || !path_read_compressed_text(ptx_filename, base_ptx_data)) {
-        set_error(string_printf("Failed to load OptiX kernel from '%s'", ptx_filename.c_str()));
-        return false;
-      }
+    if (use_adaptive_compilation() || path_file_size(ptx_filename) == -1) {
+      string cflags = compile_kernel_get_common_cflags(kernel_features);
+      ptx_filename = compile_kernel(cflags, ("kernel" + suffix).c_str(), true);
+    }
+    LOG_INFO << "OptiX: Loading module from " << ptx_filename;
+    if (ptx_filename.empty() || !path_read_compressed_text(ptx_filename, base_ptx_data)) {
+      set_error(string_printf("Failed to load OptiX kernel from '%s'", ptx_filename.c_str()));
+      return false;
     }
 
     auto load_optional_module = [this, &kernel_features](const string &name,
@@ -767,24 +472,14 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
     };
 
     string mnee_ptx_data;
-    if (need_mnee &&
+    if (use_mnee &&
         !load_optional_module(use_osl_shading ? "kernel_optix_osl_mnee" : "kernel_optix_mnee",
                               mnee_ptx_data))
     {
       return false;
     }
-    string light_tracing_ptx_data;
-    if (need_lt && !load_optional_module("kernel_optix_light_tracing", light_tracing_ptx_data)) {
-      return false;
-    }
-    string photon_caustics_ptx_data;
-    if (need_photon &&
-        !load_optional_module("kernel_optix_photon_caustics", photon_caustics_ptx_data))
-    {
-      return false;
-    }
     string shader_raytrace_ptx_data;
-    if (need_raytrace &&
+    if (use_shader_raytrace &&
         !load_optional_module(use_osl_shading ? "kernel_optix_osl_shader_raytrace" :
                                                 "kernel_optix_shader_raytrace",
                               shader_raytrace_ptx_data))
@@ -812,10 +507,9 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
     }
 #  endif
 
+    TaskPool pool;
     OptixResult base_result = OPTIX_SUCCESS;
     OptixResult mnee_result = OPTIX_SUCCESS;
-    OptixResult photon_caustics_result = OPTIX_SUCCESS;
-    OptixResult light_tracing_result = OPTIX_SUCCESS;
     OptixResult shader_raytrace_result = OPTIX_SUCCESS;
 #  ifdef WITH_OSL
     OptixResult osl_camera_result = OPTIX_SUCCESS;
@@ -825,80 +519,38 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
 #  endif
 
     const scoped_timer load_module_timer;
-    auto create_modules = [&] {
-      TaskPool pool;
-      /* Avoid overlapping the largest compiler working sets on smaller prewarm hosts.
-       * Each module can still use the entire arena for its own tasks. */
-      const bool batch = mode == ModuleLoad::Prewarm && system_physical_ram() <= (32ULL << 30);
-      if (need_base) {
-        create_optix_module(pool, module_options, base_ptx_data, optix_module, base_result, "base");
-      }
-      if (need_mnee) {
-        create_optix_module(pool, module_options, mnee_ptx_data, mnee_module, mnee_result, "mnee");
-      }
-      if (need_lt) {
-        if (batch) {
-          pool.wait_work();
-        }
-        create_optix_module(pool,
-                            module_options,
-                            light_tracing_ptx_data,
-                            light_tracing_module,
-                            light_tracing_result,
-                            "light_tracing");
-      }
-      if (need_photon) {
-        if (batch) {
-          pool.wait_work();
-        }
-        create_optix_module(pool,
-                            module_options,
-                            photon_caustics_ptx_data,
-                            photon_caustics_module,
-                            photon_caustics_result,
-                            "photon_caustics");
-      }
-      if (need_raytrace) {
-        if (batch) {
-          pool.wait_work();
-        }
-        create_optix_module(pool,
-                            module_options,
-                            shader_raytrace_ptx_data,
-                            shader_raytrace_module,
-                            shader_raytrace_result,
-                            "shader_raytrace");
-      }
+    LOG_INFO << "OptiX: Creating modules.";
+    create_optix_module(pool, module_options, base_ptx_data, optix_module, base_result);
+    if (use_mnee) {
+      create_optix_module(pool, module_options, mnee_ptx_data, mnee_module, mnee_result);
+    }
+    if (use_shader_raytrace) {
+      create_optix_module(pool,
+                          module_options,
+                          shader_raytrace_ptx_data,
+                          shader_raytrace_module,
+                          shader_raytrace_result);
+    }
 #  ifdef WITH_OSL
-      if (use_osl_shading) {
-        create_optix_module(
-            pool, module_options, osl_shadow_ptx_data, osl_shadow_module, osl_shadow_result);
-        create_optix_module(pool,
-                            module_options,
-                            osl_shadow_curve_ptx_data,
-                            osl_shadow_curve_module,
-                            osl_shadow_curve_result);
-      }
-      if (use_osl_camera) {
-        create_optix_module(
-            pool, module_options, osl_camera_ptx_data, osl_camera_module, osl_camera_result);
-      }
-      if (use_osl_volume) {
-        create_optix_module(
-            pool, module_options, osl_volume_ptx_data, osl_volume_module, osl_volume_result);
-      }
+    if (use_osl_shading) {
+      create_optix_module(
+          pool, module_options, osl_shadow_ptx_data, osl_shadow_module, osl_shadow_result);
+      create_optix_module(pool,
+                          module_options,
+                          osl_shadow_curve_ptx_data,
+                          osl_shadow_curve_module,
+                          osl_shadow_curve_result);
+    }
+    if (use_osl_camera) {
+      create_optix_module(
+          pool, module_options, osl_camera_ptx_data, osl_camera_module, osl_camera_result);
+    }
+    if (use_osl_volume) {
+      create_optix_module(
+          pool, module_options, osl_volume_ptx_data, osl_volume_module, osl_volume_result);
+    }
 #  endif
-      pool.wait_work();
-    };
-    if (mode == ModuleLoad::Render && !scene_compilation_memory_available("OptiX")) {
-      /* Inherit the render session's task arena, as in standard Cycles. */
-      create_modules();
-    }
-    else {
-      LOG_INFO << "OptiX: Creating modules with up to " << compilation_threads << " CPU threads.";
-      tbb::task_arena arena(compilation_threads);
-      arena.execute(create_modules);
-    }
+    pool.wait_work();
     LOG_INFO << "OptiX: modules created in " << load_module_timer.get_time() << " seconds.";
 
     if (base_result != OPTIX_SUCCESS) {
@@ -910,15 +562,6 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
     if (mnee_result != OPTIX_SUCCESS) {
       set_error(
           string_printf("Failed to load OptiX MNEE kernel (%s)", optixGetErrorName(mnee_result)));
-      return false;
-    }
-    if (light_tracing_result != OPTIX_SUCCESS) {
-      set_error(string_printf("Failed to load OptiX Light Tracing kernel (%s)", optixGetErrorName(light_tracing_result)));
-      return false;
-    }
-    if (photon_caustics_result != OPTIX_SUCCESS) {
-      set_error(string_printf("Failed to load OptiX photon caustics kernel (%s)",
-                              optixGetErrorName(photon_caustics_result)));
       return false;
     }
     if (shader_raytrace_result != OPTIX_SUCCESS) {
@@ -1116,19 +759,6 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
         "__raygen__kernel_optix_integrator_intersect_mnee";
   }
 
-  if (use_light_tracing) {
-    group_descs[PG_RGEN_LIGHT_TRACING_EMIT].kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN;
-    group_descs[PG_RGEN_LIGHT_TRACING_EMIT].raygen.module = light_tracing_module;
-    group_descs[PG_RGEN_LIGHT_TRACING_EMIT].raygen.entryFunctionName =
-        "__raygen__kernel_optix_light_tracing_emit";
-  }
-  if (use_photon_caustics) {
-    group_descs[PG_RGEN_PHOTON_CAUSTICS_EMIT].kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN;
-    group_descs[PG_RGEN_PHOTON_CAUSTICS_EMIT].raygen.module = photon_caustics_module;
-    group_descs[PG_RGEN_PHOTON_CAUSTICS_EMIT].raygen.entryFunctionName =
-        "__raygen__kernel_optix_integrator_photon_caustics_emit";
-  }
-
 #  ifdef WITH_OSL
   /* OSL uses direct callables to execute, so shading needs to be done in OptiX if OSL is used. */
   if (use_osl_shading) {
@@ -1233,8 +863,7 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
   if (use_osl_shading || use_osl_camera) {
     /* OSL kernels will be (re)created on by OSL manager. */
   }
-  else if (use_mnee || (use_shader_raytrace &&
-                       (mode != ModuleLoad::Reuse || use_photon_caustics))) {
+  else if (use_shader_raytrace || use_mnee) {
     /* Create shader ray-tracing and MNEE pipeline. */
     vector<OptixProgramGroup> pipeline_groups;
     pipeline_groups.reserve(NUM_PROGRAM_GROUPS);
@@ -1273,48 +902,7 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
         pipelines[PIP_SHADE], 0, dss, css, pipeline_options.usesMotionBlur ? 3 : 2));
   }
 
-  if (use_photon_caustics || use_light_tracing) {
-    /* Keep the complete light-path program's stack requirement separate from camera kernels.
-     * Bounces issue sequential traces from raygen, so the trace nesting depth remains one. */
-    vector<OptixProgramGroup> pipeline_groups;
-    const int emission = use_light_tracing ? PG_RGEN_LIGHT_TRACING_EMIT :
-                                              PG_RGEN_PHOTON_CAUSTICS_EMIT;
-    pipeline_groups.push_back(groups[emission]);
-    if (use_shader_raytrace) {
-      pipeline_groups.push_back(groups[PG_CALL_SVM_AO]);
-      pipeline_groups.push_back(groups[PG_CALL_SVM_BEVEL]);
-    }
-    add_hit_miss_program_groups(groups, pipeline_groups);
-
-    optix_assert(optixPipelineCreate(context,
-                                     &pipeline_options,
-                                     &link_options,
-                                     pipeline_groups.data(),
-                                     pipeline_groups.size(),
-                                     nullptr,
-                                     nullptr,
-                                     &pipelines[PIP_CAUSTICS_EMIT]));
-
-    unsigned int trace_css;
-    vector<OptixStackSizes> stack_size = get_pipeline_stack_size(
-        pipelines[PIP_CAUSTICS_EMIT], pipeline_groups, trace_css);
-    const unsigned int css = stack_size[emission].cssRG + link_options.maxTraceDepth * trace_css;
-    const unsigned int dss = std::max(stack_size[PG_CALL_SVM_AO].dssDC,
-                                      stack_size[PG_CALL_SVM_BEVEL].dssDC);
-    if (std::getenv("CYCLES_OPTIX_LAUNCH_MEMORY")) {
-      LOG_INFO << "OptiX light stack " << (use_light_tracing ? "LT" : "Photon")
-               << " raygen " << stack_size[emission].cssRG << " trace " << trace_css
-               << " continuation " << css << " direct " << dss;
-    }
-    optix_assert(optixPipelineSetStackSize(
-        pipelines[PIP_CAUSTICS_EMIT], 0, dss, css, pipeline_options.usesMotionBlur ? 3 : 2));
-  }
-
-  /* Within a geometry profile only the presence of the local hit program
-   * changes intersection linking. Ray tracing and subsurface both use it. */
-  if (mode != ModuleLoad::Reuse ||
-      (use_mnee && !(kernel_features & KERNEL_FEATURE_SUBSURFACE)))
-  {
+  { /* Create intersection-only pipeline. */
     vector<OptixProgramGroup> pipeline_groups;
     pipeline_groups.reserve(NUM_PROGRAM_GROUPS);
     pipeline_groups.push_back(groups[PG_RGEN_INTERSECT_CLOSEST]);
@@ -1669,12 +1257,7 @@ bool OptiXDevice::load_osl_kernels()
     vector<OptixStackSizes> osl_stack_size(osl_groups.size());
 
     for (int i = 0; i < NUM_PROGRAM_GROUPS; ++i) {
-      /* The photon raygen belongs to its own pipeline. Query only program groups actually
-       * linked into this OSL shading pipeline, as in the non-OSL stack calculation. */
-      if (groups[i] != nullptr &&
-          std::find(pipeline_groups.begin(), pipeline_groups.end(), groups[i]) !=
-              pipeline_groups.end())
-      {
+      if (groups[i] != nullptr) {
         optix_assert(
             optixProgramGroupGetStackSize(groups[i], &stack_size[i], pipelines[PIP_SHADE]));
       }
@@ -2347,10 +1930,8 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
 
         OptixSRTData *const srt_data = motion_transform->srtData;
         array<DecomposedTransform> decomp(ob->get_motion().size());
-        transform_motion_decompose(decomp.data(),
-                                   ob->get_motion().data(),
-                                   ob->get_motion().size(),
-                                   ob->get_motion_pivot());
+        transform_motion_decompose(
+            decomp.data(), ob->get_motion().data(), ob->get_motion().size());
 
         for (size_t i = 0; i < ob->get_motion().size(); ++i) {
           /* Scale. */
@@ -2362,11 +1943,14 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
           srt_data[i].a = decomp[i].z.x; /* scale.x.y */
           srt_data[i].b = decomp[i].z.y; /* scale.x.z */
           srt_data[i].c = decomp[i].w.x; /* scale.y.z */
+          assert(decomp[i].z.z == 0.0f); /* scale.y.x */
+          assert(decomp[i].w.y == 0.0f); /* scale.z.x */
+          assert(decomp[i].w.z == 0.0f); /* scale.z.y */
 
           /* Pivot point. */
-          srt_data[i].pvx = decomp[i].z.z;
-          srt_data[i].pvy = decomp[i].w.y;
-          srt_data[i].pvz = decomp[i].w.z;
+          srt_data[i].pvx = 0.0f;
+          srt_data[i].pvy = 0.0f;
+          srt_data[i].pvz = 0.0f;
 
           /* Rotation. */
           srt_data[i].qx = decomp[i].x.x;

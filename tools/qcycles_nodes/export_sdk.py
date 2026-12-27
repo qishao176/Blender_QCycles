@@ -4,8 +4,9 @@
     python tools/qcycles_nodes/export_sdk.py --checkout . HEAD
     python tools/qcycles_nodes/export_sdk.py --checkout . HEAD --output nodes.patch
 
-Requires the SDK and both base commits locally. No fetch, checkout, branch
-or remote configuration is required. Only --output creates a persistent file.
+This branch contains the native node changes against upstream Blender 5.3.1.
+The exporter stays in this repository. It is excluded from the SDK patch.
+The upstream base and SDK commit must both be available locally.
 Review the patch before distribution. The path and content checks cannot
 detect every unrelated change or secret within an approved source file.
 """
@@ -19,9 +20,7 @@ import subprocess
 import tempfile
 
 
-# The reviewed port is specific to this pair of Blender and fork trees.
 BLENDER = "6dba84d904e6d8ed72ba6c96396bd0417bf821b5"
-BASE = "427c8b50e1ff0f84c8065b4b518d40b1ee53abc0"
 EXPORTER = "tools/qcycles_nodes/export_sdk.py"
 SDK_FILES = set("""
 doc/qcycles_external_node_sdk_contract.md
@@ -114,79 +113,12 @@ tests/qcycles_nodes/worker.cc
 tools/qcycles_nodes/wrangle.hh
 """.split())
 
-# Fail if these fork-only edits change: they would otherwise be dropped silently.
-FORK_ONLY = {
-    "source/blender/editors/space_node/node_compositor_job.cc": "933943adf902095f914711e174c1e6d30c6f0714",
-    "source/blender/nodes/composite/nodes/node_composite_file_output.cc": "32c131b442c85a004ec0b2e20480ddd3f9952ee0",
-}
-ADAPT = {
-    "source/blender/compositor/COM_context.hh",
-    "source/blender/compositor/COM_render_context.hh",
-    "source/blender/render/intern/compositor.cc",
-    "source/blender/render/intern/pipeline.cc",
-    "scripts/startup/bl_ui/space_node.py",
-    "source/blender/nodes/composite/nodes/node_composite_qx_external.cc",
-    "tests/qcycles_nodes/test_windows.py",
-}
 DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", "--no-color")
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
-
-
-def replace_once(text, before, after):
-    require(before and text.count(before) == 1, "Missing or ambiguous anchor: " + before[:80])
-    return text.replace(before, after)
-
-
-def adapt(git, tip, path):
-    """Map only reviewed changes, using exact, unique upstream context."""
-    if path.endswith("/COM_render_context.hh"):
-        # Stock Blender lacks the report pointer provided by the fork's Deep EXR path.
-        require(git("rev-parse", tip + ":" + path).strip() == b"73d5e32891403723403e0c80cd7282555fe73c06",
-                "Review new RenderContext changes")
-        text = git("show", BLENDER + ":" + path).decode()
-        text = replace_once(text, "struct RenderResult;", "struct RenderResult;\nstruct ReportList;")
-        anchor = "  bool is_animation_render = false;"
-        return replace_once(text, anchor, anchor + "\n  bool evaluation_failed = false;\n"
-                            "  ReportList *reports = nullptr;")
-
-    if path.endswith(("/node_composite_qx_external.cc", "/test_windows.py")):
-        text = git("show", tip + ":" + path).decode()
-    else:
-        text = git("show", BLENDER + ":" + path).decode()
-        context = "1" if path.endswith(("/space_node.py", "/pipeline.cc")) else "3"
-        diff = git(*DIFF, "--unified=" + context, BASE, tip, "--", path).decode()
-        hunks = re.split(r"(?m)^@@ [^\n]+\n", diff)[1:]
-        require(hunks, "Missing text changes in " + path)
-        for hunk in hunks:
-            lines = hunk.splitlines(keepends=True)
-            before = "".join(s[1:] for s in lines if s.startswith((" ", "-")))
-            after = "".join(s[1:] for s in lines if s.startswith((" ", "+")))
-            if path.endswith("/render/intern/compositor.cc") and "scene_has_live_group_output" in before:
-                # Blender already realizes the final output to the scene canvas.
-                require("needs_canvas" in after and len([s for s in lines if s.startswith("+")]) == 5,
-                        "Review fork overscan changes")
-                continue
-            text = replace_once(text, before, after)
-
-    if path.endswith("/pipeline.cc"):
-        anchor = "        compositor::RenderContext compositor_render_context;"
-        return replace_once(text, anchor, anchor + "\n        compositor_render_context.reports = re->reports;")
-    if path.endswith("/COM_context.hh"):
-        return replace_once(text, "  /* The final render writer needs a canvas-sized buffer for external images. */\n"
-                            "  bool has_external_image = false;\n\n", "")
-    if path.endswith("/node_composite_qx_external.cc"):
-        return replace_once(text, "    context().has_external_image = true;\n", "")
-    if path.endswith("/test_windows.py"):
-        text = replace_once(text, '        files.format.media_type = "DEEP_EXR"\n'
-                            '        files.directory = str(profile.parent / "deep")\n'
-                            '        render("deep_guard", "Direct Deep EXR output")\n'
-                            '        assert not list((profile.parent / "deep").glob("*"))\n', "")
-        return replace_once(text, 'render("after_deep")', 'render("after_file_output")')
-    return text
 
 
 def check_patch(patch):
@@ -223,33 +155,23 @@ def export(checkout, commit, scratch):
     # objects and both test indexes, stay inside the temporary bare repository.
     git("init", "--quiet", "--bare", "--template=")
     env.update(GIT_ALTERNATE_OBJECT_DIRECTORIES=objects, GIT_INDEX_FILE=str(scratch / "export.idx"))
-    git("merge-base", "--is-ancestor", BLENDER, BASE)
-    git("merge-base", "--is-ancestor", BASE, tip)
+    git("merge-base", "--is-ancestor", BLENDER, tip)
     paths = set()
-    raw = git(*DIFF, "--raw", "-z", BASE, tip).split(b"\0")[:-1]
+    raw = git(*DIFF, "--raw", "-z", BLENDER, tip).split(b"\0")[:-1]
     require(len(raw) % 2 == 0, "Expected one path per diff record")
     for record, path in zip(raw[::2], raw[1::2]):
         require(record.startswith((b":000000 100644 ", b":100644 100644 ")) and
                 record.endswith((b" A", b" M")), "Only added or modified regular files are supported")
         paths.add(path.decode())
     paths.discard(EXPORTER)
-    for path, oid in FORK_ONLY.items():
-        require(path in paths and git("rev-parse", tip + ":" + path).decode().strip() == oid,
-                "Review fork-only changes in " + path)
-        paths.remove(path)
     require(paths <= SDK_FILES, "Review paths outside SDK allowlist: " + ", ".join(sorted(paths - SDK_FILES)))
-    require(ADAPT <= paths and paths - ADAPT, "Incomplete SDK commit range")
+    require(paths == SDK_FILES, "Incomplete SDK, missing: " + ", ".join(sorted(SDK_FILES - paths)))
     git("read-tree", BLENDER)
-    plain = git(*DIFF, BASE, tip, "--", *sorted(paths - ADAPT))
+    plain = git(*DIFF, BLENDER, tip, "--", *sorted(paths))
     git("apply", "--cached", "--whitespace=error", "-", data=plain)
-    for path in sorted(ADAPT):
-        content = adapt(git, tip, path).encode()
-        oid = git("hash-object", "-w", "--stdin", data=content).decode().strip()
-        git("update-index", "--add", "--cacheinfo", "100644," + oid + "," + path)
-
     git(*DIFF, "--cached", "--check", BLENDER)
     require(set(git(*DIFF, "--cached", "--name-only", BLENDER).decode().splitlines()) == paths,
-            "Unexpected change set after adapting fork context")
+            "Unexpected change set after applying SDK changes")
     patch = git(*DIFF, "--cached", BLENDER)
     check_patch(patch)
     env["GIT_INDEX_FILE"] = str(scratch / "check.idx")
@@ -272,7 +194,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD", help="committed SDK revision (default: HEAD)")
     parser.add_argument("--checkout", type=Path, default=Path(__file__).resolve().parents[2],
-                        help="local repository containing all three commits")
+                        help="local repository containing both commits")
     parser.add_argument("--output", type=Path, help="write a new .patch file after verification")
     args = parser.parse_args()
     try:

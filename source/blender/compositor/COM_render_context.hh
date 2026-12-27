@@ -14,7 +14,6 @@
 
 namespace blender {
 
-struct ImBuf;
 struct RenderResult;
 struct ReportList;
 
@@ -50,13 +49,7 @@ class FileOutput {
   ImageFormatData format_;
   RenderResult *render_result_;
   bool save_as_render_;
-  bool has_display_window_;
-  int2 display_size_;
-  int2 display_offset_;
-  int2 data_offset_;
   Map<std::string, std::string> meta_data_;
-
-  void assign_display_window(ImBuf *image_buffer) const;
 
  public:
   /* Allocate and initialize the internal render result of the file output using the give
@@ -64,11 +57,7 @@ class FileOutput {
   FileOutput(const std::string &path,
              const ImageFormatData &format,
              int2 size,
-             bool save_as_render,
-             bool has_display_window,
-             int2 display_size,
-             int2 display_offset,
-             int2 data_offset);
+             bool save_as_render);
 
   /* Free the internal render result. */
   ~FileOutput();
@@ -111,10 +100,7 @@ class RenderContext {
  public:
   /* True if the render context represents an animation render. */
   bool is_animation_render = false;
-  /* Discard staged file outputs from all views on an external operation error. */
   bool evaluation_failed = false;
-  /* Only a scene render can supply fresh Deep samples to File Output nodes. */
-  bool is_scene_render = false;
   ReportList *reports = nullptr;
 
  private:
@@ -138,17 +124,12 @@ class RenderContext {
   FileOutput &get_file_output(std::string path,
                               ImageFormatData format,
                               int2 size,
-                              bool save_as_render,
-                              bool has_display_window,
-                              int2 display_size,
-                              int2 display_offset,
-                              int2 data_offset);
+                              bool save_as_render);
 
   /* Write the file outputs that were added to the context. The render pipeline code should call
    * this method after all views were evaluated to write the file outputs. See the get_file_output
    * method for more information. */
   void save_file_outputs(Scene *scene);
-
 };
 
 }  // namespace compositor

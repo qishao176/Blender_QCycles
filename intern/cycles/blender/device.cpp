@@ -5,12 +5,9 @@
 #include "blender/device.h"
 #include "blender/session.h"
 #include "blender/util.h"
-#include "device/photon.h"
 
 #include "BKE_scene.hh"
 #include "RNA_prototypes.hh"
-
-#include "util/task.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -24,19 +21,6 @@ enum ComputeDevice {
 
   COMPUTE_DEVICE_NUM
 };
-
-bool blender_scene_uses_vcm(blender::Scene &scene)
-{
-  blender::PointerRNA ptr = RNA_id_pointer_create(&scene.id);
-  blender::PointerRNA cycles = RNA_pointer_get(&ptr, "cycles");
-  return get_enum_identifier(cycles, "integrator_method") == "VCM" &&
-         !blender_vcm_fallback_reason(scene);
-}
-
-bool blender_caustics_events_enabled(blender::PointerRNA &cycles)
-{
-  return get_boolean(cycles, "caustics_reflective") || get_boolean(cycles, "caustics_refractive");
-}
 
 int blender_device_threads(blender::Scene &b_scene)
 {
@@ -127,18 +111,6 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
   const ComputeDevice compute_device = (ComputeDevice)get_enum(
       cpreferences, "compute_device_type", COMPUTE_DEVICE_NUM, COMPUTE_DEVICE_CPU);
 
-  vector<DeviceInfo> light_devices;
-  const uint override_mask = BlenderSession::device_override;
-  const bool light_tracing = !preview &&
-                             get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING" &&
-                             get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
-                             blender_caustics_events_enabled(cscene);
-  const bool gpu_requested = override_mask == DEVICE_MASK_ALL ?
-                                 get_enum_identifier(cscene, "device") == "GPU" :
-                                 (override_mask & ~DEVICE_MASK_CPU) != 0;
-  if (!preview && gpu_requested && blender_scene_uses_vcm(b_scene)) {
-    return Device::dummy_device("VCM requires CPU rendering. Select CPU or Path Tracing.");
-  }
   if (compute_device != COMPUTE_DEVICE_CPU) {
     /* Query GPU devices with matching types. */
     uint mask = DEVICE_MASK_CPU;
@@ -174,9 +146,6 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
              * but must not be added to the active render device list. */
             if (info.meets_driver_requirement) {
               used_devices.push_back(info);
-              if (light_tracing && (info.type == DEVICE_OPTIX || info.type == DEVICE_CUDA)) {
-                light_devices.push_back(info);
-              }
             }
             break;
           }
@@ -198,44 +167,7 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
    * parameters. */
   DeviceInfo device;
 
-  if (light_tracing && !gpu_requested) {
-    return Device::dummy_device("Light Tracing requires GPU Compute with CUDA or OptiX.");
-  }
-  if (light_tracing) {
-    if (override_mask != DEVICE_MASK_ALL) {
-      const uint backend = override_mask & ~DEVICE_MASK_CPU;
-      if (backend != DEVICE_MASK_OPTIX && backend != DEVICE_MASK_CUDA) {
-        return Device::dummy_device("Select either CUDA or OptiX for Light Tracing.");
-      }
-      light_devices.clear();
-      for (const DeviceInfo &info : Device::available_devices(backend)) {
-        if (info.meets_driver_requirement) {
-          light_devices.push_back(info);
-        }
-      }
-    }
-    if (light_devices.empty()) {
-      return Device::dummy_device("Enable a CUDA or OptiX GPU in Cycles Preferences.");
-    }
-    if (!caustics_matching_gpus(light_devices)) {
-      return Device::dummy_device("Light Tracing requires identical CUDA GPUs or identical OptiX GPUs.");
-    }
-    for (DeviceInfo &producer : light_devices) {
-      producer.use_light_tracing = true;
-    }
-    /* Each GPU owns complete light rounds. */
-    const int threads = blender_device_threads(b_scene);
-    device = Device::get_multi_device(light_devices, threads, background);
-    device.use_light_tracing = true;
-    adjust_device_info(device, cpreferences, preview);
-    /* The same GPU can denoise its own film with LT kernels loaded. Keep the LT flag
-     * in DeviceInfo equality for session changes, but avoid a second context and a
-     * full film transfer on every update when only that flag differs. */
-    if (device.type != DEVICE_MULTI && device.id == preferences_device.id) {
-      preferences_device.use_light_tracing = true;
-    }
-  }
-  else if (BlenderSession::device_override != DEVICE_MASK_ALL) {
+  if (BlenderSession::device_override != DEVICE_MASK_ALL) {
     const vector<DeviceInfo> available_devices = Device::available_devices(
         BlenderSession::device_override);
     vector<DeviceInfo> devices;
