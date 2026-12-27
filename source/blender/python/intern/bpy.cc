@@ -693,15 +693,19 @@ static PyObject *qx_install(PyObject *, PyObject *args)
     int kind, compute, stage, translate;
     PyObject *item = PyList_GET_ITEM(items, i);
     if (!PyTuple_Check(item) ||
-        !PyArg_ParseTuple(item, "siipp", &id, &kind, &compute, &stage, &translate) ||
-        kind < 0 || kind > 2 || compute < 0 || compute > 2 ||
-        (kind != 2 && (compute || stage || translate)))
+        !PyArg_ParseTuple(item, "siipp", &id, &kind, &compute, &stage, &translate) || kind < 0 ||
+        kind > 6 || compute < 0 || compute > 2 || (kind != 2 && (compute || stage || translate)))
     {
       PyErr_SetString(PyExc_TypeError, "Invalid external node descriptor");
       return nullptr;
     }
-    effects.push_back(
-        {id, kind == 1, kind == 2, nodes::qx::Compute(compute), bool(stage), bool(translate)});
+    effects.push_back({id,
+                       kind == 1 || kind >= 3,
+                       kind == 2,
+                       nodes::qx::Compute(compute),
+                       bool(stage),
+                       bool(translate),
+                       kind >= 3 ? kind - 2 : 0});
   }
   return PyBool_FromLong(nodes::qx::install(key, path, deps, std::move(effects), timeout, budget));
 }

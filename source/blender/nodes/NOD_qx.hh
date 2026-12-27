@@ -7,6 +7,10 @@
 #include <string>
 #include <vector>
 
+namespace qx_wire {
+struct MeshSchema;
+}
+
 namespace blender {
 struct bNode;
 struct bNodeTree;
@@ -18,6 +22,7 @@ struct Effect {
   bool program, compositor;
   Compute compute;
   bool stage, translate;
+  int mesh_domain = 0;
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
@@ -46,7 +51,8 @@ Module lookup(const std::string &key,
 bool has_translate_gizmo(const bNode &node);
 struct Batch {
   uint64_t count;
-  const float *data; /* Packed xyz or RGBA. */
+  const float *data; /* Packed xyz, RGBA or MeshBatch columns. */
+  const qx_wire::MeshSchema *mesh = nullptr;
   uint32_t width = 0, height = 0;
   bool single_color = false, gpu_staging = false;
   Compute compute = Compute::CPU;
@@ -55,6 +61,7 @@ struct Batch {
   float offset[3];
   std::string effect, attribute, source;
 };
+bool fits_mesh(const Module &module, uint64_t count, const qx_wire::MeshSchema &schema);
 bool fits_image(const Module &module, uint64_t width, uint64_t height);
 bool fits(const Module &module, uint64_t count, bool column);
 struct Candidate {

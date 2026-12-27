@@ -5268,7 +5268,15 @@ static void def_qx_color(BlenderRNA * /*brna*/, StructRNA *srna)
 
 static void def_qx_external(BlenderRNA * /*brna*/, StructRNA *srna)
 {
-  PropertyRNA *prop = RNA_def_property(srna, "source", PROP_POINTER, PROP_NONE);
+  /* The socket layout must survive missing packages. Zero keeps the original Point template. */
+  PropertyRNA *prop = RNA_def_property(srna, "qx_mesh_domain", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "custom1");
+  RNA_def_property_range(prop, 0, 4);
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "source", PROP_POINTER, PROP_NONE);
   RNA_def_property_pointer_sdna(prop, nullptr, "id");
   RNA_def_property_struct_type(prop, "Text");
   RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);

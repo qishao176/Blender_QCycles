@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <string_view>
+
 #include "BKE_anonymous_attribute_id.hh"
 #include "BKE_attribute.hh"
+#include "BKE_deform.hh"
 #include "BKE_global.hh"
 #include "BKE_mesh.hh"
 #include "BLI_listbase_iterator.hh"
@@ -16,8 +19,12 @@
 
 namespace blender::nodes::node_geo_qx_external_cc {
 
+/* Host declarations and the saved layout agree even when the package is disabled. */
 static void declare(NodeDeclarationBuilder &b)
 {
+  const bNode *node = b.node_or_null();
+  const int domain = node ? node->custom1 : 0;
+  const bool detail = domain == qx_wire::MeshDetail;
   b.use_custom_socket_order();
   b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Geometry"_ustr);
@@ -25,21 +32,165 @@ static void declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bool>("Selection"_ustr)
       .default_value(true)
       .hide_value()
-      .evaluated_geometry_field();
+      .evaluated_geometry_field()
+      .available(!detail);
   b.add_input<decl::Vector>("Offset"_ustr).subtype(PROP_TRANSLATION);
-  b.add_input<decl::String>("Attribute"_ustr).is_attribute_name();
+  b.add_input<decl::String>("Attribute"_ustr).is_attribute_name().available(!domain);
+  if (domain) {
+    b.add_input<decl::String>("Bindings"_ustr)
+        .description("Comma-separated columns, e.g. f@weight, v@flow, rf@weight")
+        .available(!detail);
+    b.add_input<decl::Geometry>("Reference"_ustr)
+        .description("Read-only mesh with the same element count on this domain")
+        .available(!detail);
+    if (detail) {
+      b.add_output<decl::Float>("Value"_ustr);
+      b.add_output<decl::Vector>("Vector"_ustr);
+    }
+  }
 }
 
 static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
 {
   const auto &node = *static_cast<const bNode *>(ptr->data);
   bool program = false;
-  if (!qx::lookup(qx::binding(node, "qx_package"), qx::binding(node, "qx_effect"), program)) {
+  const qx::Effect *descriptor = nullptr;
+  const auto module = qx::lookup(qx::binding(node, "qx_package"),
+                                 qx::binding(node, "qx_effect"),
+                                 program,
+                                 false,
+                                 &descriptor);
+  if (!module || descriptor->mesh_domain != node.custom1) {
     layout.label("Missing extension", ICON_ERROR);
   }
-  if (program || node.id) {
+  if (program || node.id || node.custom1) {
     template_id(&layout, C, ptr, "source", "TEXT_OT_new", "TEXT_OT_open", nullptr);
   }
+}
+
+static bool allowed_attribute(const Mesh &mesh, const StringRef name)
+{
+  /* Vertex groups use the same Point/Float accessors, but have separate edit semantics.
+   * Custom normals are interpreted by name even where they are not listed as built-ins. */
+  return name.size() < 64 && name != "custom_normal" && !bke::attribute_name_is_anonymous(name) &&
+         !mesh.attributes().is_builtin(name) && bke::allow_procedural_attribute_access(name) &&
+         BKE_defgroup_name_index(&mesh.vertex_group_names, name) == -1;
+}
+
+/* Parse the explicit socket contract only. Never inspect or execute the Text language here. */
+static bool parse_bindings(std::string_view text, qx_wire::MeshSchema &schema)
+{
+  if (text.size() > 1024) {
+    return false;
+  }
+  while (!text.empty()) {
+    const size_t comma = text.find(',');
+    auto token = text.substr(0, comma);
+    while (!token.empty() && token.front() == ' ') {
+      token.remove_prefix(1);
+    }
+    while (!token.empty() && token.back() == ' ') {
+      token.remove_suffix(1);
+    }
+    if (schema.columns == qx_wire::max_columns) {
+      return false;
+    }
+    auto &col = schema.bindings[schema.columns];
+    if (token.starts_with("r")) {
+      col.reference = 1;
+      token.remove_prefix(1);
+    }
+    col.width = token.starts_with("f@") ? 1 : token.starts_with("v@") ? 3 : 0;
+    if (!col.width) {
+      return false;
+    }
+    const auto name = token.substr(2);
+    constexpr auto chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+    if (name.empty() || name.size() >= sizeof(col.name) || name.starts_with("ref_") ||
+        (name.front() >= '0' && name.front() <= '9') ||
+        name.find_first_not_of(chars) != std::string_view::npos)
+    {
+      return false;
+    }
+    if (name == "P" && (!col.reference || schema.domain != qx_wire::MeshPoint || col.width != 3)) {
+      return false;
+    }
+    for (const auto reserved :
+         {"ptnum", "primnum", "vtxnum", "offset", "numpt", "numprim", "numvtx", "value", "vector"})
+    {
+      if (name == reserved) {
+        return false;
+      }
+    }
+    for (uint32_t i = 0; i < schema.columns; i++) {
+      const auto &other = schema.bindings[i];
+      if (other.reference == col.reference && name == other.name) {
+        return false;
+      }
+    }
+    memcpy(col.name, name.data(), name.size());
+    schema.columns++;
+    if (comma == std::string_view::npos) {
+      break;
+    }
+    text.remove_prefix(comma + 1);
+    if (text.empty()) {
+      return false;
+    }
+  }
+  return qx_wire::mesh_shape(schema).output != 0;
+}
+
+template<typename T>
+static bool read_column(const Mesh &mesh, const StringRef name, const int count, float *dst)
+{
+  const auto reader = mesh.attributes().lookup<T>(name);
+  if (!reader || reader.varray.size() != count) {
+    return false;
+  }
+  if (reader.varray.is_span()) {
+    memcpy(dst, reader.varray.get_internal_span().data(), sizeof(T) * count);
+  }
+  else {
+    for (int i = 0; i < count; i++) {
+      const T value = reader.varray[i];
+      memcpy(dst + size_t(i) * (sizeof(T) / sizeof(float)), &value, sizeof(T));
+    }
+  }
+  return true;
+}
+
+template<typename T>
+static void copy_selected(const float *src, MutableSpan<T> dst, const IndexMask &mask)
+{
+  if (mask.size() == dst.size()) {
+    memcpy(dst.data(), src, sizeof(T) * dst.size());
+  }
+  else {
+    mask.foreach_index([&](const int i) {
+      memcpy(&dst[i], src + size_t(i) * (sizeof(T) / sizeof(float)), sizeof(T));
+    });
+  }
+}
+
+template<typename T>
+static bool write_column(Mesh &mesh,
+                         const StringRef name,
+                         const bke::AttrDomain domain,
+                         const int count,
+                         const float *src,
+                         const IndexMask &mask)
+{
+  auto writer = mesh.attributes_for_write().lookup_or_add_for_write_span<T>(name, domain);
+  if (!writer) {
+    return false;
+  }
+  const bool valid = writer.domain == domain && writer.span.size() == count;
+  if (valid) {
+    copy_selected<T>(src, writer.span, mask);
+  }
+  writer.finish();
+  return valid;
 }
 
 static void execute(GeoNodeExecParams params)
@@ -53,6 +204,7 @@ static void execute(GeoNodeExecParams params)
     }
     params.error_message_add(NodeWarningType::Error, message);
     params.set_output("Geometry"_ustr, std::move(geometry));
+    params.set_default_remaining_outputs();
   };
   if (!scope || scope->failed || !(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
     return fail("QCycles needs a trusted file and a stateless modifier");
@@ -67,68 +219,169 @@ static void execute(GeoNodeExecParams params)
   qx::Batch batch{};
   batch.effect = qx::binding(node, "qx_effect");
   bool program = false;
-  auto module = qx::lookup(qx::binding(node, "qx_package"), batch.effect, program);
-  if (!module) {
+  const qx::Effect *descriptor = nullptr;
+  const auto module = qx::lookup(
+      qx::binding(node, "qx_package"), batch.effect, program, false, &descriptor);
+  if (!module || descriptor->mesh_domain != node.custom1) {
     return fail("Missing or incompatible QCycles node package");
   }
+  auto reject = [&](const char *reason) {
+    qx::host_error(module, batch.effect, reason);
+    fail(reason);
+  };
   const Mesh *mesh = geometry.get_mesh();
-  if (!mesh || mesh->verts_num == 0) {
+  const bool detail = node.custom1 == qx_wire::MeshDetail;
+  const auto domain = node.custom1 == qx_wire::MeshFace   ? bke::AttrDomain::Face :
+                      node.custom1 == qx_wire::MeshCorner ? bke::AttrDomain::Corner :
+                                                            bke::AttrDomain::Point;
+  const int n = detail ? 1 : (mesh ? mesh->attributes().domain_size(domain) : 0);
+  if (!n) {
     params.set_output("Geometry"_ustr, std::move(geometry));
     return;
   }
-  const int n = mesh->verts_num;
-  batch.attribute = params.extract_input<std::string>("Attribute"_ustr);
-  if (n < 0 || !qx::fits(module, n, !batch.attribute.empty())) {
-    return fail("BUDGET_EXCEEDED");
-  }
+  const float3 offset = params.extract_input<float3>("Offset"_ustr);
+  memcpy(batch.offset, &offset, sizeof(batch.offset));
+  batch.count = n;
   if (program) {
     if (!node.id || GS(node.id->name) != ID_TXT || ID_MISSING(node.id)) {
-      return fail("A Text source is required");
+      return reject("MISSING_TEXT: a Text source is required");
     }
     const Text &text = *reinterpret_cast<const Text *>(node.id);
     for (const TextLine &line : text.lines) {
       if (line.len < 0 || batch.source.size() + size_t(line.len) + 1 > qx_wire::max_program) {
-        return fail("Source too large");
+        return reject("SOURCE_TOO_LARGE");
       }
       batch.source.append(line.line, line.len);
       batch.source.push_back('\n');
     }
   }
-  const auto attrs = mesh->attributes();
-  std::unique_ptr<float[]> column;
-  if (!batch.attribute.empty()) {
-    const auto &name = batch.attribute;
-    const auto meta = attrs.lookup_meta_data(name);
-    if (name.size() >= 64 || bke::attribute_name_is_anonymous(name) ||
-        name.find('\0') != std::string::npos || attrs.is_builtin(name) ||
-        !bke::allow_procedural_attribute_access(name) ||
-        (meta &&
-         (meta->domain != bke::AttrDomain::Point || meta->data_type != bke::AttrType::Float)))
-    {
-      return fail("Expected a named Point float attribute");
-    }
-    column.reset(new (std::nothrow) float[n]());
-    if (!column) {
-      return fail("HOST_CPU_OOM");
-    }
-    if (meta) {
-      params.used_named_attribute(name, NamedAttributeUsage::Read);
-      const auto reader = attrs.lookup<float>(name);
-      if (!reader) {
-        return fail("Cannot read attribute");
-      }
-      reader.varray.materialize(MutableSpan<float>(column.get(), n));
-    }
-    batch.values = column.get();
+  qx_wire::MeshSchema schema{};
+  schema.domain = node.custom1 ? node.custom1 : qx_wire::MeshPoint;
+  if (node.custom1) {
+    batch.mesh = &schema;
   }
-  const bke::MeshFieldContext context(*mesh, bke::AttrDomain::Point);
+  if (detail) {
+    /* Detail is one invocation with native single outputs, never a synthetic mesh domain. */
+    constexpr int exact_integer_limit = 1 << 24;
+    if (mesh && (mesh->verts_num > exact_integer_limit || mesh->faces_num > exact_integer_limit ||
+                 mesh->corners_num > exact_integer_limit))
+    {
+      return reject("DETAIL_COUNT_OVERFLOW: element counts must be exact in float32");
+    }
+    const float counts[4] = {mesh ? float(mesh->verts_num) : 0.0f,
+                             mesh ? float(mesh->faces_num) : 0.0f,
+                             mesh ? float(mesh->corners_num) : 0.0f,
+                             0.0f};
+    const uint8_t selected = 1;
+    batch.data = counts;
+    batch.selection = &selected;
+    qx::Candidate result;
+    if (const auto error = qx::run(module, batch, result); !error.empty()) {
+      return fail(error);
+    }
+    if (!qx::current(module, result.epoch) || scope->failed) {
+      return fail("CANCELLED");
+    }
+    params.set_output("Value"_ustr, result.data[0]);
+    params.set_output("Vector"_ustr, float3(result.data[1], result.data[2], result.data[3]));
+    params.set_output("Geometry"_ustr, std::move(geometry));
+    return;
+  }
+
+  GeometrySet reference;
+  if (batch.mesh) {
+    if (!parse_bindings(params.extract_input<std::string>("Bindings"_ustr), schema)) {
+      return reject("INVALID_BINDING: expected f@name, v@name, rf@name or rv@name");
+    }
+    if (!qx::fits_mesh(module, n, schema)) {
+      return fail("BUDGET_EXCEEDED");
+    }
+    reference = params.extract_input<GeometrySet>("Reference"_ustr);
+  }
+  else {
+    /* Keep Execute's original socket order and payload, including the zero-copy position view. */
+    batch.attribute = params.extract_input<std::string>("Attribute"_ustr);
+    if (!qx::fits(module, n, !batch.attribute.empty())) {
+      return fail("BUDGET_EXCEEDED");
+    }
+    if (!batch.attribute.empty()) {
+      if (batch.attribute.size() >= 64 || batch.attribute.find('\0') != std::string::npos) {
+        return reject("INVALID_BINDING: expected a named Point float attribute");
+      }
+      auto &col = schema.bindings[schema.columns++];
+      memcpy(col.name, batch.attribute.data(), batch.attribute.size());
+      col.width = 1;
+    }
+  }
+  static_assert(sizeof(float3) == 3 * sizeof(float));
+  const Mesh *other = reference.get_mesh();
+  const auto shape = qx_wire::mesh_shape(schema);
+  const bool point = domain == bke::AttrDomain::Point;
+  const size_t lanes = batch.mesh ? shape.input : schema.columns;
+  std::unique_ptr<float[]> snapshot;
+  if (lanes) {
+    snapshot.reset(new (std::nothrow) float[lanes * n]);
+    if (!snapshot) {
+      return reject("HOST_CPU_OOM");
+    }
+  }
+  float *cursor = snapshot.get();
+  if (batch.mesh) {
+    batch.data = cursor;
+    if (point) {
+      memcpy(cursor, mesh->vert_positions().data(), sizeof(float3) * n);
+      cursor += 3 * n;
+    }
+  }
+  else {
+    batch.data = reinterpret_cast<const float *>(mesh->vert_positions().data());
+    batch.values = cursor;
+  }
+  for (uint32_t i = 0; i < schema.columns; i++) {
+    const auto &col = schema.bindings[i];
+    const Mesh *owner = col.reference ? other : mesh;
+    if (!owner || owner->attributes().domain_size(domain) != n) {
+      return reject("REFERENCE_MISMATCH: a mesh with the same domain size is required");
+    }
+    const StringRef name(col.name);
+    if (col.reference && name == "P") {
+      memcpy(cursor, owner->vert_positions().data(), sizeof(float3) * n);
+      cursor += 3 * n;
+      continue;
+    }
+    if (!allowed_attribute(*owner, name)) {
+      return reject("INVALID_BINDING: protected attribute or vertex group");
+    }
+    const auto meta = owner->attributes().lookup_meta_data(name);
+    const auto type = col.width == 1 ? bke::AttrType::Float : bke::AttrType::Float3;
+    if (meta && (meta->domain != domain || meta->data_type != type)) {
+      return reject("INVALID_BINDING: attribute domain or type mismatch");
+    }
+    if (!meta) {
+      if (col.reference) {
+        return reject("REFERENCE_MISSING: expected an existing attribute");
+      }
+      memset(cursor, 0, sizeof(float) * n * col.width);
+    }
+    else {
+      params.used_named_attribute(name, NamedAttributeUsage::Read);
+      const bool ok = col.width == 1 ? read_column<float>(*owner, name, n, cursor) :
+                                       read_column<float3>(*owner, name, n, cursor);
+      if (!ok) {
+        return reject("INVALID_BINDING: cannot read attribute");
+      }
+    }
+    cursor += col.width * n;
+  }
+
+  const bke::MeshFieldContext context(*mesh, domain);
   fn::FieldEvaluator fields(context, n);
   fields.set_selection(params.extract_input<Field<bool>>("Selection"_ustr));
   fields.evaluate();
   const IndexMask mask = fields.get_evaluated_selection_as_mask();
   std::unique_ptr<uint8_t[]> selection(new (std::nothrow) uint8_t[n]());
   if (!selection) {
-    return fail("HOST_CPU_OOM");
+    return reject("HOST_CPU_OOM");
   }
   if (mask.size() == n) {
     memset(selection.get(), 1, n);
@@ -136,41 +389,39 @@ static void execute(GeoNodeExecParams params)
   else {
     mask.foreach_index([&](const int i) { selection[i] = 1; });
   }
-  batch.count = n;
   batch.selection = selection.get();
-  batch.data = reinterpret_cast<const float *>(mesh->vert_positions().data());
-  const float3 offset = params.extract_input<float3>("Offset"_ustr);
-  memcpy(batch.offset, &offset, sizeof(batch.offset));
   qx::Candidate result;
-  const std::string error = qx::run(module, batch, result);
-  if (!error.empty()) {
+  if (const auto error = qx::run(module, batch, result); !error.empty()) {
     return fail(error);
   }
 
+  /* The output layout and mask come only from the host. All writers target a private
+   * candidate so a later column failure cannot publish an earlier column or position. */
   GeometrySet candidate = geometry;
   Mesh &dst = *candidate.get_mesh_for_write();
-  if (batch.values) {
-    auto writer = dst.attributes_for_write().lookup_or_add_for_write_span<float>(
-        batch.attribute, bke::AttrDomain::Point);
-    if (!writer) {
-      return fail("Cannot write attribute");
+  const float *values = result.data.get();
+  if (point) {
+    if (memcmp(values, batch.data, sizeof(float3) * n) != 0) {
+      copy_selected<float3>(values, dst.vert_positions_for_write(), mask);
+      dst.tag_positions_changed();
     }
-    for (int i = 0; i < n; i++) {
-      writer.span[i] = selection[i] ? result.data[3 * n + i] : batch.values[i];
+    values += 3 * n;
+  }
+  for (uint32_t i = 0; i < schema.columns; i++) {
+    const auto &col = schema.bindings[i];
+    if (col.reference) {
+      continue;
     }
-    writer.finish();
-    params.used_named_attribute(batch.attribute, NamedAttributeUsage::Write);
+    const StringRef name(col.name);
+    const bool ok = col.width == 1 ? write_column<float>(dst, name, domain, n, values, mask) :
+                                     write_column<float3>(dst, name, domain, n, values, mask);
+    if (!ok) {
+      return reject("INVALID_BINDING: cannot write attribute");
+    }
+    params.used_named_attribute(name, NamedAttributeUsage::Write);
+    values += col.width * n;
   }
-  MutableSpan<float3> positions = dst.vert_positions_for_write();
-  if (mask.size() == n) {
-    memcpy(positions.data(), result.data.get(), sizeof(float3) * n);
-  }
-  else {
-    mask.foreach_index(
-        [&](const int i) { memcpy(&positions[i], result.data.get() + 3 * i, sizeof(float3)); });
-  }
-  dst.tag_positions_changed();
-  if (!qx::current(module, result.epoch)) {
+  if (!qx::current(module, result.epoch) || scope->failed) {
     return fail("CANCELLED");
   }
   params.set_output("Geometry"_ustr, std::move(candidate));
@@ -181,7 +432,7 @@ static void node_register()
   static bke::bNodeType type;
   geo_node_type_base(&type, "GeometryNodeQXExternal"_ustr);
   type.ui_name = "QCycles Extension";
-  type.ui_description = "Run an enabled QCycles Mesh Point extension";
+  type.ui_description = "Run an enabled QCycles mesh extension";
   type.nclass = NODE_CLASS_GEOMETRY;
   type.geometry_node_execute = execute;
   type.declare = declare;

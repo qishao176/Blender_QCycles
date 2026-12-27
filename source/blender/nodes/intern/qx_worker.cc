@@ -421,6 +421,22 @@ bool fits_image(const Module &module, uint64_t width, uint64_t height)
   return true;
 }
 
+bool fits_mesh(const Module &module, uint64_t count, const MeshSchema &schema)
+{
+  /* Both the host snapshot and its read-only mapping include a selection byte.
+   * The reply mapping and its private copy never contain reference columns. */
+  const MeshShape shape = mesh_shape(schema);
+  const uint64_t element = 8 * (shape.input + shape.output) + 2;
+  if (!shape.output || !count || count > max_points ||
+      (schema.domain == MeshDetail && count != 1) ||
+      count > (module->budget - sizeof(MeshSchema) - guard_size) / element)
+  {
+    host_error(module, "MeshBatch", "BUDGET_EXCEEDED");
+    return false;
+  }
+  return true;
+}
+
 bool fits(const Module &module, uint64_t count, bool column)
 {
   /* Input, output, private copy, selection and optional materialized float column. */
@@ -453,29 +469,45 @@ static std::string attempt(const Module &p,
     return reason;
   };
   const bool image = b.width != 0;
-  const uint32_t stride = image || b.values ? 16 : 12;
-  const bool valid = image ? fits_image(p, b.width, b.height) &&
-                                  uint64_t(b.width) * b.height == b.count &&
-                                  (!b.single_color || b.count == 1) && !b.values && !b.selection :
-                             fits(p, b.count, b.values != nullptr) && b.selection;
+  const MeshShape shape = b.mesh ? mesh_shape(*b.mesh) : MeshShape{};
+  const uint32_t stride = b.mesh ? shape.output * 4 : (image || b.values ? 16 : 12);
+  bool valid;
+  if (b.mesh) {
+    valid = !image && !b.values && b.selection && fits_mesh(p, b.count, *b.mesh);
+  }
+  else if (image) {
+    valid = fits_image(p, b.width, b.height) && uint64_t(b.width) * b.height == b.count &&
+            (!b.single_color || b.count == 1) && !b.values && !b.selection;
+  }
+  else {
+    valid = fits(p, b.count, b.values != nullptr) && b.selection;
+  }
   if (!valid || !b.data || b.source.size() > max_program ||
       b.effect.size() >= 64 || b.attribute.size() >= 64)
   {
     return fail("BUDGET_EXCEEDED");
   }
   const DWORD bytes = DWORD(b.count * stride);
-  const DWORD input_bytes = bytes + (image ? 0 : DWORD(b.count));
+  const DWORD payload = b.mesh ? DWORD(sizeof(MeshSchema) + b.count * shape.input * 4) : bytes;
+  const DWORD input_bytes = payload + (image ? 0 : DWORD(b.count));
   Region input, output;
   out.data.reset(new (std::nothrow) float[bytes / 4]);
   if (!out.data || !input.create(input_bytes) || !output.create(bytes + guard_size)) {
     return fail("HOST_CPU_OOM");
   }
-  memcpy(input.data, b.data, image ? bytes : b.count * 12);
+  if (b.mesh) {
+    memcpy(input.data, b.mesh, sizeof(MeshSchema));
+    memcpy(
+        static_cast<char *>(input.data) + sizeof(MeshSchema), b.data, b.count * shape.input * 4);
+  }
+  else {
+    memcpy(input.data, b.data, image ? bytes : b.count * 12);
+  }
   if (b.values) {
     memcpy(static_cast<char *>(input.data) + b.count * 12, b.values, b.count * 4);
   }
   if (!image) {
-    memcpy(static_cast<char *>(input.data) + bytes, b.selection, b.count);
+    memcpy(static_cast<char *>(input.data) + payload, b.selection, b.count);
   }
   memset(static_cast<uint8_t *>(output.data) + bytes, 0xa5, guard_size);
   memset(output.data, 0xff, bytes); /* Unwritten floats fail finite validation. */
@@ -486,7 +518,10 @@ static std::string attempt(const Module &p,
     std::lock_guard guard(p->diagnostics);
     task.header.request = ++p->info.requests;
     p->info.bytes = input_bytes + bytes;
-    p->info.shape = image ? (b.single_color ? "Single" : "Image") : "Mesh Point";
+    static constexpr const char *domains[] = {
+        "Mesh Point", "Mesh Point", "Mesh Face", "Mesh Corner", "Mesh Detail"};
+    p->info.shape = image ? (b.single_color ? "Single" : "Image") :
+                            domains[b.mesh ? b.mesh->domain : 0];
     p->info.width = b.width;
     p->info.height = b.height;
     p->info.gpu_staging = b.gpu_staging;
@@ -512,16 +547,16 @@ static std::string attempt(const Module &p,
       return fail(err.empty() ? "BAD_HELLO" : err);
     }
   }
-  task.header.opcode = image ? (gpu ? ColorBatchGPU : ColorBatch) : Execute;
-  task.header.reserved = b.width;
-  task.reserved = b.height;
+  task.header.opcode = b.mesh ? MeshBatch : image ? (gpu ? ColorBatchGPU : ColorBatch) : Execute;
+  task.header.reserved = b.mesh ? b.mesh->domain : b.width;
+  task.reserved = b.mesh ? shape.input : b.height;
   task.input = p->child->grant(input, FILE_MAP_READ);
   task.output = p->child->grant(output, FILE_MAP_WRITE);
   if (!task.input || !task.output) {
     return fail("MAPPING_FAILED");
   }
   task.count = b.count;
-  task.column = image ? b.single_color : b.values != nullptr;
+  task.column = b.mesh ? shape.output : uint32_t(image ? b.single_color : b.values != nullptr);
   task.source_size = uint32_t(b.source.size());
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
@@ -543,7 +578,9 @@ static std::string attempt(const Module &p,
     }
     return fail(err);
   }
-  const uint32_t format = image ? (b.single_color ? SingleRGBA : ImageRGBA) : PointColumns;
+  const uint32_t format = b.mesh ? MeshColumns :
+                          image  ? (b.single_color ? SingleRGBA : ImageRGBA) :
+                                   PointColumns;
   if (!valid_range(reply.offset, reply.count, reply.stride, bytes) || reply.offset ||
       reply.bytes != bytes || reply.count != b.count || reply.stride != stride ||
       reply.format != format || reply.access != 2)

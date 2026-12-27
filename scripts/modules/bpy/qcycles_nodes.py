@@ -18,6 +18,10 @@ _TEMPLATES = {
     "point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
     "point_text": (1, "GeometryNodeTree", "GeometryNodeQXExternal"),
     "color": (2, "CompositorNodeTree", "CompositorNodeQXExternal"),
+    "mesh_point_text": (3, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "mesh_face_text": (4, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "mesh_corner_text": (5, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "mesh_detail_text": (6, "GeometryNodeTree", "GeometryNodeQXExternal"),
 }
 
 
@@ -174,6 +178,9 @@ def new(tree, key, effect):
     try:
         node["qx_package"] = key
         node["qx_effect"] = effect
+        kind = _TEMPLATES[spec["template"]][0]
+        if kind >= 3:
+            node.qx_mesh_domain = kind - 2
         if spec.get("gizmo") == "translate":
             node.qx_translate = True
         node.label = spec["label"]

@@ -13,7 +13,7 @@ constexpr uint32_t version = 1;
 constexpr uint32_t max_points = 10000000;
 constexpr uint32_t max_program = 65536;
 constexpr uint32_t guard_size = 64; /* Host-owned trailer, outside advertised output. */
-enum : uint32_t { Hello = 1, Execute = 2, ColorBatch = 3, ColorBatchGPU = 4 };
+enum : uint32_t { Hello = 1, Execute = 2, ColorBatch = 3, ColorBatchGPU = 4, MeshBatch = 5 };
 enum : uint32_t {
   Ok = 0,
   CpuOom,
@@ -30,7 +30,49 @@ enum : uint32_t {
  * column = 0 for image or 1 for single color.
  * Input and output are tightly packed linear premultiplied float RGBA.
  * Reply.format must match the shape, including for a one-pixel texture. */
-enum : uint32_t { PointColumns = 1, ImageRGBA = 2, SingleRGBA = 3 };
+enum : uint32_t { PointColumns = 1, ImageRGBA = 2, SingleRGBA = 3, MeshColumns = 4 };
+/* MeshBatch: Header.reserved echoes the domain. Task.reserved and Task.column
+ * are input and output float counts per element. Input starts with MeshSchema,
+ * then contiguous columns (xyz interleaved within vectors), then selection bytes.
+ * Only Point has an implicit leading position column. Output omits the schema,
+ * read-only reference columns and selection. Detail uses one float4 in/out. */
+enum : uint32_t { MeshPoint = 1, MeshFace = 2, MeshCorner = 3, MeshDetail = 4 };
+constexpr uint32_t max_columns = 8;
+struct MeshColumn {
+  char name[64];
+  uint32_t width, reference;
+};
+struct MeshSchema {
+  uint32_t domain, columns;
+  MeshColumn bindings[max_columns];
+};
+static_assert(sizeof(MeshSchema) == 584);
+
+struct MeshShape {
+  uint32_t input = 0, output = 0;
+};
+inline MeshShape mesh_shape(const MeshSchema &schema)
+{
+  if (schema.domain == MeshDetail && schema.columns == 0) {
+    return {4, 4};
+  }
+  if (schema.domain < MeshPoint || schema.domain > MeshCorner || schema.columns > max_columns) {
+    return {};
+  }
+  MeshShape shape = schema.domain == MeshPoint ? MeshShape{3, 3} : MeshShape{};
+  for (uint32_t i = 0; i < schema.columns; i++) {
+    const MeshColumn &col = schema.bindings[i];
+    if ((col.width != 1 && col.width != 3) || col.reference > 1 || !col.name[0] || col.name[63]) {
+      return {};
+    }
+    shape.input += col.width;
+    if (!col.reference) {
+      shape.output += col.width;
+    }
+  }
+  return shape;
+}
+
 struct Header {
   uint32_t signature, protocol, opcode, reserved;
   uint64_t generation, request;
@@ -52,7 +94,8 @@ struct Reply {
   char package[64];
   char diagnostic[256];
 };
-static_assert(sizeof(Header) == 32 && offsetof(Task, source) == 272 && sizeof(Reply) == 400);
+static_assert(sizeof(Header) == 32 && sizeof(Task) == 65808 && offsetof(Task, source) == 272 &&
+              sizeof(Reply) == 400);
 /* Input = positions (xyz f32), optional f32 column, then count selection bytes.
  * Output = positions, optional column. Reply describes exactly this whole payload. */
 inline bool valid_range(uint64_t offset, uint64_t count, uint64_t stride, uint64_t capacity)
