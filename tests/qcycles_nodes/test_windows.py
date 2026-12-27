@@ -569,7 +569,7 @@ def bench():
             tree.nodes.remove(node)
     log("bench PASS")
 
-def compositor(device):
+def compositor(device, memory_only=False):
     install("qx_image")
     install("qx_fault")
     key = "qx_image@0.1.0"
@@ -662,6 +662,7 @@ def compositor(device):
 
     def render(name, expected=None):
         path = profile.parent / (name + ".exr")
+        before = (path.stat().st_mtime_ns, path.read_bytes()) if expected and path.is_file() else None
         scene.render.filepath = str(path)
         tree.update_tag()
         try:
@@ -672,7 +673,11 @@ def compositor(device):
             result = {'CANCELLED'}
         log(name, result, api.status(key), api.status(B))
         if expected:
-            assert not path.exists() and result == {'CANCELLED'}
+            assert result == {'CANCELLED'}
+            if before:
+                assert (path.stat().st_mtime_ns, path.read_bytes()) == before
+            else:
+                assert not path.exists()
             return
         assert path.is_file() and result == {'FINISHED'}
         image = bpy.data.images.load(str(path))
@@ -686,6 +691,11 @@ def compositor(device):
     bpy.utils.register_class(Pixels)
     try:
         scene.render.engine = Pixels.bl_idname
+        if memory_only:
+            import runpy
+            module = runpy.run_path(str(Path(__file__).with_name("test_gpu_memory.py")))
+            module["run"](tree, layers, out, gain, key, B, install, render, profile.parent)
+            return
         data = render("constant")
         assert api.status(key)["bytes"] == 32 and api.status(key)["shape"] == "Single"
         assert [socket.inferred_structure_type for socket in gain.inputs if socket.enabled] == ["SINGLE", "SINGLE"]
@@ -721,6 +731,13 @@ def compositor(device):
             assert status["bytes"] == width * height * 32
             assert status["pid"] == pid
             bpy.data.images.remove(image)
+        # A 512 MiB staging budget handles UHD but rejects DCI before any dispatch.
+        image = bpy.data.images.new("DCI", 4096, 2160, float_buffer=True)
+        source.image = image
+        before = api.status(key)["requests"]
+        render("dci_budget", "BUDGET_EXCEEDED")
+        assert api.status(key)["requests"] == before and api.status(key)["pid"] == pid
+        bpy.data.images.remove(image)
         tree.nodes.remove(source)
         tree.links.new(layers.outputs["Image"], gain.inputs["Image"])
         invert = api.new(tree, key, "invert_rgb")
@@ -776,7 +793,9 @@ def compositor(device):
     log(device, "compositor PASS")
 
 
-if "--image" in __import__("sys").argv:
+if "--gpu-memory" in __import__("sys").argv:
+    compositor("GPU", memory_only=True)
+elif "--image" in __import__("sys").argv:
     compositor("CPU")
 elif "--gpu" in __import__("sys").argv:
     compositor("GPU")

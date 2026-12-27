@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run in a VS x64 developer shell. The ZIPs are build products, never source assets."""
 from pathlib import Path
+import argparse
 import json
 import subprocess
 import zipfile
@@ -30,7 +31,7 @@ def unregister():
 '''
 
 
-def build(ident, names, flags):
+def build(ident, names, flags, *, extra=()):
     manifest = f'''schema_version = "1.0.0"
 id = "{ident}"
 version = "{version}"
@@ -59,6 +60,11 @@ platforms = ["windows-x64"]
         spec["menu_label"] = "QCycles Wrangle"
     if ident == "qx_demo":
         spec["nodes"][2]["submenu"] = ["Attributes"]
+    if ident == "qx_cuda":
+        spec.update(timeout_ms=5000, budget_mb=2)
+        for node in spec["nodes"]:
+            node.update(template="color", gpu_compositor="stage",
+                        compute="gpu" if node["id"] == "heap_oom" else "cpu")
     if ident == "qx_fault":
         for effect in ("fallback_oom", "fallback_unsupported", "strict_oom", "reject_device",
                        "bad_gpu_layout", "gpu_crash", "gpu_late", "gpu_overrun", "gpu_timeout"):
@@ -67,13 +73,13 @@ platforms = ["windows-x64"]
                                       gpu_compositor="reject" if effect == "reject_device" else "stage"))
         spec["nodes"].extend(dict(id="image_" + name, label="Image " + name, template="color",
                                   compute="cpu", gpu_compositor="stage")
-                             for name in ("gpu_oom", "cpu_oom", "stride", "overflow", "crash",
+                             for name in ("identity", "gpu_oom", "cpu_oom", "stride", "overflow", "crash",
                                           "format", "count", "nan", "overrun", "shape", "width"))
     exe = out / (ident + ".exe")
     subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/MT", "/W4",
                     "/I" + str(root / "source/blender/nodes"), *flags,
                     '/DQX_PACKAGE="' + ident + '@' + version + '"',
-                    str(here / "worker.cc"), "/Fe:" + str(exe), "/Fo:" + str(out / (ident + ".obj"))],
+                    str(here / "worker.cc"), *extra, "/Fe:" + str(exe), "/Fo:" + str(out / (ident + ".obj"))],
                    cwd=out, check=True)
     with zipfile.ZipFile(out / (ident + ".zip"), "w", zipfile.ZIP_DEFLATED) as zip_file:
         zip_file.writestr("blender_manifest.toml", manifest)
@@ -81,6 +87,20 @@ platforms = ["windows-x64"]
         zip_file.writestr("__init__.py", entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")"))
         zip_file.writestr("nodes.json", json.dumps(spec, indent=2))
         zip_file.write(exe, "worker.exe")
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--cuda-heap", type=Path, metavar="CUDA_TOOLKIT",
+                    help="Also build the optional CUDA device heap OOM test ZIP (CUDA 12.9)")
+args = parser.parse_args()
+if args.cuda_heap:
+    toolkit = args.cuda_heap.resolve(strict=True)
+    probe = out / "cuda_heap_probe.obj"
+    subprocess.run([str(toolkit / "bin/nvcc.exe"), "-std=c++17", "-arch=native",
+                    "-Xcompiler=/MT", "-c", str(here / "cuda_heap_probe.cu"), "-o", str(probe)],
+                   cwd=out, check=True)
+    build("qx_cuda", ["heap_oom", "heap_recover"], ["/DQX_CUDA_PROBE"],
+          extra=(str(probe), str(toolkit / "lib/x64/cudart_static.lib")))
 
 
 build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])

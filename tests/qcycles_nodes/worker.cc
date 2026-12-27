@@ -2,6 +2,7 @@
 /* Standalone reference peer. Build fault injection into the test package only. */
 #include "QX_wire.hh"
 #include <cstdlib>
+#include <cstdio>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -13,6 +14,10 @@
 
 #ifdef QX_WRANGLE
 #  include "../../tools/qcycles_nodes/wrangle.hh"
+#endif
+
+#ifdef QX_CUDA_PROBE
+extern "C" int qx_cuda_heap_probe();
 #endif
 
 using namespace qx_wire;
@@ -179,6 +184,23 @@ static void process(const Task &t, Reply &r)
         }
         dst[i + 3] = alpha;
       }
+    }
+#elif defined(QX_CUDA_PROBE)
+    if (gpu && strcmp(t.effect, "heap_oom") == 0) {
+      const int stage = qx_cuda_heap_probe();
+      if (stage == 0) {
+        r.status = GpuOom;
+      }
+      else {
+        std::snprintf(r.diagnostic, sizeof(r.diagnostic), "CUDA heap probe stage %d", stage);
+        r.status = ComputationFailed;
+      }
+    }
+    else if (!gpu && strcmp(t.effect, "heap_recover") == 0) {
+      memcpy(dst, src, r.bytes);
+    }
+    else {
+      r.status = Unsupported;
     }
 #elif defined(QX_FAULTS)
     memcpy(dst, src, r.bytes);

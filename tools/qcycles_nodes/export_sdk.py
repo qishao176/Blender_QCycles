@@ -63,6 +63,8 @@ source/blender/render/intern/engine.cc
 source/blender/render/intern/pipeline.cc
 tests/qcycles_nodes/build_packages.py
 tests/qcycles_nodes/gpu_gain.hh
+tests/qcycles_nodes/cuda_heap_probe.cu
+tests/qcycles_nodes/test_gpu_memory.py
 tests/qcycles_nodes/reject.py
 tests/qcycles_nodes/run_windows.ps1
 tests/qcycles_nodes/test_compositor_policy.py

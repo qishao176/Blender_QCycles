@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run after installation and build_packages.py. Never modify the user's profile.
-param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench, [switch]$ImageOnly, [switch]$GPU)
+param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench, [switch]$ImageOnly, [switch]$GPU,
+      [switch]$HostGPUFaults, [switch]$CudaHeap)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 if (!$Blender) { $Blender = "$root/build/install/blender.exe" }
@@ -9,6 +10,7 @@ $modes = @("denied", "test", "frame", "bench", "image")
 if ($ImageOnly) { $modes = @("image") }
 if ($GPU) { $modes += "gpu" }
 if ($Stress) { $modes += "stress" }
+if ($HostGPUFaults -or $CudaHeap) { $modes = @("gpu-memory") }
 foreach ($mode in $modes) {
     $dir = "$out/run-" + [guid]::NewGuid().ToString("N")
     New-Item -ItemType Directory -Path $dir | Out-Null
@@ -23,6 +25,8 @@ foreach ($mode in $modes) {
     $env:PYTHONDONTWRITEBYTECODE = "1"
     $trust = if ($mode -eq "denied") { "--disable-autoexec" } else { "--enable-autoexec" }
     $options = @("--$mode")
+    if ($HostGPUFaults) { $options += "--host-faults" }
+    if ($CudaHeap) { $options += "--cuda-heap" }
     if ($Workbench) { $options += "--workbench" }
     & $Blender -b --factory-startup -t $Threads $trust --python-exit-code 1 --python "$PSScriptRoot/test_windows.py" -- @options *> "$out/$mode.log"
     if ($LASTEXITCODE) {

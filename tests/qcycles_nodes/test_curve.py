@@ -3,6 +3,9 @@
 """Native NURBS inputs through the same CPU/GPU render path used by the image package."""
 
 
+from pathlib import Path
+
+
 def _roundtrip(curve, directory):
     import tempfile
     import bpy
@@ -33,7 +36,6 @@ def _roundtrip(curve, directory):
 
 
 def run(tree, gain, render):
-    from pathlib import Path
     import bpy
 
     scene = bpy.context.scene
