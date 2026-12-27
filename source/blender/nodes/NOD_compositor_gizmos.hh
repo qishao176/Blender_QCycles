@@ -10,12 +10,16 @@ namespace blender {
 struct bContext;
 struct bNode;
 struct wmGizmoGroup;
+struct wmGizmoType;
 struct ARegion;
 struct wmGizmoGroupType;
 
 namespace nodes::gizmos {
 
 bool node_has_gizmo(const bNode &node);
+void path_type(wmGizmoType *type);
+void path_group_node(wmGizmoGroupType *group);
+void path_group_image(wmGizmoGroupType *group);
 
 /* -------------------------------------------------------------------- */
 /** \name Common BBox Gizmos

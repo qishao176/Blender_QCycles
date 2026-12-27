@@ -13,7 +13,7 @@ PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
-                      "node_trust_v1", "worker_warning_v1", "node_description_v1"})
+                      "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -208,7 +208,10 @@ def _schema(node):
             lines.append(f"{side[0]} {ident} {typ} {shape} {source} {mute} {defaults} {name}")
     if any(p["structure"] == "FIELD" for p in s["inputs"]):
         _check("NodeSocketGeometry" in inputs.values(), "FIELD requires a mesh input")
-    if node.get("gizmo", "none") != "none":
+    if node.get("gizmo") == {"type": "curve_2d"}:
+        _check(comp, "UNSUPPORTED_GIZMO")
+        lines[0] = "1B"
+    elif node.get("gizmo", "none") != "none":
         gizmo = node["gizmo"]
         _check(comp and isinstance(gizmo, dict) and gizmo.keys() == {"type", "image", "x", "y"}
                and gizmo["type"] == "translate", "UNSUPPORTED_GIZMO")

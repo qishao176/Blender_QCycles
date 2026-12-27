@@ -123,6 +123,9 @@ inline MeshShape mesh_shape(const MeshSchema &schema)
  * Reply.count is the total output float count, stride=4, format=SocketPlanes. */
 enum : uint32_t { Scalar = 1, Vec3 = 3, RGBA = 4, Positions = 5, Private = 6 };
 enum : uint32_t { Single = 0, ImagePlane = 1, MeshVertices = 2 };
+/* curve_2d_v1 appends a read-only "$curve" Vec3 plane. Each anchor contributes
+ * three vectors in native order: left handle, anchor, right handle. */
+enum : uint32_t { BezierOpen = 3, BezierCyclic = 4 };
 struct SocketPlane {
   char id[40];
   uint32_t type, shape, access, stride;

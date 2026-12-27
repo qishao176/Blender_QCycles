@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BKE_curve.hh"
 #include "BKE_idprop.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
@@ -9,6 +10,7 @@
 #include "DNA_modifier_types.h"
 #include "DNA_node_types.h"
 #include "DNA_object_types.h"
+#include "MEM_guardedalloc.h"
 #include "NOD_qx.hh"
 #include "NOD_socket_declarations.hh"
 #include "NOD_socket_declarations_geometry.hh"
@@ -350,7 +352,9 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     }
     pending = 3;
   }
-  else if (compositor ? line != "1C" : (line != "1G" && line != "1P" && line != "1T")) {
+  else if (compositor ? (line != "1C" && line != "1B") :
+                        (line != "1G" && line != "1P" && line != "1T"))
+  {
     return false;
   }
   std::map<std::string, size_t> inputs;
@@ -622,6 +626,10 @@ bool install(std::string key,
                          (port.type == Positions ? 3 : port.type) * sizeof(float);
       effect.layout.push_back(plane);
     }
+    effect.curve_2d = effect.schema.starts_with("1B\n");
+    if (effect.curve_2d) {
+      effect.layout.push_back({"$curve", Vec3, 0, 1, 12, 0, 0});
+    }
     if (effect.id.empty() || effect.id.size() >= 64) {
       return false;
     }
@@ -816,6 +824,38 @@ bool valid_private_link(const bNodeLink &link)
   };
   const auto type = resolve(*link.fromnode, *link.fromsock);
   return !type.empty() && type == resolve(*link.tonode, *link.tosock);
+}
+
+const Nurb *bezier_2d(const ID *id)
+{
+  if (!id || id->id_type() != ID_CU_LEGACY || ID_MISSING(id)) {
+    return nullptr;
+  }
+  const Curve *cu = id_cast<const Curve *>(id);
+  if (!CU_IS_2D(cu) || cu->editnurb || !cu->nurb.is_single()) {
+    return nullptr;
+  }
+  const Nurb *nu = cu->nurb.first();
+  if (nu->type != CU_BEZIER || nu->pntsv != 1 || nu->pntsu < 2 || !nu->bezt ||
+      MEM_allocN_len(nu->bezt) / sizeof(BezTriple) < size_t(nu->pntsu))
+  {
+    return nullptr;
+  }
+  return nu;
+}
+
+bool has_curve_gizmo(const bNode &node)
+{
+  if ((node.custom2 & 3) != 3 || StringRef(node.idname) != "CompositorNodeQXExternal" ||
+      node.is_muted() || !trusted())
+  {
+    return false;
+  }
+  const Effect *effect = nullptr;
+  bool program;
+  const auto module = lookup(
+      binding(node, "qx_package"), binding(node, "qx_effect"), program, true, &effect);
+  return module && effect->curve_2d && matches(node, *effect);
 }
 
 bool has_translate_gizmo(const bNode &node, std::string *bindings)

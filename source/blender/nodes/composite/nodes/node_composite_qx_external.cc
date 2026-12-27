@@ -7,6 +7,7 @@
 #include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_math_half.hh"
 
+#include "BKE_curve.hh"
 #include "BKE_global.hh"
 #include "BKE_report.hh"
 #include "BLT_translation.hh"
@@ -16,6 +17,7 @@
 #include "GPU_texture.hh"
 #include "NOD_qx.hh"
 #include "QX_wire.hh"
+#include "UI_interface.hh"
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 #include "node_composite_util.hh"
@@ -103,9 +105,19 @@ static qx::Module module(const bNode &node, const qx::Effect **descriptor = null
   return package;
 }
 
-static void draw(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
+static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
 {
-  if (!module(*static_cast<const bNode *>(ptr->data))) {
+  const bNode &node = *static_cast<const bNode *>(ptr->data);
+  const qx::Effect *effect = nullptr;
+  const auto package = module(node, &effect);
+  if (package ? effect->curve_2d : qx::binding(node, "qx_schema").starts_with("1B\n")) {
+    ui::Layout &row = layout.row(true);
+    template_id(&row, C, ptr, "curve", nullptr, nullptr, nullptr);
+    if (package) {
+      row.prop(ptr, "show_curve_gizmo", ui::ITEM_R_TOGGLE, "", ICON_GIZMO);
+    }
+  }
+  if (!package) {
     layout.label(IFACE_("Missing extension"), ICON_ERROR);
   }
 }
@@ -292,6 +304,19 @@ class ExternalOperation : public NodeOperation {
         return "BAD_INPUT_LAYOUT";
       }
     }
+    if (effect.curve_2d) {
+      const Nurb *nu = qx::bezier_2d(node().id);
+      if (!nu) {
+        return "Select a 2D Curve with one Bezier spline and at least two points";
+      }
+      const bool cyclic = nu->flagu & CU_NURB_CYCLIC;
+      if (!plan.add(cyclic ? qx_wire::BezierCyclic : qx_wire::BezierOpen,
+                    3 * uint64_t(nu->pntsu),
+                    true))
+      {
+        return "BAD_CURVE_LAYOUT";
+      }
+    }
     return plan.reserve(package, lease_, context().use_gpu()) ? nullptr : "BUDGET_EXCEEDED";
   }
 
@@ -358,6 +383,21 @@ class ExternalOperation : public NodeOperation {
         }
         plan.inputs[i] = static_cast<const float *>(input.cpu_data().data());
       }
+    }
+    std::unique_ptr<float[]> curve;
+    if (effect.curve_2d) {
+      const Nurb *nu = qx::bezier_2d(node().id);
+      if (!nu || plan.planes.back().count != 3 * uint64_t(nu->pntsu)) {
+        return "BAD_CURVE_LAYOUT";
+      }
+      curve.reset(new (std::nothrow) float[9 * size_t(nu->pntsu)]);
+      if (!curve) {
+        return "HOST_CPU_CURVE_OOM";
+      }
+      for (const int i : IndexRange(nu->pntsu)) {
+        memcpy(&curve[9 * size_t(i)], nu->bezt[i].vec, 9 * sizeof(float));
+      }
+      plan.inputs.back() = curve.get();
     }
     qx::Candidate result;
     if (auto error = qx::run(package, batch, lease_, result); !error.empty()) {

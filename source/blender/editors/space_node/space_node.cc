@@ -63,6 +63,7 @@
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
 
+#include "NOD_compositor_gizmos.hh"
 #include "WM_api.hh"
 #include "WM_types.hh"
 
@@ -1495,6 +1496,8 @@ static void node_widgets()
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_backdrop_box_mask);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_backdrop_ellipse_mask);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_backdrop_split);
+  WM_gizmotype_append(nodes::gizmos::path_type);
+  WM_gizmogrouptype_append_and_link(gzmap_type, nodes::gizmos::path_group_node);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_compositor_translate);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_compositor_transform);
   WM_gizmogrouptype_append_and_link(gzmap_type, NODE_GGT_compositor_scale);

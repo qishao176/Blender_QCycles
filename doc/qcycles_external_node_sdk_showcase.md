@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.15
+# QCycles 节点 SDK 开发指引与验收 1.16
 
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
 
@@ -406,6 +406,58 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 | 变更合成域、主机 GPU 暂存或传输类型 | `source/blender/nodes/composite/nodes/node_composite_qx_external.cc` 的 `ExternalOperation::plan_schema`、`execute_schema`、`read_image`、`upload_image` |
 | 复现专用示例、私有引用或语言实现 | `tests/qcycles_nodes/build_packages.py` 的 `schema_nodes`、`build`，`tests/qcycles_nodes/worker.cc` 的 `process_sockets`、`wmain`，`tools/qcycles_nodes/wrangle.hh`。测试故障分支不能用于生产 |
 | 修改节点管理页、卸载确认或拖入测试 | `scripts/startup/bl_ui/space_userpref.py` 的 `USERPREF_PT_qcycles_nodes`，`scripts/addons_core/bl_pkg/bl_extension_ops.py` 的 `EXTENSIONS_OT_package_uninstall`，`tests/qcycles_nodes/test_drop.py` 的 `steps` |
+
+### 运动图形包与原生二维曲线
+
+这个例子展示如何让一份 Blender 数据同时服务节点、编辑器和独立进程。用同一个 Curve ID 编辑五个锚点，路径节点始终只有一个。图像直接经过 Blender 的 Transform，Worker 不需要读取任何像素。
+
+1. 确认 `"curve_2d_v1" in bpy.qcycles_nodes.FEATURES`。用 x64 Native Tools 命令提示符在 [path2d 示例目录](../tools/qcycles_nodes/path2d/example.py)运行 `python build.py`，或用开发包附的 `qx_path2d.zip`。把这个安装 ZIP 拖入 Blender，确认安装并在节点扩展中启用信任与运动图形。
+2. 在空场景的文本编辑器中打开并运行 `example.py`，或打开随附的示例工程。脚本只需运行一次。它创建原生 Curve、网格底图、标记图、节点树和进度动画，不注册定时器或绘制回调。仅安装插件不会自动向场景写入这些数据。
+3. 自己搭图时，在合成器按 Shift A → 运动图形 → 贝塞尔路径。选中节点，用曲线选择器指定一条含至少两个点的二维贝塞尔样条。将 X 和 Y 分别接到原生变换的同名输入。位置是单个三维向量，Z 为零。原生变换在这个版本用两个独立的像素输入。
+4. 接查看器，开启合成背景、操控器和活动节点显示，点击路径节点上的操控器图标。也可保留合成编辑器，在旁边的图像编辑器打开查看器图像并开启活动节点操控器。保持路径节点为活动节点。拖动白色锚点，Esc 取消，Ctrl Z 撤销。点击图标隐藏导线，轨迹和锚点不会写进输出图像。
+5. 播放第 1 至 97 帧，或直接为进度插入关键帧。进度先夹到 0 至 1。开放曲线有 N−1 段，闭合曲线有 N 段。每段分配相同参数区间，故路径速度取决于手柄与段长。如需匀速，应在插件里另做弧长重参数化。
+
+**只用 bpy 创建和复用原生数据**　以下代码可放在已有合成节点树 `tree` 的脚本中。给第二个节点的 `curve` 属性赋同一数据块即可共享。要分开编辑，用 `node.curve.copy()`。两个节点的进度、操控器开关和动画仍可独立设置。
+
+~~~python
+import bpy
+
+curve = bpy.data.curves.new("Flight", "CURVE")
+curve.dimensions = "2D"
+spline = curve.splines.new("BEZIER")
+spline.bezier_points.add(2)  # 新建时已有一点
+for p, xy in zip(spline.bezier_points, [(-220, -80), (0, 125), (240, -30)]):
+    p.co = (*xy, 0)
+    p.handle_left_type = p.handle_right_type = "AUTO"
+
+node = bpy.qcycles_nodes.new(tree, "qx_path2d@0.1.0", "path")
+node.curve = curve
+node.show_curve_gizmo = True
+tree.nodes.active = node
+for frame, progress in ((1, 0.0), (97, 1.0)):
+    node.inputs[0].default_value = progress
+    node.inputs[0].keyframe_insert(data_path="default_value", frame=frame)
+~~~
+
+**操作边界**　画面中心对应 (0, 0)，正 X 向右、正 Y 向上，单位为 Viewer 像素。此示例不反算节点之后的裁剪、缩放或旋转。Viewer 操控器负责移动已有锚点。增删点、手柄模式和拓扑继续用原生曲线编辑或 bpy。需要在三维视图编辑时，可用 `obj = bpy.data.objects.new("Flight", node.curve)` 和 `bpy.context.collection.objects.link(obj)` 把这份数据挂到对象上，编辑完成后退出编辑模式。对象变换和修改器不改变这里读取的局部坐标。共享引用会一起更新。
+
+**开发边界**　查看[声明](../tools/qcycles_nodes/path2d/nodes.json)、[注册器](../tools/qcycles_nodes/path2d/__init__.py)和[独立 Worker](../tools/qcycles_nodes/path2d/worker.cc)。数据布局见[曲线快照](qcycles_external_node_sdk_contract.md#二维曲线快照)。每段取当前锚点 A、它的右手柄 B、下一点的左手柄 C 和下一锚点 D。令 s = 1 − t，使用双精度计算 s³A + 3s²tB + 3st²C + t³D，最后输出 float32。显示细分只影响预览。仅添加类似效果时直接修改插件即可。需要新的 ID 种类、编辑器交互或传输形状时，才需扩展宿主的 `rna_nodetree.cc::def_qx_color`、`compositor_gizmos.cc::active_path`、`qx_worker.cc::bezier_2d` 和 `node_composite_qx_external.cc::plan_schema`。
+
+**回归方法**　自动化脚本 `tests/qcycles_nodes/test_path2d.py` 在隔离的出厂配置下运行。以下 PowerShell 示例从开发包根目录执行，变量 `$Blender` 指向包含本能力的主程序。在新的临时 PowerShell 会话中使用，完成后关闭该会话。
+
+~~~powershell
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("path2d_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $dir | Out-Null
+New-Item -ItemType File -Path "$dir/.path2d-test" | Out-Null
+$env:BLENDER_USER_RESOURCES = $dir
+$env:BLENDER_USER_CONFIG = "$dir/config"
+$env:BLENDER_USER_EXTENSIONS = "$dir/extensions"
+$env:BLENDER_USER_SCRIPTS = "$dir/scripts"
+$env:BLENDER_USER_DATAFILES = "$dir/datafiles"
+& $Blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python ./tests/qcycles_nodes/test_path2d.py -- ./qx_path2d.zip
+~~~
+
+脚本覆盖端点、分段中点、闭合回绕、分辨率 1 与 64、坐标修改、单独请求各输出、动画、错误帧不落盘、禁用后重开再启用。预期打印 `PATH2D PASS`。另用窗口验证两个编辑器的拖动、图标开关、取消、撤销、重做、静音、已动画曲线和关闭信任。用 CPU 与 GPU 合成器各渲染第 1、49、97 帧，标记中心相对于画面中心应为 (−296, −96)、(0, 0)、(290, 92)。检查导线没有写入 EXR。此例 Worker 始终用 CPU，GPU 合成器只消费单值。此测试不覆盖 Worker 设备分配或显存不足。
 
 ### 在原生界面控制 Gizmo
 

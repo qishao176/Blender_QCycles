@@ -16,6 +16,7 @@
 #include "BLI_string.hh"
 
 #include "BKE_context.hh"
+#include "BKE_curve.hh"
 #include "BKE_image.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_node.hh"
@@ -30,6 +31,9 @@
 
 #include "ED_gizmo_library.hh"
 #include "ED_image.hh"
+
+#include "GPU_immediate.hh"
+#include "GPU_immediate_util.hh"
 
 #include "IMB_imbuf_types.hh"
 
@@ -310,6 +314,232 @@ void bbox_draw_prepare_space_image(const bContext *C, wmGizmoGroup *gzgroup)
   const float2 offset = float2{sima->xof, sima->yof} * sima->zoom;
 
   node_gizmo_calc_matrix_space(region, sima->zoom, offset, gz->matrix_space);
+}
+
+/* One native gizmo per editor, regardless of the number of Bezier points.
+ * The overlay is independent of the compositor result and of Worker execution. */
+struct CurveTarget {
+  uint tree, curve;
+  int node, count;
+  bool operator==(const CurveTarget &) const = default;
+};
+
+struct CurveDrag {
+  CurveTarget target;
+  int index;
+  int2 mouse;
+  float3 initial[3];
+};
+
+static const Nurb *active_path(const bContext *C, CurveTarget *target = nullptr, ID **owner = nullptr)
+{
+  SpaceNode *snode = CTX_wm_space_node(C);
+  if (snode) {
+    if (!node_gizmo_is_set_visible(*snode)) {
+      return nullptr;
+    }
+  }
+  else {
+    const SpaceImage *sima = CTX_wm_space_image(C);
+    if (!sima || !image_gizmo_is_set_visible(*sima)) {
+      return nullptr;
+    }
+    snode = find_active_node_editor(C);
+  }
+  bNodeTree *tree = snode ? snode->edittree : nullptr;
+  bNode *node = tree ? bke::node_get_active(*tree) : nullptr;
+  if (!node || !qx::has_curve_gizmo(*node)) {
+    return nullptr;
+  }
+  const Nurb *nu = qx::bezier_2d(node->id);
+  if (!nu) {
+    return nullptr;
+  }
+  /* Only the progress socket is meant to be animated during direct manipulation.
+   * Never edit an evaluated ID or compete with another source of point positions. */
+  const Curve *cu = id_cast<const Curve *>(node->id);
+  if (cu->key || (cu->adt && (cu->adt->action || cu->adt->drivers.first() ||
+                              cu->adt->nla_tracks.first())))
+  {
+    return nullptr;
+  }
+  if (target) {
+    Main *main = CTX_data_main(C);
+    if (!BKE_id_is_editable(main, &tree->id) || !BKE_id_is_editable(main, node->id) ||
+        ID_IS_OVERRIDE_LIBRARY(node->id))
+    {
+      return nullptr;
+    }
+    *target = {tree->id.session_uid, node->id->session_uid, node->identifier, nu->pntsu};
+  }
+  if (owner) {
+    *owner = node->id;
+  }
+  return nu;
+}
+
+static float2 path_screen(const wmGizmo &gz, const float *co)
+{
+  return float2(gz.matrix_space[3]) + float2(co) * gz.matrix_space[0][0];
+}
+
+static void path_draw(const bContext *C, wmGizmo *gz)
+{
+  const Nurb *nu = active_path(C);
+  if (!nu) {
+    return;
+  }
+  const uint pos = GPU_vertformat_attr_add(
+      immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
+  immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
+  /* Tessellate the display only. Use small independent strips to bound scratch space. */
+  const int segments = nu->pntsu - (nu->flagu & CU_NURB_CYCLIC ? 0 : 1);
+  for (const int i : IndexRange(segments)) {
+    const BezTriple &a = nu->bezt[i], &b = nu->bezt[(i + 1) % nu->pntsu];
+    constexpr int steps = 48;
+    float2 points[steps + 1];
+    for (const int axis : IndexRange(2)) {
+      BKE_curve_forward_diff_bezier(a.vec[1][axis], a.vec[2][axis], b.vec[0][axis],
+                                    b.vec[1][axis], &points[0][axis], steps, sizeof(float2));
+    }
+    immUniformColor3f(0.2f, 0.95f, 1.0f);
+    immBegin(GPU_PRIM_LINE_STRIP, steps + 1);
+    for (const float2 &co : points) {
+      immVertex2fv(pos, path_screen(*gz, co));
+    }
+    immEnd();
+  }
+  for (const int i : IndexRange(nu->pntsu)) {
+    const float2 p = path_screen(*gz, nu->bezt[i].vec[1]);
+    const bool hot = (gz->state & (WM_GIZMO_STATE_HIGHLIGHT | WM_GIZMO_STATE_MODAL)) &&
+                     gz->highlight_part == i;
+    immUniformColor3f(0.03f, 0.06f, 0.10f);
+    imm_draw_circle_fill_2d(pos, p.x, p.y, 6 * U.pixelsize, 20);
+    immUniformColor3f(1.0f, hot ? 0.5f : 1.0f, hot ? 0.04f : 1.0f);
+    imm_draw_circle_fill_2d(pos, p.x, p.y, 4 * U.pixelsize, 20);
+  }
+  immUnbindProgram();
+}
+
+static int path_select(bContext *C, wmGizmo *gz, const int mouse[2])
+{
+  CurveTarget target;
+  const Nurb *nu = active_path(C, &target);
+  int best = -1;
+  float radius = 10 * U.pixelsize;
+  if (nu) {
+    for (const int i : IndexRange(nu->pntsu)) {
+      const float2 p = path_screen(*gz, nu->bezt[i].vec[1]);
+      const float distance = math::distance(float2(int2(mouse)), p);
+      if (distance < radius) {
+        radius = distance;
+        best = i;
+      }
+    }
+  }
+  return best;
+}
+
+static wmOperatorStatus path_invoke(bContext *C, wmGizmo *gz, const wmEvent *event)
+{
+  CurveTarget target;
+  const Nurb *nu = active_path(C, &target);
+  const int index = gz->highlight_part;
+  if (!nu || index < 0 || index >= nu->pntsu || !(gz->matrix_space[0][0] > 0.0f)) {
+    return OPERATOR_CANCELLED;
+  }
+  auto *drag = MEM_new<CurveDrag>(__func__);
+  drag->target = target;
+  drag->index = index;
+  WM_event_drag_start_mval(event, CTX_wm_region(C), drag->mouse);
+  for (const int i : IndexRange(3)) {
+    drag->initial[i] = float3(nu->bezt[index].vec[i]);
+  }
+  gz->interaction_data = drag;
+  return OPERATOR_RUNNING_MODAL;
+}
+
+static bool path_move(bContext *C, const CurveDrag &drag, const float2 delta)
+{
+  CurveTarget target;
+  ID *id;
+  const Nurb *nu = active_path(C, &target, &id);
+  if (!nu || target != drag.target || !is_finite_v2(delta)) {
+    return false;
+  }
+  BezTriple &point = nu->bezt[drag.index];
+  PointerRNA ptr = RNA_pointer_create_discrete(id, RNA_BezierSplinePoint, &point);
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, "co");
+  if (!prop || !RNA_property_editable(&ptr, prop)) {
+    return false;
+  }
+  float3 moved[3];
+  for (const int i : IndexRange(3)) {
+    moved[i] = drag.initial[i] + float3(delta, 0.0f);
+    if (!is_finite_v3(moved[i])) {
+      return false;
+    }
+  }
+  for (const int i : IndexRange(3)) {
+    copy_v3_v3(point.vec[i], moved[i]);
+  }
+  /* Recalculate AUTO and VECTOR handles via the native Curve RNA update. */
+  RNA_property_update(C, &ptr, prop);
+  WM_event_add_notifier(C, NC_NODE | NA_EDITED, nullptr);
+  return true;
+}
+
+static wmOperatorStatus path_modal(bContext *C, wmGizmo *gz, const wmEvent *event,
+                                    eWM_GizmoFlagTweak /*flags*/)
+{
+  const auto &drag = *static_cast<const CurveDrag *>(gz->interaction_data);
+  const float2 delta = float2(int2(event->mval) - drag.mouse) / gz->matrix_space[0][0];
+  return path_move(C, drag, delta) ? OPERATOR_RUNNING_MODAL : OPERATOR_CANCELLED;
+}
+
+static void path_exit(bContext *C, wmGizmo *gz, const bool cancel)
+{
+  if (cancel && gz->interaction_data) {
+    path_move(C, *static_cast<const CurveDrag *>(gz->interaction_data), float2(0));
+  }
+}
+
+void path_type(wmGizmoType *type)
+{
+  type->idname = "GIZMO_GT_curve_2d";
+  type->struct_size = sizeof(wmGizmo);
+  type->draw = path_draw;
+  type->test_select = path_select;
+  type->invoke = path_invoke;
+  type->modal = path_modal;
+  type->exit = path_exit;
+}
+
+static void path_group(wmGizmoGroupType *group)
+{
+  group->name = "Curve Path";
+  group->flag |= WM_GIZMOGROUPTYPE_PERSISTENT;
+  group->poll = [](const bContext *C, wmGizmoGroupType *) { return active_path(C) != nullptr; };
+  group->setup = [](const bContext *, wmGizmoGroup *gzgroup) {
+    wmGizmo *gz = WM_gizmo_new("GIZMO_GT_curve_2d", gzgroup, nullptr);
+    WM_gizmo_set_flag(gz, WM_GIZMO_DRAW_MODAL, true);
+    gizmo_group_enable_undo(gzgroup);
+  };
+  group->setup_keymap = WM_gizmogroup_setup_keymap_generic_maybe_drag;
+}
+
+void path_group_node(wmGizmoGroupType *group)
+{
+  path_group(group);
+  group->idname = "NODE_GGT_curve_2d";
+  group->draw_prepare = bbox_draw_prepare_space_node;
+}
+
+void path_group_image(wmGizmoGroupType *group)
+{
+  path_group(group);
+  group->idname = "IMAGE_GGT_curve_2d";
+  group->draw_prepare = bbox_draw_prepare_space_image;
 }
 
 static void gizmo_node_box_mask_prop_matrix_get(const wmGizmo *gz,

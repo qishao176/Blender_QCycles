@@ -47,6 +47,7 @@ source/blender/depsgraph/intern/builder/deg_builder_relations.cc
 source/blender/editors/geometry/node_group_operator.cc
 source/blender/editors/object/object_bake_simulation.cc
 source/blender/editors/object/object_modifier.cc
+source/blender/editors/space_image/space_image.cc
 source/blender/editors/space_node/node_draw.cc
 source/blender/editors/space_node/node_intern.hh
 source/blender/editors/space_node/node_select.cc
@@ -57,6 +58,7 @@ source/blender/makesrna/intern/rna_text_api.cc
 source/blender/makesrna/intern/rna_userdef.cc
 source/blender/modifiers/intern/MOD_nodes.cc
 source/blender/nodes/CMakeLists.txt
+source/blender/nodes/NOD_compositor_gizmos.hh
 source/blender/nodes/NOD_qx.hh
 source/blender/nodes/QX_wire.hh
 source/blender/nodes/composite/CMakeLists.txt
@@ -72,6 +74,12 @@ source/blender/python/intern/bpy_app_handlers.cc
 source/blender/render/intern/compositor.cc
 source/blender/render/intern/engine.cc
 source/blender/render/intern/pipeline.cc
+tools/qcycles_nodes/path2d/__init__.py
+tools/qcycles_nodes/path2d/blender_manifest.toml
+tools/qcycles_nodes/path2d/nodes.json
+tools/qcycles_nodes/path2d/worker.cc
+tools/qcycles_nodes/path2d/build.py
+tools/qcycles_nodes/path2d/example.py
 tests/qcycles_nodes/build_packages.py
 tests/qcycles_nodes/gpu_gain.hh
 tests/qcycles_nodes/helper.cc
@@ -83,6 +91,7 @@ tests/qcycles_nodes/test_chains.py
 tests/qcycles_nodes/test_private.py
 tests/qcycles_nodes/test_compositor_policy.py
 tests/qcycles_nodes/test_curve.py
+tests/qcycles_nodes/test_path2d.py
 tests/qcycles_nodes/test_drop.py
 tests/qcycles_nodes/test_cycles.py
 tests/qcycles_nodes/test_schema.py

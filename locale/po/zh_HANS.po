@@ -168355,6 +168355,23 @@ msgctxt "QX"
 msgid "HOST_GPU_OWNER_CPU_OOM"
 msgstr "无法保存输出纹理（HOST_GPU_OWNER_CPU_OOM）"
 
+msgid "Show Curve Gizmo"
+msgstr "显示曲线操控器"
+
+msgid "Edit the active path on the Viewer image"
+msgstr "在查看器图像上编辑活动路径"
+
+msgid "One 2D Bezier spline in pixel coordinates"
+msgstr "以像素为坐标的单条二维贝塞尔样条"
+
+msgctxt "QX"
+msgid "curve_2d"
+msgstr "二维曲线"
+
+msgctxt "QX"
+msgid "Select a 2D Curve with one Bezier spline and at least two points"
+msgstr "请选择仅含一条贝塞尔样条且至少有两个控制点的二维曲线"
+
 msgctxt "QX"
 msgid "HOST_CPU_OWNER_OOM"
 msgstr "无法保存输出图像（HOST_CPU_OWNER_OOM）"

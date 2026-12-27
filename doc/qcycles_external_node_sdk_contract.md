@@ -1,10 +1,10 @@
-# QCycles 节点 SDK 约定 1.15-draft
+# QCycles 节点 SDK 约定 1.16-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[开发指引与验收](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 声明速查
 
-初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.15、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
+初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.16、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
 
 ### nodes.json 根对象
 
@@ -33,7 +33,7 @@
 | `description` | 可选，节点工具提示，使用时检查 `node_description_v1`。详见[节点说明](#节点说明) |
 | `submenu` | 可选，相对包根的标题数组，默认空。树类型由声明决定，无需再填顶层 tree |
 | `compute`、`gpu_compositor` | 所有合成节点必填，几何禁止。见[设备策略](#合成器设备策略与-color-模板) |
-| `gizmo` | 仅合成。省略时无操控器。schema 用绑定对象，color 模板用字符串，详见下文。检查 `translate_v1` |
+| `gizmo` | 仅合成。省略时无操控器。schema 用绑定对象，color 模板用字符串，详见下文。按类型检查 `translate_v1` 或 `curve_2d_v1` |
 | `preview` | 可选，只用于符合[预览约束](#求解与工具)的几何 schema，检查 `mesh_preview_v1` |
 
 ### 安装版本与工程身份
@@ -95,11 +95,20 @@
 - 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何用原生连线和 pin_gizmo，见开发指引。Worker 只接收参数值。
 - `qx_schema` 是宿主保存的声明快照，脚本不应改写。匹配时核对精确包版本、效果、快照、实际 ID、顺序和类型。缺包时只重建原生端口。更新不自动迁移动画索引或链接，不能把旧 ID 改作新用途。
 
+### 二维曲线快照
+
+合成 schema 声明 `"gizmo":{"type":"curve_2d"}`，要求能力 `curve_2d_v1`。注册时绑定原生 Curve ID 及可选的宿主操控器，保存的声明首行为 `1B`。用 `node.curve` 引用数据块，`node.show_curve_gizmo` 决定显示。开关默认关闭，与求值和传输无关。不能在同一声明里另加 translate。ID 和连线按 Blender 规则计数、撤销与保存，缺包保留引用。普通合成节点不会收到额外数据。
+
+- 快照读取求值后的传统二维 Curve，要求恰好一条 BEZIER 样条，至少两个锚点。不读取对象变换、修改器、编辑模式缓冲区或曲线显示网格。空引用、多样条、三维或类型不符时本次失败，拒绝发布。
+- 在所有声明输入和输出描述之后追加一个保留 ID 为 `$curve` 的 SocketPlane。Task.column 包括这一项，Task.count 仍由普通端口的图像域决定。type=3、access=1、stride=12、shape=3（开放）或 4（闭合），count=3N。每个点按左手柄、锚点、右手柄顺序给出三个 xyz 向量，均为小端 float32，按本地 XY 求值。数组排在只读输入负载末尾。禁止写回曲线、传递指针或将这个保留 ID 用作插槽。
+- 示例有 1 入 3 出和一个快照，描述区 360 字节。进度占 4 字节，五个点占 180 字节。只请求 X、Y 时输出共 8 字节，合计 552 字节。仅请求位置时输出 12 字节。Worker 仍须验证每项的类型、顺序、访问、偏移、长度、乘加和有效数值。
+- 图标只影响活动节点的编辑器预览。只读引用不可拖动。带形态键或曲线自身有活动动作、驱动或 NLA 时，不提供交互覆盖。可动画的进度输入不受此限。操控器在主线程按当前上下文解析树、节点与数据块，不接受插件绘制函数或 Worker 发来的编辑命令。
+
 ### SocketBatch 传输
 
 操作码 8 请求 CPU，9 请求 GPU。沿用原有握手与回退条件。Task.column 是描述数，Task.count 为点数或像素数，无域时为 1。几何两个尺寸字段均为 0，合成按 ColorBatch 填写。只读映射从字节 0 开始依序放置全部输入、输出描述，紧接输入负载。输出映射从 0 开始只放请求的负载，末尾由宿主保留哨兵。
 
-每个 SocketPlane 共 72 字节，依次为 40 字节以零结尾的 ID，四个 uint32（type、shape、access、stride）和两个 uint64（offset、count）。type 为 1 标量、3 向量、4 颜色、5 位置、6 私有引用。stride 分别为 4、12、16、12、32 字节，前四种使用 float32 分量。shape 为 0 单值、1 图像、2 网格点。单值只传一个元素。access 为 1 只读输入、2 请求的输出、0 未使用输出。未使用输出 count 和 offset 均为 0。其余 offset 为所在映射内的字节位置，按表顺序紧密排列。Worker 在访问前验证布局，按列批量读取。宿主从不接受 Worker 指定的布局。
+每个 SocketPlane 共 72 字节，依次为 40 字节以零结尾的 ID，四个 uint32（type、shape、access、stride）和两个 uint64（offset、count）。type 为 1 标量、3 向量、4 颜色、5 位置、6 私有引用。stride 分别为 4、12、16、12、32 字节，前四种使用 float32 分量。shape 为 0 单值、1 图像、2 网格点，曲线快照另用 3、4。单值只传一个元素。access 为 1 只读输入、2 请求的输出、0 未使用输出。未使用输出 count 和 offset 均为 0。其余 offset 为所在映射内的字节位置，按表顺序紧密排列。Worker 在访问前验证布局，按列批量读取。宿主从不接受 Worker 指定的布局。
 
 成功回复 format=6，access=2，offset=0，stride=4，bytes 等于请求的全部输出字节，count=bytes/4。任一未写、非有限、长度不符、越界、代次失配或不可恢复的设备错误均使本批失效。宿主在复制时校验同一份字节，独立准备所有要发布的结果。status.bytes 包含表和双向有效负载，不含控制消息、保护区及 GPU 拷贝。
 
@@ -248,7 +257,7 @@ Private 平面只传一个 Ticket，依次为四个小端 uint64，分别是生�
 | 偏移 | 字段 | 类型 | 检查 |
 | --- | --- | --- | --- |
 | 0 | id | char[40] | 与声明顺序和稳定端口 ID 一致，必须有 NUL |
-| 40、44 | type、shape | u32 × 2 | 1/3/4/5/6 分别为 Scalar/Vec3/RGBA/Positions/Private。0/1/2 分别为 Single/ImagePlane/MeshVertices |
+| 40、44 | type、shape | u32 × 2 | 1/3/4/5/6 分别为 Scalar/Vec3/RGBA/Positions/Private。0/1/2 分别为 Single/ImagePlane/MeshVertices，3/4 为 BezierOpen/BezierCyclic |
 | 48、52 | access、stride | u32 × 2 | 1 输入、2 需要的输出、0 未使用输出。每元素字节数依类型为 4/12/16/12/32 |
 | 56、64 | offset、count | u64 × 2 | 所在映射内的字节偏移、元素数，未使用的输出两者均为 0 |
 
