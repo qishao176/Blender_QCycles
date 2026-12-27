@@ -1,10 +1,12 @@
-# QCycles 节点 SDK 开发指引与验收 1.8
+# QCycles 节点 SDK 开发指引与验收 1.9
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
 ## 编写扩展
 
 从 tests/qcycles_nodes/build_packages.py 及 worker.cc 开始。复制标准 ZIP 清单和薄注册入口，换成自己的包 ID、三段版本和获准的独立可执行程序。可执行程序可使用其他语言实现。按 QX_wire.hh 的字段布局读写，先做 HELLO，再按操作码派发批次，释放视图及句柄后通知完成。不要在 Python 注册入口导入算法或加载第三方 DLL。
+
+大内存求解器可在 `nodes.json` 顶层增加 `"worker_memory_mb": 8192`，并在注册之前检查 `"worker_memory_v1" in getattr(api, "FEATURES", ())`。这为主 Worker 和所有辅助进程合计设置 8 GiB 上限，仍按需分配。先测代表性工程的峰值，为缓存、计算临时量和运行库留出余量，再结合并行使用的其他包和机器容量确定数值。在偏好设置的节点扩展页核对两项预算。详见[解算内存](qcycles_external_node_sdk_contract.md#解算内存)。
 
 需要调用包内独立程序时，在下方声明顶层增加 `"max_children": 1`，注册前检查 `"worker_children_v1" in getattr(api, "FEATURES", ())`。旧包不填即可。可参照测试包 `qx_helpers` 的创建、句柄隔离与错误回传。该包仅作故障注入，禁止用于生产。生产包应等待自己的辅助进程完成请求并校验所有返回数据。详见[包内辅助进程](qcycles_external_node_sdk_contract.md#包内辅助进程)。
 
@@ -47,6 +49,7 @@
 | 持久化 | 原生 Add、编辑、关键帧、复制、节点组、多对象、Undo/Redo、缺包重开再存与恢复 | socket ID、顺序、链接、数值和真实 ID 引用保留 |
 | 空载 | 原生几何回归、空工程、只注册 | 零 Worker，空载时间与原构建比较 |
 | 隔离 | A 包两个内部节点，B 包独立故障注入，通过原生连线组合 | 同包同 PID，跨包不同 PID，宿主模块列表无包二进制及专用库 |
+| 解算内存 | 旧包默认值、超 4 GiB 上限、父子共同超限、非法字段、批次暂存独立 | 值不截断、不预分配，超限回滚，另一包继续运行，新代次可恢复 |
 | 包内辅助进程 | 缺省禁止、显式允许、超额、辅助进程中止、主 Worker 崩溃与空闲退出、挂起、取消、禁用 | 失败回滚、辅助进程句柄变为已退出、下一任务使用新代次、独立包继续计算 |
 | 点运算 | 选择掩码、混合组件、UV、材质、命名及匿名属性、空输入 | 与原生 Set Position 等价，不隐式展开实例，不写参考几何 |
 | 进程 | 崩溃、无响应、取消、迟到、连续崩溃、升级、退出、重启 | 预算内结束，无永久等待，过期发布为零，进程和句柄可回收 |
@@ -291,3 +294,9 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -UHD -GPU -Composit
 Windows x64 Release，运行 `tests/qcycles_nodes/build_packages.py` 后通过 `run_windows.ps1` 的 helpers 用例复测。默认包无法创建辅助进程。声明 1 时可启动一个，第二个被拒绝。辅助进程读取 Job 提交上限并调用 C 运行时 abort，主 Worker 收到退出码 3 并报告 COMPUTATION_FAILED HELPER_ABORT。修改器回滚，下一次请求重新启动，独立包 PID 及结果保持正常。
 
 主 Worker 执行中退出、挂起超时、取消、空闲退出和禁用五种场景均提前打开辅助进程同步句柄，确认辅助进程存活后触发故障，在 1500 毫秒等待窗口内确认已退出。空闲退出无需再次求值即可回收。辅助进程的 PID 仅在测试包借用 compilations 字段传递。此轮核实了 Job 上限配置，未单独压测多个后代同时申请内存或 GPU 驱动故障。另运行 1000 次常规故障包退出与恢复，宿主句柄由 567 到 571。
+
+## 1.9 解算内存实测
+
+Windows x64 Release，使用 `build_packages.py` 和 `run_windows.ps1` 的 test、helpers 用例。缺省包仍为 512 MiB。注册阶段拒绝布尔、零、负数、小数、字符串、空值和超出整数范围的声明。大内存包的暂存预算仅为 1 MiB，实测系统返回的进程和 Job 上限均为 8192 MiB。确认系统提交余量后，真实提交 513 MiB 并立即释放，未逐页写入或占满 8 GiB。
+
+另一包限制为 96 MiB。子进程单独提交 56 MiB 成功。主 Worker 持有 48 MiB 时，子进程同一申请被拒绝。主 Worker 回传 CPU_OOM，修改器回滚，两个独立包 PID 不变。下一次使用新代次成功重算。此测试覆盖进程组提交限制，未测试整机耗尽或显存上限。
