@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 if (!$Blender) { $Blender = "$root/build/install/blender.exe" }
 $out = "$root/build/qx"
-$modes = @("denied", "test", "helpers", "frame", "mesh-frame", "bench", "schema", "private", "zones", "preview", "image")
+$modes = @("denied", "trust-scripts", "test", "helpers", "frame", "mesh-frame", "bench", "schema", "private", "zones", "preview", "image")
 if ($ImageOnly) { $modes = @("image") }
 $modes += "layers"
 if ($GPU) { $modes += @("gpu", "layers-gpu") }
@@ -52,6 +52,7 @@ foreach ($mode in $modes) {
     $env:PYTHONDONTWRITEBYTECODE = "1"
     $trust = if ($mode -eq "denied") { "--disable-autoexec" } else { "--enable-autoexec" }
     $options = @("--$mode")
+    if ($mode -eq "trust-scripts") { $options = @("--denied") }
     if ($mode.EndsWith("-gpu")) { $options = @(("--" + $mode.Substring(0, $mode.Length - 4)), "--gpu") }
     if ($mode -eq "mesh-cycles" -and $CyclesGPU) { $options += @("--mesh-cycles-gpu", $CyclesGPU) }
     if ($HostGPUFaults) { $options += "--host-faults" }
@@ -68,4 +69,14 @@ foreach ($mode in $modes) {
         throw "$mode failed"
     }
     Select-String -Path "$out/$mode.log" -Pattern "QX .*PASS|QX 100k|QX handles" | ForEach-Object { $_.Line }
+    if ($mode -eq "denied") {
+        foreach ($restart in "trust-off", "trust-on") {
+            & $Blender -b -t $Threads --disable-autoexec --python-exit-code 1 --python "$PSScriptRoot/test_windows.py" -- "--$restart" *> "$out/$restart.log"
+            if ($LASTEXITCODE) {
+                Get-Content "$out/$restart.log" -Tail 17
+                throw "$restart failed"
+            }
+            Select-String -Path "$out/$restart.log" -Pattern "QX .*PASS" | ForEach-Object { $_.Line }
+        }
+    }
 }

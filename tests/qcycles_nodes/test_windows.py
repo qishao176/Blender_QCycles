@@ -219,6 +219,12 @@ def preview():
         restore()
     pulse = begin()
     assert pulse() and coords(ob)[0] == 3
+    bpy.context.preferences.extensions.use_node_extensions = False
+    assert pulse() is None and not api.preview_active(key) and not api.status(key)["pid"]
+    bpy.context.preferences.extensions.use_node_extensions = True
+    assert not api.preview_active(key) and not api.status(key)["pid"]
+    pulse = begin()
+    assert pulse() and coords(ob)[0] == 3
     assert bpy.ops.preferences.addon_disable(module="bl_ext.user_default.qx_preview") == {'FINISHED'}
     assert not api.preview_active(key) and not api.status(key)["pid"]
     log("preview PASS")
@@ -704,15 +710,97 @@ def user_entry():
     log("undo/redo PASS")
 
 def denied():
-    install("qx_wrangle")
+    import _bpy
+    import addon_utils
+    import sys
+    import zipfile
+
+    prefs = bpy.context.preferences
+    extensions = prefs.extensions
+    owner = "bl_ext.user_default.qx_wrangle"
     key = "qx_wrangle@0.1.0"
+    ordinary = "bl_ext.user_default.qx_ordinary"
+    autoexec = bpy.app.autoexec
+    assert not api.is_trusted() and "node_trust_v1" in api.FEATURES
+    assert autoexec == ("--enable-autoexec" in sys.argv)
+    # An unrelated add-on may also have a file named nodes.json.
+    archive = profile.parent / "qx_ordinary.zip"
+    with zipfile.ZipFile(base / "qx_wrangle.zip") as example, zipfile.ZipFile(archive, "w") as out:
+        manifest = example.read("blender_manifest.toml").replace(b"qx_wrangle", b"qx_ordinary")
+        out.writestr("blender_manifest.toml", manifest)
+        out.writestr("__init__.py", "def register(): pass\ndef unregister(): pass\n")
+        out.writestr("nodes.json", '{"nodes": []}')
+    install_files = bpy.ops.extensions.package_install_files
+    for path in (archive, base / "qx_wrangle.zip"):
+        assert install_files(filepath=str(path), repo=repo.module, enable_on_install=True) == {'FINISHED'}
+    assert addon_utils.check(ordinary) == (True, True)
+    assert owner not in sys.modules and not api.packages() and owner not in prefs.addons
+    (name, meta, package), = api._installed()
+    assert name == owner and package is None and meta["description"] and meta["author"]
+    errors = []
+    assert addon_utils.enable(owner, default_set=True, handle_error=errors.append) is None
+    assert len(errors) == 1 and owner not in sys.modules and owner not in prefs.addons
+    root = Path(repo.directory) / "qx_wrangle"
+    try:
+        api.register_node_module(owner, root / "__init__.py")
+        raise AssertionError("untrusted registration")
+    except ValueError as exc:
+        assert "NODE_EXTENSIONS_DISABLED" in str(exc)
+    assert not _bpy._qx_install(key, str(root / "worker.exe"), "",
+                                [("offset", 0, 0, False, False)], 0, 1)
+    extensions.use_node_extensions = True
+    assert api.is_trusted() and not api.packages() and bpy.app.autoexec == autoexec
+    assert bpy.ops.preferences.addon_enable(module=owner) == {'FINISHED'}
+    install("qx_demo")
+    assert bpy.ops.preferences.addon_disable(module="bl_ext.user_default.qx_demo") == {'FINISHED'}
     ob, tree, inp, out = make()
     node = ext(tree, key, "mesh_wrangle", 1)
-    node.source = bpy.data.texts.new("untrusted")
+    node.source = bpy.data.texts.new("Program")
     node.source.from_string("@P.x += 1;")
     chain(tree, inp, node, out)
-    assert coords(ob) == (1, 2, 3) and not api.status(key)["pid"]
-    log("untrusted PASS")
+    assert coords(ob) == (2, 3, 4)
+    pid = api.status(key)["pid"]
+    assert pid and addon_utils.check(owner) == (True, True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel.OpenProcess(0x100000, False, pid))  # SYNCHRONIZE
+    assert handle.value
+    extensions.use_node_extensions = False
+    assert kernel.WaitForSingleObject(handle, 3000) == 0
+    kernel.CloseHandle(handle)
+    assert not api.packages() and not api.status(key)["pid"] and bpy.app.autoexec == autoexec
+    assert addon_utils.check(owner) == (True, False) and addon_utils.check(ordinary) == (True, True)
+    assert request(tree, ob) == (1, 2, 3)
+    path = str(profile.parent / "trust.blend")
+    assert bpy.ops.wm.save_as_mainfile(filepath=path) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True) == {'FINISHED'}
+    ob = bpy.data.objects["qx_object"]
+    tree = ob.modifiers[0].node_group
+    node = next(n for n in tree.nodes if n.get("qx_package") == key)
+    assert node.source.as_string() == "@P.x += 1;" and len(tree.links) == 2
+    assert not api.is_trusted() and coords(ob) == (1, 2, 3) and not api.status(key)["pid"]
+    extensions.use_node_extensions = True
+    assert [p["key"] for p in api.packages()] == [key]
+    assert request(tree, ob) == (2, 3, 4) and api.status(key)["pid"]
+    assert addon_utils.check(ordinary) == (True, True)
+    extensions.use_node_extensions = False
+    assert bpy.ops.wm.save_userpref() == {'FINISHED'}
+    log("node trust PASS", "autoexec", autoexec)
+
+
+def trust_restart():
+    import addon_utils
+    import sys
+    owner = "bl_ext.user_default.qx_wrangle"
+    expected = "--trust-on" in sys.argv
+    assert api.is_trusted() == expected and addon_utils.check(owner) == (True, expected)
+    assert (owner in sys.modules) == expected
+    assert addon_utils.check("bl_ext.user_default.qx_ordinary") == (True, True)
+    assert len(api.packages()) == int(expected) and not api.status("qx_wrangle@0.1.0")["pid"]
+    if not expected:
+        bpy.context.preferences.extensions.use_node_extensions = True
+        assert addon_utils.check(owner) == (True, True)
+        assert bpy.ops.wm.save_userpref() == {'FINISHED'}
+    log("trust restart PASS", expected)
 
 
 def helpers():
@@ -1233,6 +1321,11 @@ def compositor(device, memory_only=False):
             module["run"](tree, layers, out, gain, key, B, install, render, profile.parent)
             return
         data = render("constant")
+        bpy.context.preferences.extensions.use_node_extensions = False
+        render("constant", "Node extensions are disabled")
+        assert not api.status(key)["pid"] and not api.packages()
+        bpy.context.preferences.extensions.use_node_extensions = True
+        assert render("constant") == data
         assert api.status(key)["bytes"] == 32 and api.status(key)["shape"] == "Single"
         assert [socket.inferred_structure_type for socket in gain.inputs if socket.enabled] == ["SINGLE", "SINGLE"]
         assert data[:4] == data[-4:] == (0.25, 0.5, 0.75, 1.0)
@@ -1329,7 +1422,13 @@ def compositor(device, memory_only=False):
     log(device, "compositor PASS")
 
 
-if {"--mesh-cycles", "--mesh-cycles-gpu"}.intersection(__import__("sys").argv):
+if not {"--denied", "--trust-on", "--trust-off"}.intersection(__import__("sys").argv):
+    bpy.context.preferences.extensions.use_node_extensions = True
+    assert api.is_trusted()
+
+if {"--trust-on", "--trust-off"}.intersection(__import__("sys").argv):
+    trust_restart()
+elif {"--mesh-cycles", "--mesh-cycles-gpu"}.intersection(__import__("sys").argv):
     import runpy
     frames(mesh_batch=True, cycles=runpy.run_path(str(Path(__file__).with_name("test_cycles.py"))))
 elif {"--layers", "--layers-hd", "--uhd"}.intersection(__import__("sys").argv):

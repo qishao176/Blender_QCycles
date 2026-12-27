@@ -37,7 +37,7 @@ def launch():
         env["BLENDER_USER_" + name] = str(folder / name.lower())
     for name in ("TEMP", "TMP", "TMPDIR"):
         env[name] = str(folder)
-    cmd = [str(blender), "--factory-startup", "--enable-autoexec" if trusted else "--disable-autoexec",
+    cmd = [str(blender), "--factory-startup", "--disable-autoexec" if trusted else "--enable-autoexec",
            "--enable-event-simulate",
            "-t", "4", "--python-exit-code", "1", "--python", str(HERE), "--", "--qx-drop"]
     if "--gizmo" in sys.argv:
@@ -64,6 +64,9 @@ def evaluate(api, keys, folder, *, trusted):
     node.source.from_string("@P.x += 3;")
     tree.links.new(tree.nodes.new("NodeGroupInput").outputs[0], node.inputs[0])
     tree.links.new(node.outputs[0], tree.nodes.new("NodeGroupOutput").inputs[0])
+    if not trusted:
+        bpy.context.preferences.extensions.use_node_extensions = False
+        assert not api.packages() and not api.is_trusted()
     data = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
     if not trusted:
         assert [v.co.x for v in data.vertices] == [v.co.x for v in ob.data.vertices]
@@ -122,8 +125,9 @@ def localized(keys, nodes):
             assert node.name == title and node.label == raw and node["qx_effect"] == effect, node.name
             assert renamed.name == "用户命名"
             assert iface(raw, context + "." + effect) == (title if zh else raw)
-        trust = "Script execution is disabled. Only reopen files you trust with Trusted Source enabled"
-        assert tr.pgettext_tip(trust, "QX") == ("当前文件未允许运行脚本。若确认来源可信，请重新打开文件并勾选“可信任源”" if zh else trust)
+        trust = "Node extensions are disabled. Enable Trust Node Extensions in Preferences"
+        assert tr.pgettext_tip(trust, "QX") == ("节点扩展已关闭。请在偏好设置中开启“信任节点扩展”" if zh else trust)
+        assert iface("Trust Node Extensions") == ("信任节点扩展" if zh else "Trust Node Extensions")
         warning = tr.pgettext_tip("INVALID_PROGRAM", "QX")
         assert warning == ("程序编译失败（INVALID_PROGRAM）" if zh else "INVALID_PROGRAM"), warning
 
@@ -173,7 +177,7 @@ def editor_capture(folder, node, *, trusted):
     area.spaces.active.show_region_ui = False
     node.inputs[0].links[0].from_node.location = (-250, 0)
     node.outputs[0].links[0].to_node.location = (node.width + 90, 0)
-    assert node.name == ("网格点属性运算" if trusted else "点属性运算（旧版）"), node.name
+    assert node.name == "网格点属性运算", node.name
     if trusted:
         node.source.from_string("@unknown = 2;")
     yield 0.4
@@ -385,10 +389,28 @@ def drop(path):
         monitor.free_tool_id(tool)
 
 
+def inspect_panel(folder, name):
+    # Render the actual preference section, including installed but inactive packages.
+    prefs = bpy.context.preferences
+    prev = prefs.active_section
+    area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
+    area.type = 'PREFERENCES'
+    prefs.active_section = 'QCYCLES_NODES'
+    area.tag_redraw()
+    yield 0.45
+    with bpy.context.temp_override(area=area):
+        assert bpy.ops.screen.screenshot_area(filepath=str(folder / (name + ".png"))) == {'FINISHED'}
+    prefs.active_section = prev
+    area.type = 'VIEW_3D'
+    yield 0.25
+
+
 def steps(folder):
     api, prefs, window = bpy.qcycles_nodes, bpy.context.preferences, bpy.context.window
     repo = next(r for r in prefs.extensions.repos if r.module == "user_default")
     assert not api.packages() and Path(repo.directory).resolve().is_relative_to(folder)
+    assert not api.is_trusted()
+    prefs.extensions.use_node_extensions = "--untrusted" not in sys.argv
     assert bpy.ops.extensions.package_install_files.poll()
     prefs.view.language = "zh_HANS"
     prefs.view.use_translate_interface = prefs.view.use_translate_tooltips = True
@@ -406,6 +428,16 @@ def steps(folder):
             yield 0.35
             if action == "ESC":
                 assert not api.packages() and not (Path(repo.directory) / name).exists()
+        if not api.is_trusted():
+            while not (Path(repo.directory) / name / "nodes.json").is_file():
+                yield 0.1
+            yield from inspect_panel(folder, "inactive")
+            (owner, info, package), = api._installed()
+            assert package is None and owner not in sys.modules
+            assert info["name"] == ZH[name][0] and info["description"] == "在点、面、面角和整体域上运行属性程序", info
+            prefs.extensions.use_node_extensions = True
+            assert not api.packages()
+            assert bpy.ops.preferences.addon_enable(module=owner) == {'FINISHED'}
         while not any(p["id"] == name for p in api.packages()):
             yield 0.1
         assert "bl_ext.user_default." + name in prefs.addons
@@ -416,6 +448,7 @@ def steps(folder):
         if "--untrusted" in sys.argv:
             break
     trusted = "--untrusted" not in sys.argv
+    yield from inspect_panel(folder, "enabled")
     nodes = evaluate(api, keys, folder, trusted=trusted)
     if trusted:
         localized(keys, nodes)
@@ -524,6 +557,7 @@ def gizmo_steps(folder):
     key = "qx_schema@0.1.0"
     repo = next(r for r in bpy.context.preferences.extensions.repos if r.module == "user_default")
     assert Path(repo.directory).resolve().is_relative_to(folder)
+    bpy.context.preferences.extensions.use_node_extensions = True
     yield from drop(BASE / "install/qx_schema.zip")
     for value in ("PRESS", "RELEASE"):
         win.event_simulate(type="RET", value=value, x=win.width // 2, y=win.height // 2)
