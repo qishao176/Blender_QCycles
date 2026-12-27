@@ -167981,8 +167981,8 @@ msgstr "节点扩展"
 msgid "Drop an extension ZIP into Blender and confirm installation"
 msgstr "将扩展 ZIP 文件拖入 Blender，然后确认安装"
 
-msgid "Worker {}   GPU compositor {}   Gizmo {}"
-msgstr "计算进程 {}   GPU 合成器 {}   操控器 {}"
+msgid "GPU compositor {}"
+msgstr "GPU 合成器{}"
 
 msgid "Dependencies {}"
 msgstr "依赖项   {}"

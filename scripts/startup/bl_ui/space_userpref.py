@@ -2491,64 +2491,90 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
             selected, loaded = addon_utils.check(owner)
             box = self.layout.box()
             row = box.row(align=True)
-            toggle = row.row()
+            expanded = manifest["show_expanded"]
+            row.operator(
+                "preferences.addon_expand",
+                icon='DISCLOSURE_TRI_DOWN' if expanded else 'DISCLOSURE_TRI_RIGHT', emboss=False,
+            ).module = owner
+            toggle = row.row(align=True)
             toggle.enabled = prefs.use_node_extensions or selected
             toggle.operator(
                 "preferences.addon_disable" if selected or loaded else "preferences.addon_enable",
                 icon='CHECKBOX_HLT' if selected or loaded else 'CHECKBOX_DEHLT', text="", emboss=False,
             ).module = owner
-            title = iface_(package["menu_label"], "QX." + package["key"]) if package else manifest["name"]
+            key = package["key"] if package else ""
+            title = iface_(package["menu_label"], "QX." + key) if package else manifest["name"]
             version = ".".join(map(str, manifest["version"]))
             row.label(text=f"{title}   {version}", translate=False)
-            if not prefs.use_node_extensions and selected:
+            info = bpy.qcycles_nodes.status(key) if package else None
+            if info:
+                effect, _, reason = info["message"].partition(" ")
+                reason = reason or effect or "Idle"
+                code, _, detail = reason.partition(" ")
+                if code in {"WARNING", "COMPUTATION_FAILED"}:
+                    source, suffix, value = detail.partition(" code=")
+                    detail = iface_(source, "QX.Diagnostic." + key) + suffix + value
+                if code == "WARNING":
+                    row.label(text=detail, icon='STATUS_WARNING', translate=False)
+                elif code not in {"Idle", "OK", "RUNNING"}:
+                    error = row.row()
+                    error.alert = True
+                    error.label(text=detail or iface_(code, "QX"), icon='ERROR', translate=False)
+            elif not prefs.use_node_extensions and selected:
                 row.label(icon='LOCKED', text="")
+            elif prefs.use_node_extensions and (selected or loaded):
+                row.label(text="No nodes registered", icon='ERROR')
+            if not expanded:
+                continue
+
             box.label(text=manifest["description"], translate=False)
             box.label(text=f"{manifest['author']}   ·   {owner}", translate=False)
-            if not package:
-                if prefs.use_node_extensions and (selected or loaded):
-                    box.label(text="No nodes registered", icon='ERROR')
+            if not info:
                 continue
-            key = package["key"]
             translation_context = "QX." + key
-            info = bpy.qcycles_nodes.status(key)
-            box.label(text=key + "   PID " + str(info["pid"]), translate=False)
-            box.label(text=iface_("Worker group limit {} MiB   Staging {} MiB").format(
-                package["worker_memory_mb"], package["budget_mb"]), translate=False)
-            effect, _, reason = info["message"].partition(" ")
             active = ""
+            box.separator()
             for node in package["nodes"]:
                 editor = iface_("Geometry Nodes") if node["tree"] == "GeometryNodeTree" else iface_("Compositor")
                 title = iface_(node["label"], translation_context)
                 if node["id"] == effect:
                     active = title
                 path = " / ".join([*(iface_(item, translation_context) for item in node["submenu"]), title])
-                box.label(text=f"{editor}   {path}", translate=False)
+                line = box.row()
+                line.label(text=f"{editor}   ·   {path}", translate=False)
                 if node["tree"] == "CompositorNodeTree":
+                    policy = [iface_(node["compute"], "QX"),
+                              iface_("GPU compositor {}").format(iface_(node["gpu_compositor"], "QX"))]
                     gizmo = node.get("gizmo", "none")
-                    policy = iface_("Worker {}   GPU compositor {}   Gizmo {}").format(
-                        iface_(node["compute"], "QX"), iface_(node["gpu_compositor"], "QX"),
-                        iface_(gizmo["type"] if isinstance(gizmo, dict) else gizmo, "QX"))
-                    box.label(text=policy, translate=False)
-            deps = ", ".join(f"{k} {v}" for k, v in package["dependencies"].items())
-            box.label(text=iface_("Dependencies {}").format(deps or iface_("None")), translate=False)
-            box.label(text=iface_("Generation {}   Requests {}   Last batch {} B").format(
-                info["generation"], info["requests"], info["bytes"]), translate=False)
+                    if gizmo != "none":
+                        policy.append(iface_(gizmo["type"] if isinstance(gizmo, dict) else gizmo, "QX"))
+                    line.label(text="   ·   ".join(policy), translate=False)
+
+            box.separator()
+            line = box.row()
+            line.label(text="Diagnostics")
+            status = iface_("Warning") if code == "WARNING" else iface_(code, "QX")
+            line.label(text=(active + "   " + status).strip(), translate=False)
+            if detail:
+                box.label_multiline(text=detail, translate=False)
+            if info["pid"]:
+                box.label(text=key + "   PID " + str(info["pid"]), translate=False)
+            if info["requests"]:
+                box.label(text=iface_("Generation {}   Requests {}   Last batch {} B").format(
+                    info["generation"], info["requests"], info["bytes"]), translate=False)
             if info["width"]:
                 backend = iface_("GPU staging") if info["gpu_staging"] else iface_("Host memory")
-                box.label(text="{}   {} × {}   {}".format(
-                    iface_(info["shape"], "QX"), info["width"], info["height"], backend), translate=False)
-                box.label(text=iface_("Worker request {}").format(info["backend"]), translate=False)
+                box.label(text="{}   {} × {}   {}   ·   {}".format(
+                    iface_(info["shape"], "QX"), info["width"], info["height"], backend,
+                    iface_("Worker request {}").format(info["backend"])), translate=False)
                 if info["fallback"]:
                     box.label(text=iface_("CPU fallback after {}").format(
                         iface_(info["fallback"], "QX")), translate=False)
-            if not active:
-                reason = info["message"] or "Idle"
-            code, sep, detail = reason.partition(" ")
-            if code in {"WORKER_EXIT", "INVALID_PROGRAM", "COMPUTATION_FAILED"}:
-                status = iface_(code, "QX") + sep + detail
-            else:
-                status = iface_(reason, "QX")
-            box.label(text=(active + "   " + status).strip(), translate=False)
+            box.label(text=iface_("Worker group limit {} MiB   Staging {} MiB").format(
+                package["worker_memory_mb"], package["budget_mb"]), translate=False)
+            if package["dependencies"]:
+                deps = ", ".join(f"{k} {v}" for k, v in package["dependencies"].items())
+                box.label(text=iface_("Dependencies {}").format(deps), translate=False)
 
 
 class USERPREF_PT_addons(AddOnPanel, Panel):
