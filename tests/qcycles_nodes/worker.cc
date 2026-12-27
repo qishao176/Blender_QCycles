@@ -445,7 +445,11 @@ static void process_sockets(const Task &t, Reply &r)
   const bool planes = !strcmp(t.effect, "blend_planes");
 #      endif
   const bool combine = !strcmp(t.effect, "combine_planes");
+#      ifdef QX_PREVIEW
+  const bool offset = !strcmp(t.effect, "preview_offset");
+#      else
   const bool offset = !strcmp(t.effect, "offset");
+#      endif
   const bool number = !strcmp(t.effect, "double");
   const bool comp = planes || combine;
   /* The fixture knows its own expected types. Lower-case letters are inputs,
@@ -494,6 +498,16 @@ static void process_sockets(const Task &t, Reply &r)
     bytes[p.access - 1] += p.stride * p.count;
   }
   UnmapViewOfFile(table);
+#    ifdef QX_PREVIEW
+  const uint64_t topology = bytes[0];
+  valid &= offset && t.session && t.tick && t.triangles &&
+           t.triangles <= (SIZE_MAX - topology) / 12;
+  if (valid) {
+    bytes[0] += t.triangles * 12;
+  }
+#    else
+  valid &= !t.session && !t.tick && !t.triangles;
+#    endif
   if (!valid || !bytes[1]) {
     CloseHandle(in);
     CloseHandle(out);
@@ -566,7 +580,7 @@ static void process_sockets(const Task &t, Reply &r)
     else if (offset) {
       for (size_t i = 0; i < t.count; i++) {
         for (size_t j = 0; j < 3; j++) {
-          b[2].out[3 * i + j] = b[0].in[3 * i + j] + b[1].in[j];
+          b[2].out[3 * i + j] = b[0].in[3 * i + j] + b[1].in[j] * float(t.tick ? t.tick : 1);
         }
       }
     }
@@ -574,6 +588,28 @@ static void process_sockets(const Task &t, Reply &r)
       *b[1].out = *b[0].in * 2;
     }
     r.status = Ok;
+#    endif
+#    ifdef QX_PREVIEW
+    const auto *vertices = reinterpret_cast<const uint32_t *>(src + topology);
+    for (uint64_t i = 0; i < 3 * t.triangles; i++) {
+      if (vertices[i] >= t.count) {
+        r.status = Unsupported;
+      }
+    }
+    /* Controlled preview fault injection, only in this test package. */
+    const float fault = b[1].in[1];
+    if (fault == 1) {
+      ExitProcess(42);
+    }
+    if (fault == 2) {
+      r.status = CpuOom;
+    }
+    if (fault == 3) {
+      r.status = GpuOom;
+    }
+    if (fault == 4) {
+      *b[2].out = NAN;
+    }
 #    endif
     r.format = SocketPlanes;
     r.stride = 4;

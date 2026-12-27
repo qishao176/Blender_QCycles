@@ -89,6 +89,141 @@ def request(tree, ob):
     return coords(ob)
 
 
+def preview():
+    """Drive the same timer callback from background Blender, without advancing scene time."""
+    install("qx_preview")
+    key = "qx_preview@0.1.0"
+    spec = next(p for p in api.packages() if p["key"] == key)["nodes"][0]
+    assert api._schema(dict(spec, preview="mesh"))[1].startswith("1P\n")
+    for bad in (dict(spec, preview="stream"),
+                dict(spec, schema=dict(spec["schema"], inputs=spec["schema"]["inputs"][1:]))):
+        try:
+            api._schema(bad)
+            raise AssertionError("invalid preview accepted")
+        except ValueError:
+            pass
+    ob, tree, inp, out = make()
+    mod = ob.modifiers[0]
+    node = ext(tree, key, "preview_offset", 1)
+    chain(tree, inp, node, out)
+    other = ob.copy()
+    bpy.context.collection.objects.link(other)
+    scene = bpy.context.scene
+    start = scene.frame_current
+    original = (1, 2, 3)
+    assert coords(ob) == original and not api.status(key)["requests"]
+
+    def begin():
+        api.start_preview(ob, mod, node)
+        assert api.preview_matches(ob, mod, node)
+        assert not api.preview_matches(other, other.modifiers[0], node)
+        pulse = api._previews[key][1]
+        bpy.app.timers.unregister(pulse)
+        return pulse
+
+    def stopped():
+        info = api.status(key)
+        assert not api.preview_active(key) and not info["preview_ready"]
+        assert not info["pid"] and not info["idle_bytes"], info
+        assert coords(ob) == original and scene.frame_current == start
+
+    pulse = begin()
+    assert pulse() and coords(ob) == (2, 3, 4) and coords(other) == original
+    assert request(tree, ob) == (2, 3, 4) and coords(other) == original
+    assert pulse() and coords(ob) == (3, 4, 5)
+    assert api.status(key)["input_hits"] and scene.frame_current == start
+    try:
+        api.start_preview(other, other.modifiers[0], node)
+        raise AssertionError("second live instance")
+    except ValueError:
+        pass
+    node.mute = True
+    assert pulse() is None
+    stopped()
+    node.mute = False
+    for fault, message in enumerate(("WORKER_EXIT", "CPU_OOM", "GPU_OOM", "NON_FINITE"), 1):
+        pulse = begin()
+        assert pulse() and coords(ob) == (2, 3, 4)
+        node.inputs[1].default_value[1] = fault
+        # A native update can fail before the next pulse. Keep the first diagnostic.
+        bpy.context.view_layer.update()
+        failed_requests = api.status(key)["requests"]
+        assert pulse() is None, api.status(key)
+        assert api.status(key)["requests"] == failed_requests
+        log("preview failure", api.status(key)["message"])
+        assert message in api.status(key)["message"]
+        stopped()
+        node.inputs[1].default_value[1] = 0
+        pulse = begin()
+        assert pulse() and coords(ob) == (2, 3, 4)
+        api.cancel(key)
+        assert pulse() is None
+        stopped()
+
+    bpy.context.view_layer.objects.active = ob
+    scene.frame_start, scene.frame_end = 1, 2
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.filepath = str(profile.parent / "preview.png")
+    scene.render.engine = 'BLENDER_WORKBENCH'
+    pulse = begin()
+    assert pulse() and coords(ob) == (2, 3, 4)
+    try:
+        assert bpy.ops.render.render(write_still=True) == {'CANCELLED'}
+    except RuntimeError as error:
+        assert "QCycles solve failed" in str(error), error
+    assert not Path(scene.render.filepath).exists()
+    assert "STOP_PREVIEW_BEFORE_OUTPUT" in api.status(key)["message"], api.status(key)
+    bake_node = tree.nodes.new("GeometryNodeBake")
+    if not bake_node.bake_items:
+        bake_node.bake_items.new('GEOMETRY', "Geometry")
+    chain(tree, node, bake_node, out)
+    bpy.context.view_layer.update()
+    bake = next(b for b in mod.bakes if b.node == bake_node)
+    bake.bake_mode = 'ANIMATION'
+    mod.bake_target = 'PACKED'
+    try:
+        result = bpy.ops.object.geometry_node_bake_single(
+            session_uid=ob.session_uid, modifier_name=mod.name, bake_id=bake.bake_id)
+        assert result == {'CANCELLED'}
+    except RuntimeError as error:
+        assert "QCycles solve failed on bake frame" in str(error), error
+    api.stop_preview(key)
+    tree.nodes.remove(bake_node)
+    chain(tree, node, out)
+    stopped()
+    pulse = begin()
+    assert pulse() and coords(ob) == (2, 3, 4)
+    path = str(profile.parent / "preview.blend")
+    assert bpy.ops.wm.save_as_mainfile(filepath=path) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True) == {'FINISHED'}
+
+    def restore():
+        nonlocal ob, scene, other, mod, node
+        ob = bpy.data.objects["qx_object"]
+        scene = bpy.context.scene
+        other = bpy.data.objects["qx_object.001"]
+        mod = ob.modifiers[0]
+        node = next(n for n in mod.node_group.nodes if n.get("qx_package") == key)
+        stopped()
+
+    restore()
+    bpy.ops.ed.undo_push(message="Start")
+    bpy.ops.ed.undo_push(message="Offset one")
+    node.inputs[1].default_value[0] = 2
+    bpy.ops.ed.undo_push(message="Offset two")
+    for action, x in ((bpy.ops.ed.undo, 3), (bpy.ops.ed.redo, 2)):
+        pulse = begin()
+        assert pulse() and coords(ob)[0] == x
+        assert action() == {'FINISHED'}
+        restore()
+    pulse = begin()
+    assert pulse() and coords(ob)[0] == 3
+    assert bpy.ops.preferences.addon_disable(module="bl_ext.user_default.qx_preview") == {'FINISHED'}
+    assert not api.preview_active(key) and not api.status(key)["pid"]
+    log("preview PASS")
+
+
 def zones():
     """A transform updates a stopped timeline. Re-evaluation is not a simulation tick."""
     install("qx_schema")
@@ -1208,6 +1343,8 @@ elif "--gpu-memory" in __import__("sys").argv:
     compositor("GPU", memory_only=True)
 elif "--image" in __import__("sys").argv:
     compositor("CPU")
+elif "--preview" in __import__("sys").argv:
+    preview()
 elif "--zones" in __import__("sys").argv:
     zones()
 elif "--private" in __import__("sys").argv:

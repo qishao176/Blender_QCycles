@@ -17,6 +17,8 @@ def register():
     api = getattr(bpy, "qcycles_nodes", None)
     if getattr(api, "PROTOCOL", None) != 1 or not hasattr(api, "register_node_module"):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles Node protocol 1 required")
+    if NEEDS_PREVIEW and "mesh_preview_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: mesh preview unavailable")
     if NEEDS_PRIVATE and "private_bundle_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: private bundle resources unavailable")
     if NEEDS_SCHEMA and "socket_schema_v1" not in getattr(api, "FEATURES", ()):
@@ -136,6 +138,8 @@ platforms = ["windows-x64"]
                        for name in names])
     if ident.startswith("qx_private"):
         spec.update(menu_label="Private Samples", nodes=schema_nodes(True, ident.endswith("_fault")))
+    if ident == "qx_preview":
+        spec.update(nodes=[dict(schema_nodes()[3], id="preview_offset", preview="triangles")])
     if ident == "qx_schema":
         spec.update(menu_label="Socket Examples", nodes=schema_nodes(), budget_mb=2048)
     if ident == "qx_schema_fault":
@@ -204,7 +208,8 @@ platforms = ["windows-x64"]
         required = sorted({node["template"] for node in spec["nodes"] if "template" in node})
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
         init = init.replace("NEEDS_POLICY", str(spec["budget_mb"] > 512))
-        init = init.replace("NEEDS_SCHEMA", str(ident.startswith(("qx_schema", "qx_private"))))
+        init = init.replace("NEEDS_SCHEMA", str(ident.startswith(("qx_schema", "qx_private", "qx_preview"))))
+        init = init.replace("NEEDS_PREVIEW", str(ident == "qx_preview"))
         init = init.replace("NEEDS_PRIVATE", str(ident.startswith("qx_private")))
         init = init.replace("NEEDS_TIMEOUT", str(not spec.get("timeout_ms")))
         init = init.replace("NEEDS_MEMORY", str("worker_memory_mb" in spec))
@@ -244,6 +249,7 @@ if args.cuda_heap:
 
 build("qx_private", [], ["/DQX_SCHEMA", "/DQX_PRIVATE"])
 build("qx_private_fault", [], ["/DQX_SCHEMA", "/DQX_PRIVATE", "/DQX_PRIVATE_FAULT"])
+build("qx_preview", [], ["/DQX_SCHEMA", "/DQX_PREVIEW"])
 build("qx_schema", [], ["/DQX_SCHEMA"])
 build("qx_schema_fault", "recover readonly crash cpu_oom gpu_oom overrun nan late offset stride overflow "
       "size access count format".split(), ["/DQX_SCHEMA", "/DQX_FAULTS"])
