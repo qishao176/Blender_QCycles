@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 约定 1.13-draft
+# QCycles 节点 SDK 约定 1.14-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
@@ -6,7 +6,14 @@
 
 使用标准 Blender 扩展 ZIP 和最小 register/unregister。先检查 bpy.qcycles_nodes 的注册能力和协议主版本，缺失报 UNSUPPORTED_HOST，不得导入计算代码、注册 UI、修改偏好或启动进程。描述只含有边界的数据。声明包 ID、版本、平台架构、协议、相对 Worker 路径、依赖列表和节点列表。每个节点指定稳定局部 ID、显示名和版本化声明，专用适配器按下表指定模板。可选 ID 绑定由宿主适配器定义，原生操控器仅接受已支持的声明，未知必需能力拒绝整个包。禁止重复 ID、路径逃逸、任意 Python 表达式和跨包调用。
 
-包启用期间由可信 bpy 入口登记，退出期间注销。只信任用户启用的安装路径。依赖在用户指定目录按 ID 和明确版本预检，模块只在子进程加载。平台或运行时不合报错，不用非等价实现替代。普通 Blender Python 插件不享受 Worker 隔离。安装和启用不能改变工程的脚本执行权限。所有几何与合成桥接节点在派发前要求宿主允许脚本执行，即使算法不读取 Text 也一样。
+包启用期间由可信 bpy 入口登记，退出期间注销。只信任用户启用的安装路径。依赖在用户指定目录按 ID 和明确版本预检，模块只在子进程加载。平台或运行时不合报错，不用非等价实现替代。普通 Blender Python 插件不享受 Worker 隔离。安装和启用不能改变工程的脚本执行权限。节点权限独立于脚本自动执行，默认关闭。
+
+### 节点扩展授权
+
+- 能力名为 `node_trust_v1`。插件通过 `bpy.qcycles_nodes.is_trusted()` 查询总开关。用户界面和受信任的管理脚本可在主线程设置 `bpy.context.preferences.extensions.use_node_extensions`。插件不得自行开启、要求开启原版脚本权限或从工程恢复权限。
+- 标准扩展的根目录必须包含 `blender_manifest.toml`、`__init__.py` 和 `nodes.json`。宿主在导入前识别包含 `protocol`、`worker`、`nodes` 的描述，禁止把节点声明藏在运行期生成的文件中。无法安全检查的根目录描述在未授权时按节点包处理。普通扩展不需节点权限。即使绕过常规入口，未授权调用 `register_node_module` 也会报 `NODE_EXTENSIONS_DISABLED`，原生注册拒绝。
+- 总开关和原生逐包启用共同决定是否运行。关闭时不能启用新包或自动导入已选节点包。暂停时 `addon_utils.check(owner)` 可返回 `(True, False)`，分别表示保留选择、当前未加载。此时 `packages()` 不再返回它。重新授权时按原生清单恢复，注册失败不得留下 Worker 或部分节点。
+- 开关覆盖几何、合成、持续预览和后台求值。关闭时丢弃未完成的计算、停止预览并回收进程，需计算的节点按原有失败路径回滚，渲染失败不覆盖已提交输出。静音、缺包保存和未使用输出规则保持不变。不得把开关、Worker 句柄或预览会话写进 .blend。
 
 ## 原生静音
 
@@ -90,8 +97,8 @@ Private 平面只传一个 Ticket，依次为四个小端 uint64，分别是生�
 }
 ~~~
 
-- 第一层键为 Blender 语言代码，须完整匹配 `[a-z]{2,3}(_[A-Za-z0-9]{2,8}){0,2}`。每个语言对应一个原文到译文的对象。原文只能取本包生效的 `menu_label`、各节点的 `label` 和 `submenu` 的单级名称。同一原文在同一包和语言内共用一条译文。
-- 译文与标题遵循相同的 1 至 63 字节 UTF-8 规则。整份 `nodes.json` 最多 32768 字节，包含译文和 JSON 转义。重复键、非法语言键、未知原文或不合法译文均使整包注册失败。不得提交全局词表、任意翻译上下文或格式化回调。
+- 第一层键为 Blender 语言代码，须完整匹配 `[a-z]{2,3}(_[A-Za-z0-9]{2,8}){0,2}`。每个语言对应一个原文到译文的对象。原文只能取本包生效的 `menu_label`、扩展清单的 `tagline`、各节点的 `label` 和 `submenu` 的单级名称。管理页可以在未启用时直接读取包名和简介的静态译文，不能提前注册词表或执行扩展。同一原文在同一包和语言内共用一条译文。
+- 译文与标题遵循相同的 1 至 63 字节 UTF-8 规则。整份 `nodes.json` 受宿主 `QCYCLES_NODE_MANIFEST_KIB` 策略限制，默认 1024 KiB，包含译文和 JSON 转义。重复键、非法语言键、未知原文或不合法译文均使整包注册失败。不得提交全局词表、任意翻译上下文或格式化回调。
 - 宿主用 `QX.<包ID>@<版本>` 翻译菜单和管理面板中的包内名称。节点编辑器标题用 `QX.<包ID>@<版本>.<节点ID>`，只登记该节点的默认标题。把 Gain 节点重命名为 GPU Gain 仍按用户输入显示，改回 Gain 时恢复该节点的译文。禁用包时撤销其词表，缺少匹配译文时显示原文。
 - `node.name` 只在新建时按节点的专属翻译上下文和 Blender 的新数据名称偏好赋值，重名由 Blender 添加唯一后缀。切换语言、禁用包和重开都不批量重命名节点。引用时避免把名称当作包或算法标识。
 - `node.label`、`qx_package`、`qx_effect`、`qx_path`、socket 标识、Text 源码和属性名保持原值。`packages()` 返回原文描述，不包含译文字典。脚本使用稳定 ID 和原始端口名称。
@@ -178,7 +185,7 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 
 ## Windows x64 参考实现
 
-- ZIP 使用 Blender 扩展入口及 `nodes.json`。见 `tests/qcycles_nodes/build_packages.py`。包 ID 和三段式版本组合成精确键，更新到不同版本时保留旧节点为占位。Text 是节点的 `source` 属性。仅在信任程序执行的工程内计算。
+- ZIP 使用 Blender 扩展入口及 `nodes.json`。见 `tests/qcycles_nodes/build_packages.py`。包 ID 和三段式版本组合成精确键，更新到不同版本时保留旧节点为占位。Text 是节点的 `source` 属性。仅在已授权节点扩展并启用该包时计算。
 - 本机依赖根来自 `QCYCLES_NODE_DEPS`，例如声明 `{"solver":"2.1.0"}` 会预检根目录下的 `solver/2.1.0`。库文件及实际二进制兼容性由 Worker 复核。主进程不加载依赖，不改变搜索路径。
 - 进程入口按顺序接受十进制任务映射、回复映射、任务事件、完成事件句柄，最后可附依赖根目录。包内私有缓存完全归 Worker 管理。设备工作结束、读写视图释放后才能发送完成事件。禁止跨请求保留映射。严禁把插件缓存路径作为用户工程给出的启动参数。
 - `source/blender/nodes/QX_wire.hh` 为布局依据。小端 Header 32 字节，Task 65808 字节，Reply 400 字节。HELLO 与执行请求都必须回显 Header 和固定 64 字节包键。Task 的 input 和 output 是独立的映射句柄。Task.release_event 占原保留区首八字节，source 从字节 272 开始。输出末尾 64 字节越界检测区不计入 bytes，插件不得写入。

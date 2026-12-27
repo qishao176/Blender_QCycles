@@ -1,10 +1,23 @@
-# QCycles 节点 SDK 开发指引与验收 1.13
+# QCycles 节点 SDK 开发指引与验收 1.14
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
 ## 编写扩展
 
 从 tests/qcycles_nodes/build_packages.py 及 worker.cc 开始。复制标准 ZIP 清单和薄注册入口，换成自己的包 ID、三段版本和获准的独立可执行程序。可执行程序可使用其他语言实现。按 QX_wire.hh 的字段布局读写，先做 HELLO，再按操作码派发批次，释放视图及句柄后通知完成。不要在 Python 注册入口导入算法或加载第三方 DLL。
+
+注册前可通过以下代码查询用户授权。即使插件未查询，宿主也会强制检查。需要同时提供普通功能和节点功能时，将普通工具作为独立插件发布，避免未授权时依赖节点包的 Python 入口。
+
+~~~python
+api = getattr(bpy, "qcycles_nodes", None)
+if "node_trust_v1" not in getattr(api, "FEATURES", ()):
+    raise RuntimeError("UNSUPPORTED_HOST")
+if not api.is_trusted():
+    raise RuntimeError("NODE_EXTENSIONS_DISABLED")
+api.register_node_module(__name__, __file__)
+~~~
+
+在渲染机的专用用户配置中预先授权并启用所需包，保存偏好设置。使用 `--factory-startup` 启动的自动化测试须在安装或启用包之前，由受控的测试脚本显式设置 `bpy.context.preferences.extensions.use_node_extensions = True`。不需要打开 Python 自动运行。
 
 大内存求解器可在 `nodes.json` 顶层增加 `"worker_memory_mb": 8192`，并在注册之前检查 `"worker_memory_v1" in getattr(api, "FEATURES", ())`。这为主 Worker 和所有辅助进程合计设置 8 GiB 上限，仍按需分配。先测代表性工程的峰值，为缓存、计算临时量和运行库留出余量，再结合并行使用的其他包和机器容量确定数值。在偏好设置的节点扩展页核对两项预算。详见[解算内存](qcycles_external_node_sdk_contract.md#解算内存)。
 
@@ -128,10 +141,22 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -LayersHD -GPU
 | `qx_schema.zip` | 几何及合成 | 插槽示例 → 混合网格点 / 混合图层 | Socket Examples → Blend Points / Blend Planes |
 | `qx_private.zip` | 几何节点 | 私有数据示例 → 生成采样 / 读取采样 | Private Samples → Make Samples / Read Samples |
 
-1. 确认扩展来源可信后，将单个 ZIP 从文件管理器拖入 Blender 窗口。原生安装对话框中选择用户存储库，勾选「启用插件」并确认。按 Esc 可取消。也可从「偏好设置 → 节点扩展 → 从磁盘安装」选择 ZIP。启用插件会在 Blender 进程内运行注册用 Python。
-2. 在「偏好设置 → 节点扩展」查看已启用包、节点路径、设备策略、依赖和进程状态。「管理插件」进入原生插件页。空工程中刚启用的包应显示 PID 0，首次求值才启动 Worker。
+1. 将单个 ZIP 拖入 Blender 窗口，选择用户存储库并确认，或从「偏好设置 → 节点扩展 → 从磁盘安装」选择 ZIP。按 Esc 可取消。首次使用时「信任节点扩展」默认关闭，安装器即使勾选启用也只安装文件。
+2. 在「偏好设置 → 节点扩展」查看名称、版本、作者与说明。确认来源后开启「信任节点扩展」，再勾选需要的包。启动插件会在主进程运行注册用 Python。启用后可查看节点路径、设备策略、依赖和进程状态。「管理插件」进入原生插件页，两处共用同一份选择。空工程中刚启用的包应显示 PID 0，首次求值才启动 Worker。
 3. 如需中文显示，在「偏好设置 → 界面」将语言切换至简体中文（`zh_HANS`），开启「界面」和「工具提示」翻译。如需新建节点的名称也用中文，另开启「新建数据」翻译。名称在创建时确定，画布标题随界面语言切换，侧栏的自定义标签保留可编辑原文。进入相应编辑器，打开节点树，从 Shift A 下方选择包菜单。例如反转节点位于「QCycles 颜色 → 通道 → RGB → 反转 RGB」。下文以英文原名描述端口和菜单。未发布的旧点节点已移除，请用当前包的网格点属性运算。
-4. **工程的脚本信任权限与启用插件分开。** 几何和合成扩展均需当前工程允许执行脚本。若提示脚本已禁用，先核实工程和所含脚本，再通过「文件 → 打开」勾选「可信任源」（Trusted Source）重新打开该 `.blend`。这也允许工程内其他自动执行的脚本。来源不明的工程应保持禁用，无需为使用扩展全局开启自动运行 Python 脚本。
+4. **节点信任适用于当前用户配置打开的所有文件。** 无需勾选文件的「可信任源」。关闭总开关后，已选包暂停并保留勾选，可取消单个勾选。重新开启时只恢复仍被选中的包，交互预览须手动重启。处理陌生工程前请关闭节点信任，尤其是可能包含 Text 程序的工程。
+
+### 1.14 独立信任验收
+
+Windows Release 在隔离配置中完成以下检查。运行 `run_windows.ps1` 时加入 `-Workbench -GPU -CompositorBackend opengl -Stress`，另运行下方拖入测试及其 `--untrusted`、`--gizmo` 模式。
+
+| 场景 | 验收结果 |
+| --- | --- |
+| 原生 autoexec 开、关各一轮 | 未授权只安装 ZIP，不导入节点包。直接注册也被拒绝。授权后可以启用和计算 Wrangle，普通插件始终可用 |
+| 关闭、保存、重开及两次冷启动 | Windows 进程句柄确认 Worker 退出。Text、链接和原生逐包选择保留，恢复授权后只加载已选包，空工程无进程 |
+| 管理页与中文 | 原生事件模拟点击总开关、逐包启停和暂停期间取消选择。关闭时仍显示扩展清单和本地化说明，未调用包内入口 |
+| 活动预览与输出 | 撤销权限停止预览，恢复后须显式重启。CPU 和 GPU 合成拒绝未授权计算，已有 EXR 内容与更新时间保持不变 |
+| 回归 | 原生 M、撤销重做、几何及合成操控器、动画、Bake、故障注入、1,000 次进程重启通过。未重新验证所有设备或平台 |
 
 ### 原生拖入安装测试
 
@@ -142,7 +167,7 @@ python tests/qcycles_nodes/test_drop.py
 python tests/qcycles_nodes/test_drop.py "build/install/blender.exe"
 ~~~
 
-脚本使用独立的 `build/qx/drop-*/` 配置、扩展仓库与临时目录，以窗口模式启动 Blender。测试进程仅为受控样例启用 `--enable-autoexec` 和 `--enable-event-simulate`。脚本要求进程正常退出且 `drop.log` 出现 `QX native drop PASS`。禁用脚本的 Wrangle 用例由 `run_windows.ps1` 的默认后台测试另测。
+脚本使用独立的 `build/qx/drop-*/` 配置、扩展仓库与临时目录，以窗口模式启动 Blender。默认测试关闭脚本自动运行，使用 `--enable-event-simulate`，并单独授权节点。脚本要求进程正常退出且 `drop.log` 出现 `QX native drop PASS`。`run_windows.ps1` 交叉检查两种 autoexec 状态下的安装、启停、普通扩展、Wrangle、保存重开和独立进程重启。
 
 - 从 `build/qx/install/` 复制三个包并改用含中文和空格的文件名。调用 `preferences.extension_url_drop`，确认原生安装对话框进入绘制，模拟首包 Esc 取消和三个包逐一按 Enter 确认。检查取消后无包目录或注册，确认后在 `user_default` 启用、目标编辑器菜单中已登记节点且尚未启动 Worker。
 - 用 `@P.x += 3;` 核对立方体顶点。CPU 合成器串联 Gain 与 Depth Mix，回读 `drop.exr`，8×8 像素均须为 `(0.25, 0.5, 0, 1)`。三个包须有不同的非零 PID。
@@ -152,7 +177,7 @@ python tests/qcycles_nodes/test_drop.py "build/install/blender.exe"
 
 历史原型曾在独立用户配置中另测同版本覆盖安装。以去掉译文的 0.1.0 包模拟旧安装，先让旧版与网格点 Wrangle 串联求值，再拖入同版本中文包。旧进程退出，新进程代次递增。覆盖期间观察到短暂的修改器回滚警告，请避开渲染与烘焙。重开原工程后连接、Text 引用、属性和参数都保留。两包的 Worker 二进制相同，未覆盖不同宿主版本热切换。
 
-追加运行 `python -B tests/qcycles_nodes/test_drop.py --untrusted` 可复核关闭脚本执行时的网格点节点。测试检查原始点位不变、没有进程和请求，保存原生节点画布截图供核对中文提示。
+追加运行 `python -B tests/qcycles_nodes/test_drop.py --untrusted` 可复核原生脚本允许、节点信任关闭时的网格点节点。测试检查原始点位不变、没有进程和请求，保存原生节点画布截图供核对中文提示。
 
 自动化从 Blender 的拖入操作器开始，未覆盖操作系统向 Blender 传递真实鼠标拖放事件。截图供人工复核，脚本不判断文字排版或提示框是否完整可见。
 
