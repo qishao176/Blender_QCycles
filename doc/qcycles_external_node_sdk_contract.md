@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 约定 1.12-draft
+# QCycles 节点 SDK 约定 1.13-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
@@ -228,4 +228,10 @@ f@weight = dot(v@P, set(1, 0, 0));
 
 ## 求解与工具
 
-1.12 不提供跨帧会话或输入事件回调。插件可以另行提供用户信任的原生工具，在主线程用 bpy 更新原生输入，计算仍由宿主按需派发。工具不获得内部 Worker 通道，不得把视口坐标、面号或未经核对的索引直接当作持久锚点。固定拓扑下应校验命中对象与点序，明确坐标空间和释放、取消行为。生产者须在拓扑变化后撤销旧约束。未实现的持续求解、模拟区事务及其验收见设计第 7 节。
+协议 1 的 `mesh_preview_v1` 是按需协商的几何预览能力，使用前检查 `bpy.qcycles_nodes.FEATURES`。节点顶层可选 `"preview": "mesh"` 或 `"preview": "triangles"`。仅适用于 socket_schema_v1 的 GeometryNodeTree，恰好一个 Geometry 输入、一个从该输入派生的 Geometry 输出。可附加已支持的数值或 Field 输入，不能带私有 Bundle、其他输出或模板。普通节点省略此项。保存的声明首行分别为 `1P` 和 `1T`。
+
+- 主线程调用 `start_preview(obj, modifier, node, hz=30)`。频率须为有限正数，代表请求刷新频率，不保证实际帧率或每秒物理时间。只允许可见对象的顶层节点，按包独占。工具通过 `preview_matches(obj, modifier, node)` 验证当前目标，用 `preview_active(key)` 和 `stop_preview(key)` 查询及结束会话。启动和停止由可信 UI 或用户脚本控制，打开工程不自动开始。非活动实例透传，不派发预览请求。
+- SocketBatch 使用 Task 的字节 216、224、232 各一个小端 uint64，依次为 session、tick、triangles。普通请求全零。会话和刷新序号从非零开始，同一 tick 可重复求值，重复读取不得额外推进。按会话、进程代次及 tick 区分状态，旧代次不能续接。tick 不代表时间线帧号。进程退出后需重新显式启动。
+- mesh 只传已有列，triangles 模式在只读输入最后追加 triangles × 3 个小端 int32 顶点索引，来自 Blender 当前三角化，每个索引位于 [0, count)。索引尾部不计入 column，长度与预算检查包含这部分。无三角形拒绝。Worker 须核对各列、乘加、范围、拓扑和自身算法的退化条件。输出仅位置，宿主验证并复制到独立候选，保留其余原生组件和属性。
+- 每次派发都要及时答复。同包 Worker 可在内部线程合并待处理输入，只返回已完成的稳定副本。异步任务须在答复前复制所需输入，禁止保留宿主映射供后台访问。建议限制待处理队列并明确预热、合并、取消及失败行为。status 的 preview_ready 仅表示当前刷新收到通过协议和数据校验的答复，预热时可以返回输入并附可打印 ASCII 提示，不意味着物理收敛。计算不得回调 bpy。无超时时阻塞的同步接口仍可能阻塞 UI。
+- 用户信任的工具可以在主线程拾取、更新原生参数和显式复制已求值网格。工具不获得 Worker 通道，须核对命中对象、点序和空间，处理释放、取消与保存。停止预览撤销本包代次并回收活动进程组，其他包继续工作。瞬态状态不会写进 .blend。渲染或受保护 Bake 需要活动实例时报告 STOP_PREVIEW_BEFORE_OUTPUT。端口透传、正式逐帧求值及历史缓存的区别见设计第 7 节。
