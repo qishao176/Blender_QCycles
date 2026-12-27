@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.9
+# QCycles 节点 SDK 开发指引与验收 1.10
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
@@ -10,13 +10,15 @@
 
 需要调用包内独立程序时，在下方声明顶层增加 `"max_children": 1`，注册前检查 `"worker_children_v1" in getattr(api, "FEATURES", ())`。旧包不填即可。可参照测试包 `qx_helpers` 的创建、句柄隔离与错误回传。该包仅作故障注入，禁止用于生产。生产包应等待自己的辅助进程完成请求并校验所有返回数据。详见[包内辅助进程](qcycles_external_node_sdk_contract.md#包内辅助进程)。
 
+长时间计算可以省略 `timeout_ms` 或填 0。先检查 `"optional_timeout_v1" in getattr(api, "FEATURES", ())`。如需让本包在超时后停止，可写 `"timeout_ms": 60000`。更换宿主不会删除旧 ZIP 中的显式时间限制。测试挂起请使用有限测试任务或能独立运行的取消通道，避免在同步 UI 上无限等待。详见[请求时间与取消](qcycles_external_node_sdk_contract.md#请求时间与取消)。
+
 下面的 nodes.json 片段是一个完整的合成包声明。对应的扩展清单必须使用 qx_image，包内需提供 worker.exe。每个包只有一个受宿主管理的菜单根，节点可选择相对路径。插件不向 Shift A 直接插入操作符。
 
 ~~~json
 {
   "id": "qx_image", "version": "0.1.0", "protocol": 1,
   "platform": "windows-x64", "worker": "worker.exe", "dependencies": {},
-  "timeout_ms": 4000, "budget_mb": 512, "menu_label": "QCycles Color",
+  "budget_mb": 512, "menu_label": "QCycles Color",
   "translations": {
     "zh_HANS": {
       "QCycles Color": "QCycles 颜色", "Channels": "通道", "RGB": "RGB",
@@ -283,7 +285,7 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -UHD -GPU -Composit
 | 1000000 | 外部位移 | 37.523 | 33.170 | 35.955 | 203.66 | 26.76 | 25000000 |
 | 1000000 | 多列 Wrangle | 102.838 | 100.465 | 105.813 | 299.03 | 69.20 | 69000584 |
 
-示例算法很轻，普通位移仍优先选择原生节点。跨进程成本对百万点实时操作明显，需要分别测量更重算法和实际场景。同步等待可阻塞 UI，当前监管由发起方按截止时间等待进程和事件，尚无独立后台调度服务。进程隔离不等于沙箱。
+示例算法很轻，普通位移仍优先选择原生节点。跨进程成本对百万点实时操作明显，需要分别测量更重算法和实际场景。同步等待可阻塞 UI，发起方等待进程和事件并检查取消与可选截止点，尚无独立后台调度服务。进程隔离不等于沙箱。
 
 ### 未达到的发布目标
 
@@ -300,3 +302,16 @@ Windows x64 Release，运行 `tests/qcycles_nodes/build_packages.py` 后通过 `
 Windows x64 Release，使用 `build_packages.py` 和 `run_windows.ps1` 的 test、helpers 用例。缺省包仍为 512 MiB。注册阶段拒绝布尔、零、负数、小数、字符串、空值和超出整数范围的声明。大内存包的暂存预算仅为 1 MiB，实测系统返回的进程和 Job 上限均为 8192 MiB。确认系统提交余量后，真实提交 513 MiB 并立即释放，未逐页写入或占满 8 GiB。
 
 另一包限制为 96 MiB。子进程单独提交 56 MiB 成功。主 Worker 持有 48 MiB 时，子进程同一申请被拒绝。主 Worker 回传 CPU_OOM，修改器回滚，两个独立包 PID 不变。下一次使用新代次成功重算。此测试覆盖进程组提交限制，未测试整机耗尽或显存上限。
+
+## 1.10 原生静音与长任务实测
+
+Windows x64 Release。运行 `python tests/qcycles_nodes/test_drop.py` 以及 `tests/qcycles_nodes/run_windows.ps1 -Blender ./build/prod/install/blender.exe -Threads 4 -Workbench -GPU -CompositorBackend opengl`。测试使用隔离配置和工厂键位。
+
+| 操作 | 实测 |
+| --- | --- |
+| 在几何和合成编辑器发送 M 键，再按 M | Wrangle 顶点坐标与合成 EXR 像素恢复输入，静音时对应包请求数不变。再次按 M 恢复计算，合成 Ctrl Z 与 Ctrl Shift Z 恢复静音状态和连线 |
+| 几何链全部静音，保存，禁用一个包并重开 | 位置、属性、UV、Text 和连线保留。重新启用后可直接应用修改器，无新请求。共享组一个实例静音、一个启用时仍阻止 Apply，全部静音后允许 |
+| 仅接辅助图、遮罩、数值、向量或深度，主图未接 | CPU 与 GPU 合成器静音结果均和内置亮度/对比度节点的未连接行为一致。缺包且主图已连时静音仍逐像素透传，恢复后报告缺包 |
+| 省略超时、显式 0、旧包正值与错误声明 | 受控任务超过 5 秒后正常完成。第二次在 0.2 秒发出取消，3 秒内回滚，下一任务可重新执行。故障包保留 1200 毫秒超时。非法值拒绝注册 |
+
+M 用于在下一次求值中旁路节点。它不能从被阻塞的主线程中断当前求值。上表不承诺任意挂起自动恢复、所有快捷键或所有交互路径已验证。
