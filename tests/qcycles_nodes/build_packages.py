@@ -17,6 +17,8 @@ def register():
     api = getattr(bpy, "qcycles_nodes", None)
     if getattr(api, "PROTOCOL", None) != 1 or not hasattr(api, "register_node_module"):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles Node protocol 1 required")
+    if NEEDS_HELPERS and "worker_children_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: worker children unavailable")
     required = REQUIRED_TEMPLATES
     if not required.issubset(getattr(api, "TEMPLATES", ())):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles node template unavailable")
@@ -104,6 +106,8 @@ platforms = ["windows-x64"]
         for node in spec["nodes"]:
             node.update(template="color", gpu_compositor="stage",
                         compute="gpu" if node["id"] == "heap_oom" else "cpu")
+    if ident == "qx_helpers":
+        spec.update(max_children=1)
     if ident == "qx_fault":
         for effect in ("recover", "domain", "stride", "offset", "access", "size", "count", "format",
                        "overflow", "overrun", "nan", "readonly", "cpu_oom", "late", "crash"):
@@ -129,6 +133,7 @@ platforms = ["windows-x64"]
         zip_file.writestr("blender_manifest.toml", manifest)
         required = sorted({node["template"] for node in spec["nodes"]})
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
+        init = init.replace("NEEDS_HELPERS", str("max_children" in spec))
         zip_file.writestr("__init__.py", init.replace("HAS_TRANSLATIONS", str("translations" in spec)))
         zip_file.writestr("nodes.json", json.dumps(spec, indent=2))
         if ident == "qx_wrangle":
@@ -136,6 +141,11 @@ platforms = ["windows-x64"]
                               "float r = length(set(@P.x, @P.y, 0));\n"
                               "@P.z += 0.25 * sin(5 * r + @offset.x);")
         zip_file.write(exe, "worker.exe")
+        if ident in {"qx_helpers", "qx_fault"}:
+            helper = out / "helper.exe"
+            subprocess.run(["cl", "/nologo", "/MT", str(here / "helper.cc"), "/Fe:" + str(helper)],
+                           cwd=out, check=True)
+            zip_file.write(helper, "helper.exe")
     if ident in {"qx_wrangle", "qx_image", "qx_layers"}:
         # Keep destructive fault fixtures and intermediate files out of the user-facing folder.
         import shutil
@@ -158,7 +168,8 @@ if args.cuda_heap:
 
 
 build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
-build("qx_fault", "recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "
+build("qx_helpers", ["helper", "helper_idle", "helper_crash", "hang", "crash"], ["/DQX_FAULTS"])
+build("qx_fault", "no_child recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "
       "offset size count stride overflow access format malformed status nan wrong_version truncated oversize overrun map_fail".split(), ["/DQX_FAULTS"])
 
 build("qx_image", ["gain", "invert_rgb", "marker", "gpu_gain"], ["/DQX_IMAGE"])

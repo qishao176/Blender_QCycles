@@ -429,6 +429,58 @@ def denied():
     log("untrusted PASS")
 
 
+def helpers():
+    assert "worker_children_v1" in api.FEATURES
+    for package in ("qx_demo", "qx_fault", "qx_helpers"):
+        install(package)
+    key = "qx_helpers@0.1.0"
+    ob, tree, inp, out = make()
+    other = ext(tree, A, "point_offset", 2)
+    blocked = ext(tree, B, "no_child", 1)
+    chain(tree, inp, other, blocked, out)
+    assert coords(ob) == (4, 5, 6) and api.status(B)["message"] == "no_child OK"
+    pid = api.status(A)["pid"]
+    node = ext(tree, key, "helper_crash", 4)
+    chain(tree, other, node, out)
+    assert request(tree, ob) == (1, 2, 3)
+    info = api.status(key)
+    assert "HELPER_ABORT" in info["message"] and not info["pid"], info
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    for fault, error in (("crash", "WORKER_EXIT 91"), ("hang", "TIMEOUT"),
+                         ("cancel", "CANCELLED"), ("idle", None), ("disable", None)):
+        node["qx_effect"] = "helper_idle" if fault == "idle" else "helper"
+        assert request(tree, ob) == (7, 8, 9), api.status(key)
+        live = api.status(key)
+        assert live["generation"] > info["generation"] and live["pid"] not in (pid, 0)
+        helper_pid = live["compilations"]
+        assert helper_pid not in (0, live["pid"], pid, os.getpid())
+        child = ctypes.c_void_p(kernel.OpenProcess(0x100000, False, helper_pid))
+        assert child and kernel.WaitForSingleObject(child, 0) == 258
+        try:
+            if fault == "idle":
+                info = live
+            elif fault == "disable":
+                assert bpy.ops.preferences.addon_disable(module="bl_ext.user_default.qx_helpers") == {"FINISHED"}
+            else:
+                node["qx_effect"] = "hang" if fault == "cancel" else fault
+                if fault == "cancel":
+                    timer = threading.Timer(0.15, api.cancel, (key,))
+                    timer.start()
+                assert request(tree, ob) == (1, 2, 3)
+                if fault == "cancel":
+                    timer.join()
+                info = api.status(key)
+                assert error in info["message"] and not info["pid"], info
+            assert kernel.WaitForSingleObject(child, 1500) == 0, (fault, helper_pid)
+        finally:
+            kernel.CloseHandle(child)
+        assert api.status(A)["pid"] == pid
+        log("helper reclaimed", fault, live["pid"], helper_pid)
+    chain(tree, other, out)
+    assert request(tree, ob) == (3, 4, 5) and api.status(A)["pid"] == pid
+    log("helper job PASS", pid)
+
+
 def validation():
     root = profile.parent / "descriptor"
     root.mkdir()
@@ -440,6 +492,7 @@ def validation():
                 worker="worker.exe", dependencies={}, timeout_ms=500,
                 budget_mb=2, nodes=[dict(id="test", label="Test", template="point")])
     for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
+                    *(dict(max_children=value) for value in (True, -1, 9, 1.5, None)),
                     dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=9999),
                     dict(translations={"zh_HANS": {"Other": "Test"}}),
                     dict(translations={"zh_HANS": {"Test": "../Other"}}),
@@ -939,6 +992,8 @@ elif "--image" in __import__("sys").argv:
     compositor("CPU")
 elif "--gpu" in __import__("sys").argv:
     compositor("GPU")
+elif "--helpers" in __import__("sys").argv:
+    helpers()
 elif "--stress" in __import__("sys").argv:
     stress()
 elif "--bench" in __import__("sys").argv:

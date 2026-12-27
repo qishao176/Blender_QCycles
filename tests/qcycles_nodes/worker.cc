@@ -24,9 +24,59 @@ extern "C" int qx_cuda_heap_probe();
 using namespace qx_wire;
 
 #ifdef QX_FAULTS
+static HANDLE start_fixture(bool wait)
+{
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  wchar_t sleep[] = L"helper.exe sleep", fail[] = L"helper.exe fail";
+  if (!CreateProcessW(
+          L".\\helper.exe", wait ? sleep : fail, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+  {
+    return nullptr;
+  }
+  CloseHandle(pi.hThread);
+  return pi.hProcess;
+}
+
 static void inject(const std::string &effect, Reply &r, const float *input)
 {
-  if (effect == "cpu_oom") {
+  if (effect == "helper" || effect == "helper_idle" || effect == "no_child") {
+    if (effect != "no_child") {
+      HANDLE child = start_fixture(true);
+      if (!child) {
+        r.status = Unsupported;
+        return;
+      }
+      if (WaitForSingleObject(child, 30) != WAIT_TIMEOUT) {
+        CloseHandle(child);
+        r.status = Unsupported;
+        return;
+      }
+      /* Test-only counter lets Blender open a synchronization handle before a fault. */
+      r.compilations = GetProcessId(child);
+      CloseHandle(child);
+    }
+    if (HANDLE extra = start_fixture(false)) {
+      CloseHandle(extra);
+      r.status = Unsupported;
+    }
+  }
+  else if (effect == "helper_crash") {
+    HANDLE child = start_fixture(false);
+    DWORD code = 0;
+    r.status = Unsupported;
+    if (child) {
+      if (WaitForSingleObject(child, 900) == WAIT_OBJECT_0 &&
+          GetExitCodeProcess(child, &code) && code == 3)
+      {
+        r.status = ComputationFailed;
+        std::snprintf(r.diagnostic, sizeof(r.diagnostic), "HELPER_ABORT");
+      }
+      CloseHandle(child);
+    }
+  }
+  else if (effect == "cpu_oom") {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     if (!QueryInformationJobObject(
             nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) ||
@@ -530,6 +580,11 @@ int wmain(int argc, wchar_t **argv)
     return 1;
   }
   auto handle = [&](int i) { return HANDLE(uintptr_t(wcstoull(argv[i], nullptr, 10))); };
+  for (int i = 1; i <= 4; ++i) {
+    if (!SetHandleInformation(handle(i), HANDLE_FLAG_INHERIT, 0)) {
+      return 1;
+    }
+  }
   const auto *task = static_cast<const Task *>(
       MapViewOfFile(handle(1), FILE_MAP_READ, 0, 0, sizeof(Task)));
   auto *reply = static_cast<Reply *>(
@@ -563,10 +618,19 @@ int wmain(int argc, wchar_t **argv)
     else {
       return 4;
     }
+#ifdef QX_FAULTS
+    const bool retire = strcmp(task->effect, "helper_idle") == 0;
+#endif
     *reply = r;
     if (!SetEvent(handle(4))) {
       return 5;
     }
+#ifdef QX_FAULTS
+    if (retire) {
+      Sleep(400);
+      return 91;
+    }
+#endif
   }
   return 6;
 }
