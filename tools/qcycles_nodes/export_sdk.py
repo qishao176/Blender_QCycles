@@ -22,6 +22,7 @@ import tempfile
 # The reviewed port is specific to this pair of Blender and fork trees.
 BLENDER = "6dba84d904e6d8ed72ba6c96396bd0417bf821b5"
 BASE = "427c8b50e1ff0f84c8065b4b518d40b1ee53abc0"
+SDK_117 = "966c0b8a6328112cba0415c9c0d26e7c39c470cc"
 EXPORTER = "tools/qcycles_nodes/export_sdk.py"
 SDK_FILES = set("""
 doc/qcycles_external_node_sdk_contract.md
@@ -136,6 +137,22 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def export_base(git, tip):
+    """Exclude renderer history already present when the reviewed SDK was integrated."""
+    merges = git("rev-list", "--parents", "--merges", "--ancestry-path", BASE + ".." + tip)
+    parents = [row[1] for row in (line.split() for line in merges.decode().splitlines())
+               if len(row) == 3 and row[2] == SDK_117]
+    if not parents:
+        return BASE
+    require(len(parents) == 1, "Ambiguous SDK integration")
+    # The entire SDK must start with the original reviewed context. Still check
+    # the full integration diff below so unrelated additions cannot slip through.
+    scope = SDK_FILES | set(FORK_ONLY) | {EXPORTER}
+    require(not git(*DIFF, "--name-only", BASE, parents[0], "--", *sorted(scope)),
+            "Review SDK files in the integration base")
+    return parents[0]
+
+
 def replace_once(text, before, after):
     require(before and text.count(before) == 1, "Missing or ambiguous anchor: " + before[:80])
     return text.replace(before, after)
@@ -225,8 +242,9 @@ def export(checkout, commit, scratch):
     env.update(GIT_ALTERNATE_OBJECT_DIRECTORIES=objects, GIT_INDEX_FILE=str(scratch / "export.idx"))
     git("merge-base", "--is-ancestor", BLENDER, BASE)
     git("merge-base", "--is-ancestor", BASE, tip)
+    base = export_base(git, tip)
     paths = set()
-    raw = git(*DIFF, "--raw", "-z", BASE, tip).split(b"\0")[:-1]
+    raw = git(*DIFF, "--raw", "-z", base, tip).split(b"\0")[:-1]
     require(len(raw) % 2 == 0, "Expected one path per diff record")
     for record, path in zip(raw[::2], raw[1::2]):
         require(record.startswith((b":000000 100644 ", b":100644 100644 ")) and
