@@ -778,3 +778,5 @@ else:
     v0()
     wrangle()
     user_entry()
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name("test_wrangle.py")))["run"](make, ext, chain, evaluated)

@@ -359,13 +359,28 @@ static std::string exchange_task(
     case GpuOom:
       return "GPU_OOM";
     case InvalidProgram:
-      return "INVALID_PROGRAM";
+    case ComputationFailed: {
+      std::string message = reply.status == InvalidProgram ? "INVALID_PROGRAM" :
+                                                             "COMPUTATION_FAILED";
+      /* Diagnostics are optional and untrusted. Never read past the reply or send control
+       * characters into Blender's UI and batch logs. */
+      size_t length = 0;
+      for (const unsigned char ch : reply.diagnostic) {
+        if (ch < 32 || ch > 126) {
+          break;
+        }
+        ++length;
+      }
+      if (length) {
+        message += " ";
+        message.append(reply.diagnostic, length);
+      }
+      return message;
+    }
     case Unsupported:
       return "UNSUPPORTED";
     case MappingFailed:
       return "MAPPING_FAILED";
-    case ComputationFailed:
-      return "COMPUTATION_FAILED";
     default:
       return "BAD_STATUS";
   }
