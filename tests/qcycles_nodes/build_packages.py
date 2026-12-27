@@ -58,6 +58,12 @@ platforms = ["windows-x64"]
         spec["nodes"][1]["submenu"] = ["Channels", "RGB"]
     if ident == "qx_wrangle":
         spec["menu_label"] = "QCycles Wrangle"
+        spec["nodes"][0]["label"] = "Point Wrangle (Legacy)"
+        for domain, effect, label in (("point", "mesh_wrangle", "Mesh Point Wrangle"),
+                                      ("face", "face_wrangle", "Face Wrangle"),
+                                      ("corner", "corner_wrangle", "Corner Wrangle"),
+                                      ("detail", "detail_wrangle", "Detail Wrangle")):
+            spec["nodes"].append(dict(id=effect, template=f"mesh_{domain}_text", label=label))
     if ident == "qx_demo":
         spec["nodes"][2]["submenu"] = ["Attributes"]
     if ident == "qx_cuda":
@@ -66,6 +72,9 @@ platforms = ["windows-x64"]
             node.update(template="color", gpu_compositor="stage",
                         compute="gpu" if node["id"] == "heap_oom" else "cpu")
     if ident == "qx_fault":
+        for effect in ("recover", "domain", "stride", "offset", "access", "size", "count", "format",
+                       "overflow", "overrun", "nan", "readonly", "cpu_oom", "late", "crash"):
+            spec["nodes"].append(dict(id="mesh_" + effect, label="Mesh " + effect, template="mesh_point_text"))
         for effect in ("fallback_oom", "fallback_unsupported", "strict_oom", "reject_device",
                        "bad_gpu_layout", "gpu_crash", "gpu_late", "gpu_overrun", "gpu_timeout"):
             compute = {"strict_oom": "gpu", "reject_device": "cpu"}.get(effect, "prefer_gpu")

@@ -114,8 +114,96 @@ static void inject(const std::string &effect, Reply &r, const float *input)
 }
 #endif
 
+static void process_mesh(const Task &t, Reply &r)
+{
+  /* Bound both products before mapping. Recompute the exact shape from a private
+   * schema copy before interpreting floats, including the reference-only planes. */
+  const uint32_t limit = 3 + 3 * max_columns;
+  if (!t.count || t.count > max_points || !t.column || t.column > t.reserved ||
+      t.reserved > limit || t.source_size > max_program)
+  {
+    r.status = Unsupported;
+    return;
+  }
+  const size_t input_bytes = sizeof(MeshSchema) + t.count * (t.reserved * 4 + 1);
+  r.count = t.count;
+  r.stride = t.column * 4;
+  r.bytes = t.count * r.stride;
+  r.format = MeshColumns;
+  r.access = 2;
+  const HANDLE in = HANDLE(uintptr_t(t.input)), out = HANDLE(uintptr_t(t.output));
+  const auto *base = static_cast<const uint8_t *>(
+      MapViewOfFile(in, FILE_MAP_READ, 0, 0, input_bytes));
+  auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes + guard_size));
+  CloseHandle(in);
+  CloseHandle(out);
+  if (!base || !dst) {
+    r.status = MappingFailed;
+  }
+  else {
+    MeshSchema schema{};
+    memcpy(&schema, base, sizeof(schema));
+    const MeshShape shape = mesh_shape(schema);
+    if (schema.domain != t.header.reserved || shape.input != t.reserved ||
+        shape.output != t.column || (schema.domain == MeshDetail && t.count != 1))
+    {
+      r.status = Unsupported;
+    }
+    else {
+      const auto *src = reinterpret_cast<const float *>(base + sizeof(schema));
+      [[maybe_unused]] const auto *selection = base + input_bytes - t.count;
+      if (schema.domain != MeshDetail) {
+        size_t read = schema.domain == MeshPoint ? 3 * t.count : 0;
+        size_t write = read;
+        memcpy(dst, src, read * sizeof(float));
+        for (uint32_t i = 0; i < schema.columns; i++) {
+          const MeshColumn &col = schema.bindings[i];
+          const size_t size = col.width * t.count;
+          if (!col.reference) {
+            memcpy(dst + write, src + read, size * sizeof(float));
+            write += size;
+          }
+          read += size;
+        }
+      }
+#ifdef QX_WRANGLE
+      wrangle::execute(t, r, src, dst, selection, &schema);
+#elif defined(QX_FAULTS)
+      const std::string effect = std::string(t.effect).substr(5);
+      /* Overwrite every element, including unselected rows, to exercise the host mask. */
+      for (size_t i = 0; i < r.bytes / sizeof(float); i++) {
+        dst[i] = 7.0f;
+      }
+      if (effect == "domain") {
+        ++r.header.reserved;
+      }
+      else if (effect == "overrun") {
+        reinterpret_cast<uint8_t *>(dst)[r.bytes] = 0;
+      }
+      else if (effect == "nan") {
+        memset(dst + r.bytes / sizeof(float) - 1, 0xff, sizeof(float));
+      }
+      else {
+        inject(effect, r, src);
+      }
+#else
+      r.status = Unsupported;
+#endif
+    }
+  }
+  if (base) {
+    UnmapViewOfFile(base);
+  }
+  if (dst) {
+    UnmapViewOfFile(dst);
+  }
+}
+
 static void process(const Task &t, Reply &r)
 {
+  if (t.header.opcode == MeshBatch) {
+    return process_mesh(t, r);
+  }
   if (t.count == 0 || t.count > max_points || t.column > 1 || t.source_size > max_program) {
     r.status = Unsupported;
     return;
@@ -322,8 +410,9 @@ int wmain(int argc, wchar_t **argv)
     if (!generation && task->header.opcode == Hello) {
       generation = task->header.generation;
     }
-    else if (generation && task->header.generation == generation && (task->header.opcode == Execute || task->header.opcode == ColorBatch ||
-              task->header.opcode == ColorBatchGPU))
+    else if (generation && task->header.generation == generation &&
+             (task->header.opcode == Execute || task->header.opcode == ColorBatch ||
+              task->header.opcode == ColorBatchGPU || task->header.opcode == MeshBatch))
     {
       try {
         process(*task, r);

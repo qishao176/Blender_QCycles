@@ -1,21 +1,30 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
-/* Original, bounded Point expression language. No generated native code or host calls. */
+/* Original, bounded mesh expression language. No generated native code or host calls. */
 #include "QX_wire.hh"
 
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 namespace wrangle {
 
-constexpr int inputs = 8;
+/* Registers 0..2: Point position or Detail counts. 3: Detail value. 4: element index.
+ * 5..7: offset. Three lanes per binding follow, reused for the Detail vector. */
+constexpr int column_slot(uint32_t i)
+{
+  return 8 + 3 * int(i);
+}
+constexpr int inputs = column_slot(qx_wire::max_columns);
 constexpr int max_ops = 512;
 constexpr int max_statements = 64;
 constexpr int max_locals = 16;
@@ -32,7 +41,8 @@ struct Instruction {
 };
 
 struct Program {
-  std::string source, attribute;
+  std::string source;
+  qx_wire::MeshSchema layout; /* Domain 0 identifies the legacy Point protocol. */
   std::vector<Instruction> code;
 };
 
@@ -108,7 +118,8 @@ class Compiler {
   {
     skip();
     const auto length = input.substr(0, input.find_first_not_of(identifier_chars)).size();
-    if (!length || length >= 64 ||
+    const bool reference = attribute && program.layout.domain && input.substr(0, 4) == "ref_";
+    if (!length || length >= (reference ? 68u : 64u) ||
         (!attribute && input.front() >= '0' && input.front() <= '9'))
     {
       throw Error{"expected identifier"};
@@ -118,8 +129,7 @@ class Compiler {
     return name;
   }
 
-  /* Slots 0..7 always hold P.xyz, column, ptnum, offset.xyz. Every instruction can
-   * introduce at most one new register, bounded by the program's instruction limit. */
+  /* Each instruction may introduce one temporary, always above the input registers. */
   int emit(Op op, int a = 0, int b = 0, int dst = -1, float number = 0.0f)
   {
     if (program.code.size() >= max_ops) {
@@ -145,17 +155,53 @@ class Compiler {
   {
     if (name == "@" || name == "f@" || name == "v@") {
       const auto attr = identifier(true);
-      if (attr == "P" && name != "f@") {
+      const auto &layout = program.layout;
+      const bool legacy = layout.domain == 0;
+      const bool point = legacy || layout.domain == qx_wire::MeshPoint;
+      if (attr == "P" && point && name != "f@") {
         return {0, 1, 2};
       }
       if (!write && attr == "offset" && name != "f@") {
         return {5, 6, 7};
       }
-      if (!write && attr == "ptnum" && name == "@") {
+      if (attr == "ptnum" || (!legacy && (attr == "primnum" || attr == "vtxnum"))) {
+        if (!(point && attr == "ptnum") &&
+            !(layout.domain == qx_wire::MeshFace && attr == "primnum") &&
+            !(layout.domain == qx_wire::MeshCorner && attr == "vtxnum"))
+        {
+          throw Error{"index unavailable on this domain"};
+        }
+        if (write || name != "@") {
+          throw Error{"expected a read-only untyped domain index"};
+        }
         return 4;
       }
-      if (attr == program.attribute && name != "v@") {
-        return 3;
+      if (layout.domain == qx_wire::MeshDetail) {
+        if (attr == "value" && name != "v@") {
+          return 3;
+        }
+        if (attr == "vector" && name != "f@") {
+          return {8, 9, 10};
+        }
+        if (!write && name == "@" && (attr == "numpt" || attr == "numprim" || attr == "numvtx")) {
+          return attr == "numpt" ? 0 : attr == "numprim" ? 1 : 2;
+        }
+      }
+      const bool reference = !legacy && attr.substr(0, 4) == "ref_";
+      const auto key = reference ? attr.substr(4) : attr;
+      for (uint32_t i = 0; i < layout.columns; i++) {
+        const auto &column = layout.bindings[i];
+        if (bool(column.reference) != reference || key != column.name) {
+          continue;
+        }
+        if (write && reference) {
+          throw Error{"reference attribute is read-only"};
+        }
+        if ((column.width == 1 && name == "v@") || (column.width == 3 && name == "f@")) {
+          throw Error{"incompatible attribute width"};
+        }
+        const int slot = column_slot(i);
+        return column.width == 1 ? Value(slot) : Value(slot, slot + 1, slot + 2);
       }
       throw Error{"unknown, read-only or incompatible attribute"};
     }
@@ -408,35 +454,101 @@ inline float evaluate(const Instruction &s, const float *v)
   throw Error{"invalid instruction"};
 }
 
+/* These schemas are local copies. Canonicalize padding after the first NUL so
+ * no uninitialized bytes from the sender can influence program identity. */
+inline bool make_layout(const qx_wire::Task &t,
+                        const qx_wire::MeshSchema *schema,
+                        qx_wire::MeshSchema &layout)
+{
+  if (!schema) {
+    /* Legacy Point attributes predate the reserved names of MeshBatch. */
+    if (t.column > 1 || !std::memchr(t.attribute, 0, sizeof(t.attribute))) {
+      return false;
+    }
+    const std::string_view name(t.attribute);
+    if (name == "P" || name == "ptnum" || name == "offset" ||
+        name.find_first_not_of(Compiler::identifier_chars) != std::string_view::npos ||
+        bool(t.column) != !name.empty())
+    {
+      return false;
+    }
+    if (t.column) {
+      layout.columns = 1;
+      layout.bindings[0].width = 1;
+      std::memcpy(layout.bindings[0].name, name.data(), name.size());
+    }
+    return true;
+  }
+
+  const auto shape = qx_wire::mesh_shape(*schema);
+  if (!shape.output || shape.input != t.reserved || shape.output != t.column ||
+      schema->domain != t.header.reserved ||
+      (schema->domain == qx_wire::MeshDetail && t.count != 1))
+  {
+    return false;
+  }
+  layout.domain = schema->domain;
+  layout.columns = schema->columns;
+  for (uint32_t i = 0; i < layout.columns; i++) {
+    const auto &column = schema->bindings[i];
+    /* mesh_shape checked the column count, width, reference flag and terminator. */
+    const std::string_view name(column.name);
+    if ((name.front() >= '0' && name.front() <= '9') ||
+        name.find_first_not_of(Compiler::identifier_chars) != std::string_view::npos ||
+        name.substr(0, 4) == "ref_" || name == "offset" || name == "ptnum" || name == "primnum" ||
+        name == "vtxnum" || name == "numpt" || name == "numprim" || name == "numvtx" ||
+        name == "value" || name == "vector" ||
+        (name == "P" &&
+         !(layout.domain == qx_wire::MeshPoint && column.reference && column.width == 3)))
+    {
+      return false;
+    }
+    for (uint32_t j = 0; j < i; j++) {
+      const auto &other = layout.bindings[j];
+      if (column.reference == other.reference && name == other.name) {
+        return false;
+      }
+    }
+    auto &dest = layout.bindings[i];
+    std::memcpy(dest.name, name.data(), name.size());
+    dest.width = column.width;
+    dest.reference = column.reference;
+  }
+  return true;
+}
+
 inline void execute(const qx_wire::Task &t,
                     qx_wire::Reply &reply,
                     const float *input,
                     float *output,
-                    const uint8_t *selection)
+                    const uint8_t *selection,
+                    const qx_wire::MeshSchema *schema = nullptr)
 {
   /* Sequential package lane, immutable compiled entries, no shared per-node registers.
-   * Compare the exact bytes so hash collisions cannot alias two different programs. */
+   * Compare exact source and canonical wire layout, including domain and column order. */
   static std::array<Program, 8> cache;
   static uint64_t compilations = 0;
-  const std::string_view source(t.source, t.source_size);
-  const std::string_view name(t.attribute);
-  if (name == "P" || name == "ptnum" || name == "offset" ||
-      name.find_first_not_of(Compiler::identifier_chars) != std::string_view::npos ||
-      bool(t.column) != !name.empty())
+  qx_wire::MeshSchema layout{};
+  if (!input || !output || !t.count || t.count > qx_wire::max_points ||
+      t.source_size > sizeof(t.source) || !make_layout(t, schema, layout))
   {
     reply.status = qx_wire::InvalidProgram;
-    std::snprintf(reply.diagnostic, sizeof(reply.diagnostic), "invalid attribute binding");
+    std::snprintf(
+        reply.diagnostic, sizeof(reply.diagnostic), "invalid attribute binding or layout");
     return;
   }
+  const std::string_view source(t.source, t.source_size);
   const Program *program = nullptr;
   for (const auto &entry : cache) {
-    if (!entry.code.empty() && entry.source == source && entry.attribute == name) {
+    if (!entry.code.empty() && entry.source == source &&
+        std::memcmp(&entry.layout, &layout, sizeof(layout)) == 0)
+    {
       program = &entry;
       break;
     }
   }
   if (!program) {
-    Program candidate{std::string(source), std::string(name), {}};
+    Program candidate{std::string(source), layout, {}};
     Compiler compiler(candidate);
     try {
       compiler.compile();
@@ -452,43 +564,147 @@ inline void execute(const qx_wire::Task &t,
     program = &entry;
   }
   reply.compilations = compilations;
-  /* Every temporary is written before its first use on each point. No per-point allocations. */
-  float v[inputs + max_ops];
-  v[5] = t.offset[0];
-  v[6] = t.offset[1];
-  v[7] = t.offset[2];
-  for (size_t i = 0; i < t.count; ++i) {
-    if (!selection[i]) {
-      continue;
+  /* Resolve planes once. Reference columns consume input space only. The caller has
+   * already copied every unselected element to its compacted output position. */
+  struct Plane {
+    const float *src;
+    float *dst;
+    int width;
+  };
+  std::array<Plane, qx_wire::max_columns> planes{};
+  const bool point = !schema || layout.domain == qx_wire::MeshPoint;
+  const bool detail = layout.domain == qx_wire::MeshDetail;
+  const char *domain = point                              ? "point" :
+                       detail                             ? "detail" :
+                       layout.domain == qx_wire::MeshFace ? "face" :
+                                                            "corner";
+  const size_t count = size_t(t.count);
+  size_t src = point ? 3 * count : 0;
+  size_t dst = src;
+  for (uint32_t j = 0; j < layout.columns; j++) {
+    const auto &column = layout.bindings[j];
+    planes[j] = {input + src, column.reference ? nullptr : output + dst, int(column.width)};
+    src += count * column.width;
+    if (!column.reference) {
+      dst += count * column.width;
     }
-    const size_t pos = 3 * i;
-    v[0] = input[pos];
-    v[1] = input[pos + 1];
-    v[2] = input[pos + 2];
-    v[3] = t.column ? input[3 * t.count + i] : 0.0f;
-    v[4] = float(i);
-    int line = 0;
-    try {
-      for (const Instruction &s : program->code) {
-        line = s.line;
-        const float result = evaluate(s, v);
-        if (!std::isfinite(result)) {
-          throw Error{"non-finite result"};
+  }
+
+  /* Disjoint row ranges share only the immutable program and input planes.
+   * Join before replying even if a later thread fails to start. Report the first
+   * error in mesh order, independent of which range completed first. */
+  constexpr size_t max_parts = 4;
+  const size_t parts = count >= 65536 ? max_parts : 1;
+  struct Failure {
+    const char *reason;
+    int line;
+    size_t index;
+  };
+  std::array<Failure, max_parts> errors{};
+  auto evaluate_range = [&](const size_t part) {
+    const size_t begin = count * part / parts;
+    const size_t end = count * (part + 1) / parts;
+    /* Temporaries are assigned before use on every row. Detail executes once with
+     * zero-initialized output registers and no dependency on a selection buffer. */
+    float v[inputs + max_ops]{};
+    v[5] = t.offset[0];
+    v[6] = t.offset[1];
+    v[7] = t.offset[2];
+    for (size_t i = begin; i < end; ++i) {
+      if (!detail && selection && !selection[i]) {
+        continue;
+      }
+      if (point || detail) {
+        v[0] = input[3 * i];
+        v[1] = input[3 * i + 1];
+        v[2] = input[3 * i + 2];
+      }
+      v[4] = float(i);
+      for (uint32_t j = 0; j < layout.columns; j++) {
+        const Plane &plane = planes[j];
+        const float *row = plane.src + i * plane.width;
+        const int slot = column_slot(j);
+        v[slot] = row[0];
+        if (plane.width == 3) {
+          v[slot + 1] = row[1];
+          v[slot + 2] = row[2];
         }
-        v[s.dst] = result;
+      }
+      int line = 0;
+      try {
+        for (const Instruction &s : program->code) {
+          line = s.line;
+          const float result = evaluate(s, v);
+          if (!std::isfinite(result)) {
+            throw Error{"non-finite result"};
+          }
+          v[s.dst] = result;
+        }
+      }
+      catch (const Error &error) {
+        errors[part] = {error.reason, line, i};
+        return;
+      }
+      if (detail) {
+        output[0] = v[3];
+        output[1] = v[8];
+        output[2] = v[9];
+        output[3] = v[10];
+        return;
+      }
+      if (point) {
+        output[3 * i] = v[0];
+        output[3 * i + 1] = v[1];
+        output[3 * i + 2] = v[2];
+      }
+      for (uint32_t j = 0; j < layout.columns; j++) {
+        const Plane &plane = planes[j];
+        if (!plane.dst) {
+          continue;
+        }
+        const int slot = column_slot(j);
+        float *row = plane.dst + i * plane.width;
+        row[0] = v[slot];
+        if (plane.width == 3) {
+          row[1] = v[slot + 1];
+          row[2] = v[slot + 2];
+        }
       }
     }
-    catch (const Error &error) {
+  };
+  std::array<std::thread, max_parts - 1> threads;
+  try {
+    for (size_t i = 1; i < parts; ++i) {
+      threads[i - 1] = std::thread(evaluate_range, i);
+    }
+    evaluate_range(0);
+  }
+  catch (const std::bad_alloc &) {
+    reply.status = qx_wire::CpuOom;
+  }
+  catch (const std::system_error &) {
+    reply.status = qx_wire::ComputationFailed;
+    std::snprintf(reply.diagnostic, sizeof(reply.diagnostic), "could not start CPU thread");
+  }
+  for (std::thread &thread : threads) {
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+  if (reply.status != qx_wire::Ok) {
+    return;
+  }
+  for (const Failure &error : errors) {
+    if (error.reason) {
       reply.status = qx_wire::ComputationFailed;
-      std::snprintf(reply.diagnostic, sizeof(reply.diagnostic), "line %d, point %zu: %s",
-                    line, i, error.reason);
+      std::snprintf(reply.diagnostic,
+                    sizeof(reply.diagnostic),
+                    "line %d, %s %zu: %s",
+                    error.line,
+                    domain,
+                    error.index,
+                    error.reason);
       return;
-    }
-    for (int j = 0; j < 3; j++) {
-      output[pos + j] = v[j];
-    }
-    if (t.column) {
-      output[3 * t.count + i] = v[3];
     }
   }
 }
