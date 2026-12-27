@@ -174,21 +174,7 @@ def run(device, install, directory):
     # Every socket must be able to establish the operation domain by itself.
     for name, source in planes.items():
         link = tree.links.new(source, inputs[name])
-        pixels = check(name, {name})
-        if name == "Mask" and "--host-faults" in sys.argv:
-            before = api.status(KEY)
-            saved = bpy.app.debug_value
-            stage, reason = ((2706, "HOST_GPU_UPLOAD_CPU_OOM") if device == "GPU"
-                             else (2707, "HOST_CPU_OWNER_OOM"))
-            try:
-                bpy.app.debug_value = stage
-                render(name, reason)
-            finally:
-                bpy.app.debug_value = saved
-            after = api.status(KEY)
-            assert after["requests"] == before["requests"] + 1 and reason in after["message"], after
-            assert after["pid"] == pid and check("retried", {name}) == pixels
-            print("QX layers", device, "host publication failure and retry PASS", flush=True)
+        check(name, {name})
         tree.links.remove(link)
     tree.links.new(planes["Image"], inputs["Image"])
     tree.links.new(image("Small", _overlay, 4, 4), inputs["Overlay"])
@@ -244,6 +230,40 @@ def run(device, install, directory):
     published = snapshot(archive)
     assert published
     _status(api.status(FAULT), device, {"Image"})
+
+    if "--host-faults" in sys.argv:
+        # Keep only a scalar texture so the host needs an extra RGBA verification buffer.
+        for name in planes:
+            if name != "Mask":
+                tree.links.remove(inputs[name].links[0])
+        files.directory = str(directory / "host_before")
+        pixels = check("host_committed", {"Mask"})
+        peer = api.status(FAULT)
+        assert peer["pid"] not in {0, pid}
+        before = api.status(KEY)
+        saved = bpy.app.debug_value
+        stage, reason = ((2706, "HOST_GPU_UPLOAD_CPU_OOM") if device == "GPU"
+                         else (2707, "HOST_CPU_OWNER_OOM"))
+        files.directory = str(pending)
+        try:
+            bpy.app.debug_value = stage
+            render("host_committed", reason)
+        finally:
+            bpy.app.debug_value = saved
+        after = api.status(KEY)
+        assert after["requests"] == before["requests"] + 1 and reason in after["message"], after
+        assert after["pid"] == pid and not after["fallback"], after
+        assert not snapshot(pending) and snapshot(archive) == published
+        assert api.status(FAULT)["pid"] == peer["pid"]
+        retry = directory / "host_retry"
+        files.directory = str(retry)
+        assert check("host_retried", {"Mask"}) == pixels and snapshot(retry)
+        assert api.status(FAULT)["pid"] == peer["pid"] and api.status(FAULT)["message"] == "layers_recover OK"
+        for name, source in planes.items():
+            if name != "Mask":
+                tree.links.new(source, inputs[name])
+        print("QX layers", device, stage, "host EXR, File Output, peer and retry PASS", flush=True)
+
     failures = dict(shape="BAD_OUTPUT_LAYOUT", stride="BAD_OUTPUT_LAYOUT",
                     overflow="BAD_OUTPUT_LAYOUT", nan="NON_FINITE",
                     overrun="OUTPUT_OVERRUN", crash="WORKER_EXIT")
