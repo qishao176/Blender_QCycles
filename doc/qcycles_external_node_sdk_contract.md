@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 约定 1.5-draft
+# QCycles 节点 SDK 约定 1.6-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
@@ -6,7 +6,7 @@
 
 使用标准 Blender 扩展 ZIP 和最小 register/unregister。先检查 bpy.qcycles_nodes 的注册能力和协议主版本，缺失报 UNSUPPORTED_HOST，不得导入计算代码、注册 UI、修改偏好或启动进程。描述只含有边界的数据。声明包 ID、版本、平台架构、协议、相对 Worker 路径、依赖列表和节点列表。每个节点指定稳定局部 ID、显示名和已知模板。可选 ID 绑定由模板定义，原生操控器仅接受已支持的声明，未知必需能力拒绝整个包。禁止重复 ID、路径逃逸、任意 Python 表达式和跨包调用。
 
-包启用期间由可信 bpy 入口登记，退出期间注销。只信任用户启用的安装路径。依赖在用户指定目录按 ID 和明确版本预检，模块只在子进程加载。平台或运行时不合报错，不用非等价实现替代。普通 Blender Python 插件不享受 Worker 隔离。
+包启用期间由可信 bpy 入口登记，退出期间注销。只信任用户启用的安装路径。依赖在用户指定目录按 ID 和明确版本预检，模块只在子进程加载。平台或运行时不合报错，不用非等价实现替代。普通 Blender Python 插件不享受 Worker 隔离。安装和启用不能改变工程的脚本执行权限。所有几何与合成桥接模板在派发前要求宿主允许脚本执行，即使算法不读取 Text 也一样。
 
 ## 声明与端口形状
 
@@ -21,6 +21,30 @@
 | layers | CompositorNodeTree | Image 和 Overlay 颜色、Mask 和 Value 浮点、Vector 三维向量、Depth 浮点，六路均为 Dynamic。Factor 为浮点 Single | Image 颜色 Dynamic，仅六路全为单值时输出单值 |
 
 宿主决定有效链接和隐式类型转换。Field 由宿主按域求值。传输中的连续列不是 Blender List。当前模板不接受任意数组、Grid、自定义 socket 或用户指定的结构覆盖。不得把 1×1 纹理降为单值，或把浮点数组误解为多通道图像。
+
+## 显示文字与翻译
+
+`nodes.json` 可选顶层字段 `translations`。声明此字段的扩展应在调用 `register_node_module` 前检查 `"label_translations_v1" in getattr(bpy.qcycles_nodes, "FEATURES", ())`，缺失时报 `UNSUPPORTED_HOST`。不提供译文的包可省略字段和此项能力检查。翻译不改变 Wire 协议。
+
+以下片段适用于声明了菜单 `QCycles Color`、子菜单 `Channels` 和标题 `Gain` 的包。只需列出有译文的原文。
+
+~~~json
+{
+  "translations": {
+    "zh_HANS": {
+      "QCycles Color": "QCycles 颜色",
+      "Channels": "通道",
+      "Gain": "增益"
+    }
+  }
+}
+~~~
+
+- 第一层键为 Blender 语言代码，须完整匹配 `[a-z]{2,3}(_[A-Za-z0-9]{2,8}){0,2}`。每个语言对应一个原文到译文的对象。原文只能取本包生效的 `menu_label`、各节点的 `label` 和 `submenu` 的单级名称。同一原文在同一包和语言内共用一条译文。
+- 译文与标题遵循相同的 1 至 63 字节 UTF-8 规则。整份 `nodes.json` 最多 32768 字节，包含译文和 JSON 转义。重复键、非法语言键、未知原文或不合法译文均使整包注册失败。不得提交全局词表、任意翻译上下文或格式化回调。
+- 宿主用 `QX.<包ID>@<版本>` 翻译菜单和管理面板中的包内名称。节点编辑器标题用 `QX.<包ID>@<版本>.<节点ID>`，只登记该节点的默认标题。把 Gain 节点重命名为 GPU Gain 仍按用户输入显示，改回 Gain 时恢复该节点的译文。禁用包时撤销其词表，缺少匹配译文时显示原文。
+- `node.label`、`qx_package`、`qx_effect`、`qx_path`、socket 标识、Text 源码和属性名保持原值。`packages()` 返回原文描述，不包含译文字典。脚本使用稳定 ID 和原始端口名称。
+- 宿主按 Blender 的界面与工具提示开关分别翻译显示文字和警告。宿主的 `QX` 诊断上下文不向包开放。对于带详情的 `INVALID_PROGRAM`、`COMPUTATION_FAILED`、`WORKER_EXIT`，只翻译代码部分，保留行号、索引等详情。Worker 消息按纯文本处理，`status()` 保留原始诊断。
 
 ## Wire v1 目标
 

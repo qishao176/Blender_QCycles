@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.5
+# QCycles 节点 SDK 开发指引与验收 1.6
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
@@ -13,6 +13,13 @@
   "id": "qx_image", "version": "0.1.0", "protocol": 1,
   "platform": "windows-x64", "worker": "worker.exe", "dependencies": {},
   "timeout_ms": 4000, "budget_mb": 512, "menu_label": "QCycles Color",
+  "translations": {
+    "zh_HANS": {
+      "QCycles Color": "QCycles 颜色", "Channels": "通道", "RGB": "RGB",
+      "Gain": "增益", "Invert RGB": "反转 RGB",
+      "Pixel Marker": "像素标记", "GPU Gain": "GPU 增益"
+    }
+  },
   "nodes": [
     {"id": "gain", "label": "Gain", "template": "color",
      "compute": "cpu", "gpu_compositor": "stage"},
@@ -26,13 +33,14 @@
 }
 ~~~
 
-使用 bpy.qcycles_nodes.new(tree, "qx_image@0.1.0", "gain") 创建节点。参数通过原生 inputs["Factor"].default_value 编辑。用 packages() 查看启用的描述，status("qx_image@0.1.0") 核对实际尺寸、单值与图像形状、传输字节和 GPU 暂存。跨插件只连接原生端口。需要私有缓存的算法在 Worker 中实现版本校验、持久化、回滚和清理。
+示例扩展在注册前检查 `label_translations_v1`。可选词表的格式、上下文及限制见[显示文字与翻译](qcycles_external_node_sdk_contract.md#显示文字与翻译)。即使界面显示「增益」，仍使用 bpy.qcycles_nodes.new(tree, "qx_image@0.1.0", "gain") 创建节点。参数通过原生 inputs["Factor"].default_value 编辑。用 packages() 查看启用的描述，status("qx_image@0.1.0") 核对实际尺寸、单值与图像形状、传输字节和 GPU 暂存。跨插件只连接原生端口。需要私有缓存的算法在 Worker 中实现版本校验、持久化、回滚和清理。
 
 ## V0 内部验收
 
 | 范围 | 操作 | 必须观察 |
 |---|---|---|
 | 安装 | 标准 ZIP 安装、启用、禁用、更新、卸载、重装、重复 ID、坏路径、缺依赖、错误版本 | 同一插件状态，登记原子，禁用结束进程 |
+| 翻译 | 切换简体中文、英语，重命名、禁用和重新启用。另测非法语言键、未知原文、路径、换行和超长译文 | 仅改变本包显示，保存值与菜单路径不变，其他包词表不受影响。坏声明无残留注册 |
 | 非 QCycles | 官方 Blender 和协议不合宿主尝试启用 | 明确拒绝，无节点、子进程、算法加载或残留注册。普通扩展不受影响 |
 | 持久化 | 原生 Add、编辑、关键帧、复制、节点组、多对象、Undo/Redo、缺包重开再存与恢复 | socket ID、顺序、链接、数值和真实 ID 引用保留 |
 | 空载 | 原生几何回归、空工程、只注册 | 零 Worker，空载时间与原构建比较 |
@@ -58,7 +66,7 @@
 
 ## Windows x64 实施与复测
 
-基础验证使用 Blender 5.3.1 Release 精简构建、VS 2022 和 Ninja，关闭 Cycles、Vulkan 和 Release 断言。包含 Cycles 的构建单独验证。以下仅覆盖 Windows x64。测试脚本使用独立配置目录、真实扩展 ZIP 和 Blender 后台命令，不接触用户扩展仓库。
+基础验证使用 Blender 5.3.1 Release 精简构建、VS 2022 和 Ninja，关闭 Cycles、Vulkan 和 Release 断言。包含 Cycles 的构建单独验证。以下仅覆盖 Windows x64。`run_windows.ps1` 使用独立配置目录、真实扩展 ZIP 和 Blender 后台命令。下文的拖入安装测试另需图形桌面。两种测试均使用隔离的用户扩展仓库。
 
 在仓库根目录的 x64 Developer PowerShell 中，使用已经安装到 `build/install` 的新版本运行以下命令。
 
@@ -70,7 +78,41 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -Layers -GPU
 pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -LayersHD -GPU
 ```
 
-生成文件位于 `build/qx`。几何包为 qx_wrangle.zip，合成测试包为 qx_image.zip 和 qx_layers.zip。qx_fault.zip 与 qx_layers_fault.zip 会主动制造故障，仅供隔离测试。qx_demo.zip 为几何开发样例。通过 Preferences → Node Extensions 安装或进入 Add-ons 管理。确认工程可信并允许执行，再到 Geometry Nodes 添加菜单选择 Shift A → QCycles Wrangle → Mesh Point Wrangle。旧工程保留原先的 Point Wrangle，创建旧模板时菜单显示 Point Wrangle (Legacy)。
+### 安装与中文界面
+
+打包脚本将供用户安装的三个 ZIP 复制到 `build/qx/install/`。无需解压。上一级 `build/qx/` 还包含构建中间文件、开发样例 `qx_demo.zip` 和主动制造故障的 `qx_fault.zip`、`qx_layers_fault.zip`。故障包只用于隔离测试。
+
+| 安装包 | 编辑器 | Shift A 简体中文路径 | 英文路径 |
+| --- | --- | --- | --- |
+| `qx_wrangle.zip` | 几何节点 | QCycles 属性运算（Wrangle）→ 网格点属性运算 | QCycles Wrangle → Mesh Point Wrangle |
+| `qx_image.zip` | 合成器 | QCycles 颜色 → 增益 | QCycles Color → Gain |
+| `qx_layers.zip` | 合成器 | QCycles 图层 → 深度混合 | QCycles Layers → Depth Mix |
+
+1. 确认扩展来源可信后，将单个 ZIP 从文件管理器拖入 Blender 窗口。原生安装对话框中选择用户存储库，勾选「启用插件」并确认。按 Esc 可取消。也可从「偏好设置 → 节点扩展 → 从磁盘安装」选择 ZIP。启用插件会在 Blender 进程内运行注册用 Python。
+2. 在「偏好设置 → 节点扩展」查看已启用包、节点路径、设备策略、依赖和进程状态。「管理插件」进入原生插件页。空工程中刚启用的包应显示 PID 0，首次求值才启动 Worker。
+3. 如需中文显示，在「偏好设置 → 界面」将语言切换至简体中文（`zh_HANS`），开启「界面」和「工具提示」翻译。进入相应编辑器，打开节点树，从 Shift A 下方选择包菜单。例如反转节点位于「QCycles 颜色 → 通道 → RGB → 反转 RGB」。下文以英文原名描述端口和菜单。旧工程保留 Point Wrangle，创建旧模板时显示「点属性运算（旧版）」。
+4. **工程的脚本信任权限与启用插件分开。** 几何和合成扩展均需当前工程允许执行脚本。若提示脚本已禁用，先核实工程和所含脚本，再通过「文件 → 打开」勾选「可信任源」（Trusted Source）重新打开该 `.blend`。这也允许工程内其他自动执行的脚本。来源不明的工程应保持禁用，无需为使用扩展全局开启自动运行 Python 脚本。
+
+### 原生拖入安装测试
+
+先完成打包，在有图形桌面的 Windows 上从仓库根目录使用系统 Python 执行。默认启动 `build/prod/install/blender.exe`，也可用第二条命令指定其他已安装的 SDK 构建。两条任选其一。
+
+~~~powershell
+python tests/qcycles_nodes/test_drop.py
+python tests/qcycles_nodes/test_drop.py "build/install/blender.exe"
+~~~
+
+脚本使用独立的 `build/qx/drop-*/` 配置、扩展仓库与临时目录，以窗口模式启动 Blender。测试进程仅为受控样例启用 `--enable-autoexec` 和 `--enable-event-simulate`。脚本要求进程正常退出且 `drop.log` 出现 `QX native drop PASS`。禁用脚本的 Wrangle 用例由 `run_windows.ps1` 的默认后台测试另测。
+
+- 从 `build/qx/install/` 复制三个包并改用含中文和空格的文件名。调用 `preferences.extension_url_drop`，确认原生安装对话框进入绘制，模拟首包 Esc 取消和三个包逐一按 Enter 确认。检查取消后无包目录或注册，确认后在 `user_default` 启用、目标编辑器菜单中已登记节点且尚未启动 Worker。
+- 用 `@P.x += 3;` 核对立方体顶点。CPU 合成器串联 Gain 与 Depth Mix，回读 `drop.exr`，8×8 像素均须为 `(0.25, 0.5, 0, 1)`。三个包须有不同的非零 PID。
+- 切换 `zh_HANS → en_US → zh_HANS`，核对菜单绘制参数、标题和警告翻译、重命名以及单包禁用和重新启用后的词表。触发 `INVALID_PROGRAM` 并保存节点编辑器截图 `wrangle.png`。
+
+在独立用户配置中另测同版本覆盖安装。以去掉译文的 0.1.0 包模拟旧安装，先让旧版与网格点 Wrangle 串联求值，再拖入同版本中文包。旧进程退出，新进程代次递增。覆盖期间观察到短暂的修改器回滚警告，请避开渲染与烘焙。重开原工程后连接、Text 引用、属性和参数都保留。两包的 Worker 二进制相同，未覆盖不同宿主版本热切换。
+
+追加运行 `python -B tests/qcycles_nodes/test_drop.py --untrusted` 可复核关闭脚本执行时的旧版点节点。测试检查原始点位不变、没有进程和请求，保存原生节点画布截图供核对中文提示。
+
+自动化从 Blender 的拖入操作器开始，未覆盖操作系统向 Blender 传递真实鼠标拖放事件。截图供人工复核，脚本不判断文字排版或提示框是否完整可见。
 
 ### 从立方体开始
 
@@ -152,7 +194,7 @@ python -B tools/qcycles_nodes/export_sdk.py HEAD --output build/qx/blender-sdk.p
 - MeshBatch 另测 14 种故障，包含错误域、代次、偏移、步幅、权限、长度、数量、格式、整数溢出、末尾越界、最后一个浮点为 NaN、只读输入写入、受控 CPU 分配失败和突发退出。每次检查已复制结果、输入、前序包 PID 和新代次恢复。正常回复故意改动全部未选元素，宿主仍只写选中行。错误模板和 1 MiB 预算超限均在派发前拒绝。
 - 10 万点跨四段同时在 24999 和 25000 号点除零。连续三次均报告第 2 行、第 24999 号点，回滚后恢复，检查分段边界处标量和向量一致。
 
-- 通过记录布局调用核对菜单根、两级子菜单和编辑器隔离。错误路径、顶层注入、未知模板和跨树添加均被拒绝。后台调用两个编辑器的添加操作。未进行鼠标点选或界面截图测试。
+- 通过记录布局调用核对菜单根、两级子菜单和编辑器隔离。错误路径、顶层注入、未知模板和跨树添加均被拒绝。后台调用两个编辑器的添加操作。另有窗口模式的原生拖入安装测试日志记录三包安装、求值、语言切换与重载通过。未手动点选 Shift A 菜单或验证操作系统拖放。
 - 实测单值和 1×1 纹理分流、32×16 透明度和负值、1920×1080 及 3840×2160 输入。输出到 32×16 场景并逐元素检查有限性。单像素纹理只占一个像素。CPU 和 GPU 暂存各注入 11 类合成故障，错误帧及独立 File Output 均未生成，另一包 PID 稳定，恢复后 EXR 像素一致。Deep 直写组合被拒绝。禁用合成包后重开验证参数和连线。
 - 512 MiB 暂存预算下 UHD 3840×2160 输入每次映射有效负载 265420800 字节。DCI 4096×2160 在派发前被拒绝，原 PID 保持。一次 CPU 测试约 327 ms，含上传校验的 GPU 暂存约 525 ms。计时包括图像生成、场景合成、画布转换、小尺寸 EXR 写盘和回读，不能作为纯 IPC、4K 最终输出或持续实时吞吐指标。
 
