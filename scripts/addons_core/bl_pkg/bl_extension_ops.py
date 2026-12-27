@@ -3844,6 +3844,18 @@ class EXTENSIONS_OT_package_uninstall(Operator, _ExtCmdMixIn):
 
     pkg_id: rna_prop_pkg_id
 
+    # A direct button in the node extensions list needs a confirmation step.
+    confirm_name: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        if not self.confirm_name:
+            return self.execute(context)
+        label = iface_("Uninstall", "Operator")
+        return context.window_manager.invoke_confirm(
+            self, event, title=f"{label} {self.confirm_name}", message=self.pkg_id,
+            confirm_text=label, translate=False,
+        )
+
     def exec_command_iter(self, is_modal):
         from . import bl_extension_utils
 

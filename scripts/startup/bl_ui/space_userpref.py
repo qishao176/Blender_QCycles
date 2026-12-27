@@ -2484,6 +2484,7 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
         op.data_path = "preferences.active_section"
         op.value = "ADDONS"
         self.layout.label(text="Drop an extension ZIP into Blender and confirm installation", icon='INFO')
+        repos = {repo.module: repo for repo in prefs.repos if repo.enabled}
         packages = list(bpy.qcycles_nodes._installed())
         if not packages:
             self.layout.label(text="No node extensions installed")
@@ -2524,6 +2525,22 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
                 row.label(icon='LOCKED', text="")
             elif prefs.use_node_extensions and (selected or loaded):
                 row.label(text="No nodes registered", icon='ERROR')
+
+            # Bind to the installed extension, even while suspended or not registered.
+            _, repo_module, pkg_id = owner.split(".", 2)
+            repo = repos.get(repo_module)
+            if repo:
+                action = row.row(align=True)
+                action.alignment = 'RIGHT'
+                if not repo.use_remote_url and repo.source == 'SYSTEM':
+                    action.operator("extensions.package_uninstall_system", text="Uninstall", icon='TRASH')
+                else:
+                    action.operator_context = 'INVOKE_DEFAULT'
+                    op = action.operator("extensions.package_uninstall", text="Uninstall", icon='TRASH')
+                    op.repo_index = -1
+                    op.repo_directory = repo.directory
+                    op.pkg_id = pkg_id
+                    op.confirm_name = title
             if not expanded:
                 continue
 

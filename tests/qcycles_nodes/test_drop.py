@@ -435,6 +435,28 @@ def steps(folder):
             (owner, info, package), = api._installed()
             assert package is None and owner not in sys.modules
             assert info["name"] == ZH[name][0] and info["description"] == "在点、面、面角和整体域上运行属性程序", info
+            # The node panel offers removal even when the extension was never imported.
+            target = Path(repo.directory) / name
+            for action in ("ESC", "RET"):
+                assert bpy.ops.extensions.package_uninstall(
+                    'INVOKE_DEFAULT', repo_index=-1, repo_directory=repo.directory,
+                    pkg_id=name, confirm_name=info["name"],
+                ) == {'RUNNING_MODAL'}
+                yield 0.3
+                assert target.is_dir() and owner not in sys.modules
+                for value in ("PRESS", "RELEASE"):
+                    window.event_simulate(type=action, value=value, x=window.width // 2, y=window.height // 2)
+                yield 0.35
+                if action == "ESC":
+                    assert target.is_dir() and next(api._installed())[0] == owner
+            while target.exists() or list(api._installed()):
+                yield 0.1
+            assert owner not in sys.modules and not api.is_trusted()
+            assert bpy.ops.extensions.package_install_files(
+                filepath=str(path), repo=repo.module, enable_on_install=True,
+            ) == {'FINISHED'}
+            assert target.is_dir() and owner not in sys.modules
+            print("QX inactive uninstall cancel, confirm and reinstall PASS", flush=True)
             prefs.extensions.use_node_extensions = True
             assert not api.packages()
             assert bpy.ops.preferences.addon_enable(module=owner) == {'FINISHED'}
