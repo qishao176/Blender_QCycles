@@ -1,20 +1,33 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run after installation and build_packages.py. Never modify the user's profile.
 param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench, [switch]$ImageOnly, [switch]$GPU,
-      [switch]$HostGPUFaults, [switch]$CudaHeap, [switch]$UHD)
+      [switch]$HostGPUFaults, [switch]$CudaHeap, [switch]$UHD, [switch]$Layers, [switch]$LayersHD, [switch]$Cycles,
+      [ValidateSet("CUDA", "OPTIX", "HIP", "ONEAPI")][string]$CyclesGPU,
+      [ValidateSet("opengl", "vulkan")][string]$CompositorBackend)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 if (!$Blender) { $Blender = "$root/build/install/blender.exe" }
 $out = "$root/build/qx"
 $modes = @("denied", "test", "frame", "mesh-frame", "bench", "image")
 if ($ImageOnly) { $modes = @("image") }
-if ($GPU) { $modes += "gpu" }
+$modes += "layers"
+if ($GPU) { $modes += @("gpu", "layers-gpu") }
+if ($Layers) {
+    $modes = @("layers")
+    if ($GPU) { $modes += "layers-gpu" }
+}
+if ($LayersHD) {
+    $modes = @("layers-hd")
+    if ($GPU) { $modes += "layers-hd-gpu" }
+}
+if ($Cycles -or $CyclesGPU) { $modes = @("mesh-cycles") }
 if ($Stress) { $modes += "stress" }
 if ($UHD) {
     $modes = @("uhd")
     if ($GPU) { $modes += "uhd-gpu" }
 }
 if ($HostGPUFaults -or $CudaHeap) { $modes = @("gpu-memory") }
+if ($HostGPUFaults) { $modes += @("layers", "layers-gpu") }
 foreach ($mode in $modes) {
     $dir = "$out/run-" + [guid]::NewGuid().ToString("N")
     New-Item -ItemType Directory -Path $dir | Out-Null
@@ -29,11 +42,16 @@ foreach ($mode in $modes) {
     $env:PYTHONDONTWRITEBYTECODE = "1"
     $trust = if ($mode -eq "denied") { "--disable-autoexec" } else { "--enable-autoexec" }
     $options = @("--$mode")
-    if ($mode -eq "uhd-gpu") { $options = @("--uhd", "--gpu") }
+    if ($mode.EndsWith("-gpu")) { $options = @(("--" + $mode.Substring(0, $mode.Length - 4)), "--gpu") }
+    if ($mode -eq "mesh-cycles" -and $CyclesGPU) { $options += @("--mesh-cycles-gpu", $CyclesGPU) }
     if ($HostGPUFaults) { $options += "--host-faults" }
     if ($CudaHeap) { $options += "--cuda-heap" }
     if ($Workbench) { $options += "--workbench" }
-    & $Blender -b --factory-startup -t $Threads $trust --python-exit-code 1 --python "$PSScriptRoot/test_windows.py" -- @options *> "$out/$mode.log"
+    $backend = @()
+    if ($CompositorBackend -and $mode -like "*gpu*") {
+        $backend = @("--gpu-backend", $CompositorBackend, "--debug-gpu-backend-no-fallback")
+    }
+    & $Blender -b --factory-startup @backend -t $Threads $trust --python-exit-code 1 --python "$PSScriptRoot/test_windows.py" -- @options *> "$out/$mode.log"
     if ($LASTEXITCODE) {
         Get-Content "$out/$mode.log" -Tail 17
         throw "$mode failed"

@@ -69,6 +69,9 @@ tests/qcycles_nodes/reject.py
 tests/qcycles_nodes/run_windows.ps1
 tests/qcycles_nodes/test_compositor_policy.py
 tests/qcycles_nodes/test_curve.py
+tests/qcycles_nodes/test_cycles.py
+tests/qcycles_nodes/test_layers.py
+tests/qcycles_nodes/test_layers_hd.py
 tests/qcycles_nodes/test_uhd.py
 tests/qcycles_nodes/test_windows.py
 tests/qcycles_nodes/test_wrangle.py

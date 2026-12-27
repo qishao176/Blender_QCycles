@@ -447,6 +447,8 @@ def validation():
                     dict(nodes=[dict(spec["nodes"][0], root=True)]),
                     *(dict(nodes=[dict(spec["nodes"][0], **options)]) for options in (
                         dict(compute="gpu"), dict(gizmo="translate"), dict(template="color"),
+                        dict(template="layers", compute="cpu"),
+                        dict(template="layers", compute="cpu", gpu_compositor="stage", gizmo="translate"),
                         dict(template="color", compute="cpu"),
                         dict(template="color", compute="maybe", gpu_compositor="stage"),
                         dict(template="color", compute="cpu", gpu_compositor="always"),
@@ -464,7 +466,7 @@ def validation():
 
 
 
-def frames(mesh_batch=False):
+def frames(mesh_batch=False, cycles=None):
     install("qx_wrangle")
     key = "qx_wrangle@0.1.0"
     ob, tree, inp, out = make()
@@ -496,6 +498,9 @@ def frames(mesh_batch=False):
         socket.keyframe_insert("default_value", frame=frame)
     scene.frame_set(1)
     assert coords(ob) == (0, 1, 2)
+    if cycles:
+        install("qx_layers")
+        cycles["live"](scene, ob, node, program, profile.parent)
     observed = []
 
     class Probe(bpy.types.RenderEngine):
@@ -576,6 +581,8 @@ def frames(mesh_batch=False):
     check_bake(bpy.data.objects["qx_object"], 3)
     assert not api.status(key)["pid"]
     log("packed Bake PASS")
+    if cycles:
+        cycles["baked"](bpy.context.scene, bpy.data.objects["qx_object"], profile.parent)
     if "--workbench" in __import__("sys").argv:
         scene = bpy.context.scene
         scene.render.engine = 'BLENDER_WORKBENCH'
@@ -911,10 +918,16 @@ def compositor(device, memory_only=False):
     log(device, "compositor PASS")
 
 
-if "--uhd" in __import__("sys").argv:
+if {"--mesh-cycles", "--mesh-cycles-gpu"}.intersection(__import__("sys").argv):
     import runpy
-    device = "GPU" if "--gpu" in __import__("sys").argv else "CPU"
-    runpy.run_path(str(Path(__file__).with_name("test_uhd.py")))["run"](device, install, profile.parent)
+    frames(mesh_batch=True, cycles=runpy.run_path(str(Path(__file__).with_name("test_cycles.py"))))
+elif {"--layers", "--layers-hd", "--uhd"}.intersection(__import__("sys").argv):
+    import runpy
+    import sys
+    device = "GPU" if "--gpu" in sys.argv else "CPU"
+    script = "test_layers_hd.py" if "--layers-hd" in sys.argv else (
+        "test_layers.py" if "--layers" in sys.argv else "test_uhd.py")
+    runpy.run_path(str(Path(__file__).with_name(script)))["run"](device, install, profile.parent)
 elif "--gpu-memory" in __import__("sys").argv:
     compositor("GPU", memory_only=True)
 elif "--image" in __import__("sys").argv:
