@@ -26,6 +26,7 @@
 #include "BKE_global.hh"
 #include "BKE_node.hh"
 #include "BKE_report.hh"
+#include "NOD_qx.hh"
 #include "BKE_scene.hh"
 
 #include "DEG_depsgraph.hh"
@@ -672,7 +673,7 @@ static bool engine_keep_depsgraph(RenderEngine *engine)
 }
 
 /* Depsgraph */
-static void engine_depsgraph_init(RenderEngine *engine, ViewLayer *view_layer)
+static bool engine_depsgraph_init(RenderEngine *engine, ViewLayer *view_layer)
 {
   Main *bmain = engine->re->main;
   Scene *scene = engine->re->scene;
@@ -706,6 +707,8 @@ static void engine_depsgraph_init(RenderEngine *engine, ViewLayer *view_layer)
     DEG_debug_name_set(engine->depsgraph, "RENDER");
   }
 
+  /* Resolve the frame synchronously, before syncing any geometry to the renderer. */
+  nodes::qx::Evaluation solve(engine->depsgraph);
   if (engine->re->r.scemode & R_BUTS_PREVIEW) {
     /* Update for preview render. */
     Depsgraph *depsgraph = engine->depsgraph;
@@ -728,7 +731,11 @@ static void engine_depsgraph_init(RenderEngine *engine, ViewLayer *view_layer)
     BKE_scene_graph_update_for_newframe_ex(engine->depsgraph, false);
   }
 
+  if (solve.failed) {
+    return false;
+  }
   engine->has_grease_pencil = DRW_render_check_grease_pencil(engine->depsgraph);
+  return true;
 }
 
 static void engine_depsgraph_exit(RenderEngine *engine)
@@ -760,7 +767,14 @@ void RE_engine_frame_set(RenderEngine *engine, int frame, float subframe)
 
   CLAMP(cfra, MINAFRAME, MAXFRAME);
   BKE_scene_frame_set(re->scene, cfra);
+  /* A render engine can resample after sync. Read native baked geometry only in this phase. */
+  nodes::qx::Evaluation resample(engine->depsgraph, false);
   BKE_scene_graph_update_for_newframe_ex(engine->depsgraph, false);
+  if (resample.failed) {
+    BKE_report(re->reports, RPT_ERROR, "Bake QCycles geometry before render-time resampling");
+    G.is_break = true;
+    return;
+  }
 
   BKE_scene_camera_switch_update(re->scene);
 }
@@ -890,7 +904,13 @@ static void engine_render_view_layer(Render *re,
     re->display->draw_unlock();
     return;
   }
-  engine_depsgraph_init(engine, view_layer);
+  if (!engine_depsgraph_init(engine, view_layer)) {
+    re->display->draw_unlock();
+    engine_depsgraph_free(engine);
+    BKE_reportf(re->reports, RPT_ERROR, "QCycles solve failed on frame %d", re->scene->r.cfra);
+    G.is_break = true;
+    return;
+  }
 
   /* Sync data to engine, within draw lock so scene data can be accessed safely. */
   if (use_engine) {

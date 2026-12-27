@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "BKE_node_runtime.hh"
-#include "BLI_string_ref.hh"
-#include "DNA_node_types.h"
-#include "NOD_qx.hh"
 #include "BLI_listbase_iterator.hh"
+#include "BLI_string_ref.hh"
+#include "DNA_modifier_types.h"
+#include "DNA_node_types.h"
+#include "DNA_object_types.h"
+#include "NOD_qx.hh"
 #include "QX_wire.hh"
 
 #include <algorithm>
@@ -345,6 +347,8 @@ static std::string exchange_task(
       return "INVALID_PROGRAM";
     case Unsupported:
       return "UNSUPPORTED";
+    case MappingFailed:
+      return "MAPPING_FAILED";
     case ComputationFailed:
       return "COMPUTATION_FAILED";
     default:
@@ -352,6 +356,18 @@ static std::string exchange_task(
   }
 }
 #endif
+
+bool fits(const Module &module, uint64_t count, bool column)
+{
+  /* Input, output, private copy, selection and optional materialized float column. */
+  const uint64_t per_point = column ? 54 : 38;
+  if (!count || count > max_points || count > (module->budget - guard_size) / per_point) {
+    std::lock_guard guard(module->diagnostics);
+    module->info.message = "BUDGET_EXCEEDED";
+    return false;
+  }
+  return true;
+}
 
 std::string run(const Module &p, const Batch &b, Candidate &out)
 {
@@ -380,8 +396,8 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
     return reason;
   };
   const uint32_t stride = b.values ? 16 : 12;
-  if (!b.count || b.count > max_points || b.count > p->budget / (3 * stride + 1) ||
-      b.source.size() > max_program || b.effect.size() >= 64 || b.attribute.size() >= 64)
+  if (!fits(p, b.count, b.values != nullptr) || b.source.size() > max_program ||
+      b.effect.size() >= 64 || b.attribute.size() >= 64)
   {
     return fail("BUDGET_EXCEEDED");
   }
@@ -389,7 +405,7 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
   const DWORD input_bytes = bytes + DWORD(b.count);
   Region input, output;
   out.data.reset(new (std::nothrow) float[bytes / 4]);
-  if (!out.data || !input.create(input_bytes) || !output.create(bytes)) {
+  if (!out.data || !input.create(input_bytes) || !output.create(bytes + guard_size)) {
     return fail("HOST_CPU_OOM");
   }
   memcpy(input.data, b.positions, b.count * 12);
@@ -397,6 +413,7 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
     memcpy(static_cast<char *>(input.data) + b.count * 12, b.values, b.count * 4);
   }
   memcpy(static_cast<char *>(input.data) + bytes, b.selection, b.count);
+  memset(static_cast<uint8_t *>(output.data) + bytes, 0xa5, guard_size);
   memset(output.data, 0xff, bytes); /* Unwritten floats fail finite validation. */
   Task task{};
   Reply reply{};
@@ -449,6 +466,11 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
     return fail("BAD_OUTPUT_LAYOUT");
   }
   memcpy(out.data.get(), output.data, bytes);
+  for (size_t i = 0; i < guard_size; i++) {
+    if (static_cast<const uint8_t *>(output.data)[bytes + i] != 0xa5) {
+      return fail("OUTPUT_OVERRUN");
+    }
+  }
   for (size_t i = 0; i < bytes / 4; i++) {
     if (!std::isfinite(out.data[i])) {
       return fail("NON_FINITE");
@@ -467,18 +489,28 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
 
 static std::mutex evaluations_lock;
 static std::map<const void *, Evaluation *> evaluations;
-Evaluation::Evaluation(const void *call) : call_(call)
+Evaluation::Evaluation(const void *call, bool allow) : call_(call), allow_solve(allow)
 {
   if (call_) {
     std::lock_guard lock(evaluations_lock);
-    evaluations.emplace(call_, this);
+    auto &slot = evaluations[call_];
+    previous_ = slot;
+    slot = this;
   }
 }
 Evaluation::~Evaluation()
 {
   if (call_) {
     std::lock_guard lock(evaluations_lock);
-    evaluations.erase(call_);
+    if (previous_) {
+      evaluations[call_] = previous_;
+      if (failed) {
+        previous_->failed = true;
+      }
+    }
+    else {
+      evaluations.erase(call_);
+    }
   }
 }
 Evaluation *Evaluation::get(const void *call)
@@ -488,17 +520,26 @@ Evaluation *Evaluation::get(const void *call)
   return it == evaluations.end() ? nullptr : it->second;
 }
 
+void Evaluation::fail(const void *call)
+{
+  std::lock_guard lock(evaluations_lock);
+  auto it = evaluations.find(call);
+  if (it != evaluations.end()) {
+    it->second->failed = true;
+  }
+}
+
 static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTree *> &visited)
 {
   if (!visited.insert(&tree).second) {
     return;
   }
-  for (const bNode &node : tree.nodes) {
-    const StringRef name(node.idname);
-    flags.external |= name == "GeometryNodeQXExternal";
-    flags.stateful |= name == "GeometryNodeBake" || name == "GeometryNodeSimulationOutput";
-    if (node.is_group() && node.id) {
-      inspect(*reinterpret_cast<const bNodeTree *>(node.id), flags, visited);
+  tree.ensure_topology_cache();
+  flags.external |= !tree.nodes_by_type("GeometryNodeQXExternal"_ustr).is_empty();
+  flags.stateful |= !tree.nodes_by_type("GeometryNodeSimulationOutput"_ustr).is_empty();
+  for (const bNode *node : tree.group_nodes()) {
+    if (node->id) {
+      inspect(*reinterpret_cast<const bNodeTree *>(node->id), flags, visited);
     }
   }
 }
@@ -509,4 +550,18 @@ Usage usage(const bNodeTree &tree)
   inspect(tree, flags, visited);
   return flags;
 }
+
+bool uses_extension(const Object &object)
+{
+  for (const ModifierData &md : object.modifiers) {
+    if (md.type == eModifierType_Nodes) {
+      const auto *tree = reinterpret_cast<const NodesModifierData &>(md).node_group;
+      if (tree && usage(*tree).external) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 }  // namespace blender::nodes::qx

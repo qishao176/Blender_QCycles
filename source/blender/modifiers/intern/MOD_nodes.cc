@@ -1741,7 +1741,8 @@ static void modifyGeometry(ModifierData *md,
 
   const auto usage = nodes::qx::usage(tree);
   if (usage.external && usage.stateful) {
-    BKE_modifier_set_error(ctx->object, md, "QCycles extensions cannot run with simulation or bake");
+    nodes::qx::Evaluation::fail(ctx->depsgraph);
+    BKE_modifier_set_error(ctx->object, md, "QCycles feedback simulation is not supported");
     return;
   }
 
@@ -1749,6 +1750,10 @@ static void modifyGeometry(ModifierData *md,
   const bNode *output_node = tree.group_output_node();
   if (output_node == nullptr) {
     BKE_modifier_set_error(ctx->object, md, "Node group must have a group output node");
+    if (usage.external) {
+      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      return;
+    }
     geometry_set.clear();
     return;
   }
@@ -1756,6 +1761,10 @@ static void modifyGeometry(ModifierData *md,
   Span<const bNodeSocket *> group_outputs = output_node->input_sockets().drop_back(1);
   if (group_outputs.is_empty()) {
     BKE_modifier_set_error(ctx->object, md, "Node group must have an output socket");
+    if (usage.external) {
+      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      return;
+    }
     geometry_set.clear();
     return;
   }
@@ -1763,6 +1772,10 @@ static void modifyGeometry(ModifierData *md,
   const bNodeSocket *first_output_socket = group_outputs[0];
   if (!STREQ(first_output_socket->idname, "NodeSocketGeometry")) {
     BKE_modifier_set_error(ctx->object, md, "Node group's first output must be a geometry");
+    if (usage.external) {
+      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      return;
+    }
     geometry_set.clear();
     return;
   }
@@ -1771,6 +1784,10 @@ static void modifyGeometry(ModifierData *md,
       nodes::ensure_geometry_nodes_lazy_function_graph(tree).get();
   if (lf_graph_info == nullptr) {
     BKE_modifier_set_error(ctx->object, md, "Cannot evaluate node group");
+    if (usage.external) {
+      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      return;
+    }
     geometry_set.clear();
     return;
   }
@@ -1824,6 +1841,7 @@ static void modifyGeometry(ModifierData *md,
   geometry_set = nodes::execute_geometry_nodes_on_geometry(
       tree, properties_ptr, modifier_compute_context, call_data, std::move(geometry_set));
   if (evaluation.failed) {
+    nodes::qx::Evaluation::fail(ctx->depsgraph);
     geometry_set = std::move(original);
     BKE_modifier_set_error(ctx->object, md, "QCycles extension failed, modifier rolled back");
     if (logging_enabled(ctx)) {

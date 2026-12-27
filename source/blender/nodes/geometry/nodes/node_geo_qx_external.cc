@@ -4,10 +4,12 @@
 #include "BKE_global.hh"
 #include "BKE_idprop.hh"
 #include "BKE_mesh.hh"
+#include "BLI_listbase_iterator.hh"
+#include "DEG_depsgraph_query.hh"
 #include "DNA_text_types.h"
 #include "NOD_qx.hh"
-#include "BLI_listbase_iterator.hh"
 #include "QX_wire.hh"
+#include "UI_interface.hh"
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 #include "node_geometry_util.hh"
@@ -39,7 +41,7 @@ static std::string binding(const bNode &node, const char *key)
   return std::string(IDP_string_get(value), value->len - 1);
 }
 
-static void draw(ui::Layout &layout, bContext *, PointerRNA *ptr)
+static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
 {
   const auto &node = *static_cast<const bNode *>(ptr->data);
   bool program = false;
@@ -47,7 +49,7 @@ static void draw(ui::Layout &layout, bContext *, PointerRNA *ptr)
     layout.label("Missing extension", ICON_ERROR);
   }
   if (program || node.id) {
-    layout.prop(ptr, "source", UI_ITEM_NONE, "Source", ICON_NONE);
+    template_id(&layout, C, ptr, "source", "TEXT_OT_new", "TEXT_OT_open", nullptr);
   }
 }
 
@@ -66,6 +68,13 @@ static void execute(GeoNodeExecParams params)
   if (!scope || scope->failed || !(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
     return fail("QCycles needs a trusted file and a stateless modifier");
   }
+  const Depsgraph *graph = params.user_data()->call_data->modifier_data->depsgraph;
+  if (graph && DEG_get_mode(graph) == DAG_EVAL_RENDER) {
+    const auto *phase = qx::Evaluation::get(graph);
+    if (!phase || !phase->allow_solve) {
+      return fail("Render-time resampling requires precomputed geometry");
+    }
+  }
   qx::Batch batch{};
   batch.effect = binding(node, "qx_effect");
   bool program = false;
@@ -79,7 +88,8 @@ static void execute(GeoNodeExecParams params)
     return;
   }
   const int n = mesh->verts_num;
-  if (n < 0 || uint32_t(n) > qx_wire::max_points) {
+  batch.attribute = params.extract_input<std::string>("Attribute"_ustr);
+  if (n < 0 || !qx::fits(module, n, !batch.attribute.empty())) {
     return fail("BUDGET_EXCEEDED");
   }
   if (program) {
@@ -95,9 +105,8 @@ static void execute(GeoNodeExecParams params)
       batch.source.push_back('\n');
     }
   }
-  batch.attribute = params.extract_input<std::string>("Attribute"_ustr);
   const auto attrs = mesh->attributes();
-  std::optional<VArraySpan<float>> column;
+  std::unique_ptr<float[]> column;
   if (!batch.attribute.empty()) {
     const auto &name = batch.attribute;
     const auto meta = attrs.lookup_meta_data(name);
@@ -108,8 +117,18 @@ static void execute(GeoNodeExecParams params)
     {
       return fail("Expected a named Point float attribute");
     }
-    column.emplace(*attrs.lookup_or_default<float>(name, bke::AttrDomain::Point, 0.0f));
-    batch.values = column->data();
+    column.reset(new (std::nothrow) float[n]());
+    if (!column) {
+      return fail("HOST_CPU_OOM");
+    }
+    if (meta) {
+      const auto reader = attrs.lookup<float>(name);
+      if (!reader) {
+        return fail("Cannot read attribute");
+      }
+      reader.varray.materialize(MutableSpan<float>(column.get(), n));
+    }
+    batch.values = column.get();
   }
   const bke::MeshFieldContext context(*mesh, bke::AttrDomain::Point);
   fn::FieldEvaluator fields(context, n);
@@ -120,7 +139,12 @@ static void execute(GeoNodeExecParams params)
   if (!selection) {
     return fail("HOST_CPU_OOM");
   }
-  mask.foreach_index([&](const int i) { selection[i] = 1; });
+  if (mask.size() == n) {
+    memset(selection.get(), 1, n);
+  }
+  else {
+    mask.foreach_index([&](const int i) { selection[i] = 1; });
+  }
   batch.count = n;
   batch.selection = selection.get();
   batch.positions = reinterpret_cast<const float *>(mesh->vert_positions().data());
@@ -146,8 +170,13 @@ static void execute(GeoNodeExecParams params)
     writer.finish();
   }
   MutableSpan<float3> positions = dst.vert_positions_for_write();
-  mask.foreach_index(
-      [&](const int i) { memcpy(&positions[i], result.data.get() + 3 * i, sizeof(float3)); });
+  if (mask.size() == n) {
+    memcpy(positions.data(), result.data.get(), sizeof(float3) * n);
+  }
+  else {
+    mask.foreach_index(
+        [&](const int i) { memcpy(&positions[i], result.data.get() + 3 * i, sizeof(float3)); });
+  }
   dst.tag_positions_changed();
   if (!qx::current(module, result.epoch)) {
     return fail("CANCELLED");

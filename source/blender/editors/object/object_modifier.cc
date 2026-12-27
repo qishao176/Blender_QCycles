@@ -1265,12 +1265,9 @@ bool modifier_apply(Main *bmain,
                     bool keep_modifier,
                     const bool do_all_keyframes)
 {
-  if (md->type == eModifierType_Nodes) {
-    const auto *tree = reinterpret_cast<const NodesModifierData *>(md)->node_group;
-    if (tree && nodes::qx::usage(*tree).external) {
-      BKE_report(reports, RPT_ERROR, "Applying QCycles extension modifiers is unavailable");
-      return false;
-    }
+  if (nodes::qx::uses_extension(*ob)) {
+    BKE_report(reports, RPT_ERROR, "Applying a stack with QCycles extensions is unavailable");
+    return false;
   }
   if (BKE_object_is_in_editmode(ob)) {
     BKE_report(reports, RPT_ERROR, "Modifiers cannot be applied in edit mode");

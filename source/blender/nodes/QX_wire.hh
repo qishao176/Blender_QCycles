@@ -12,8 +12,17 @@ constexpr uint32_t magic = 0x31584e51;
 constexpr uint32_t version = 1;
 constexpr uint32_t max_points = 10000000;
 constexpr uint32_t max_program = 65536;
+constexpr uint32_t guard_size = 64; /* Host-owned trailer, outside advertised output. */
 enum : uint32_t { Hello = 1, Execute = 2 };
-enum : uint32_t { Ok = 0, CpuOom, GpuOom, InvalidProgram, Unsupported, ComputationFailed };
+enum : uint32_t {
+  Ok = 0,
+  CpuOom,
+  GpuOom,
+  InvalidProgram,
+  Unsupported,
+  ComputationFailed,
+  MappingFailed
+};
 struct Header {
   uint32_t signature, protocol, opcode, reserved;
   uint64_t generation, request;
