@@ -430,8 +430,8 @@ def denied():
 
 
 def helpers():
-    assert "worker_children_v1" in api.FEATURES
-    for package in ("qx_demo", "qx_fault", "qx_helpers"):
+    assert {"worker_children_v1", "worker_memory_v1"}.issubset(api.FEATURES)
+    for package in ("qx_demo", "qx_fault", "qx_helpers", "qx_memory"):
         install(package)
     key = "qx_helpers@0.1.0"
     ob, tree, inp, out = make()
@@ -440,8 +440,27 @@ def helpers():
     chain(tree, inp, other, blocked, out)
     assert coords(ob) == (4, 5, 6) and api.status(B)["message"] == "no_child OK"
     pid = api.status(A)["pid"]
-    node = ext(tree, key, "helper_crash", 4)
+    large_key = "qx_memory@0.1.0"
+    limits = {p["key"]: (p["worker_memory_mb"], p["budget_mb"]) for p in api.packages()}
+    assert limits[B] == (512, 1) and limits[key] == (96, 256) and limits[large_key] == (8192, 1)
+    large = ext(tree, large_key, "large_commit", 1)
+    chain(tree, other, large, out)
+    assert request(tree, ob) == (4, 5, 6), api.status(large_key)
+    large_pid = api.status(large_key)["pid"]
+    node = ext(tree, key, "child_memory", 4)
+    chain(tree, large, node, out)
+    assert request(tree, ob) == (8, 9, 10), api.status(key)
+    before = api.status(key)["generation"]
+    node["qx_effect"] = "group_oom"
+    assert request(tree, ob) == (1, 2, 3)
+    info = api.status(key)
+    assert info["message"] == "group_oom CPU_OOM" and not info["pid"], info
+    node["qx_effect"] = "child_memory"
+    assert request(tree, ob) == (8, 9, 10) and api.status(key)["generation"] > before
+    assert api.status(A)["pid"] == pid and api.status(large_key)["pid"] == large_pid
+    log("worker memory PASS", limits, "513 MiB commit, child 56 MiB, group OOM, recovery")
     chain(tree, other, node, out)
+    node["qx_effect"] = "helper_crash"
     assert request(tree, ob) == (1, 2, 3)
     info = api.status(key)
     assert "HELPER_ABORT" in info["message"] and not info["pid"], info
@@ -492,6 +511,7 @@ def validation():
                 worker="worker.exe", dependencies={}, timeout_ms=500,
                 budget_mb=2, nodes=[dict(id="test", label="Test", template="point")])
     for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
+                    *(dict(worker_memory_mb=value) for value in (True, 0, -1, 1.5, "1024", None, 2**31, 2**64)),
                     *(dict(max_children=value) for value in (True, -1, 9, 1.5, None)),
                     dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=9999),
                     dict(translations={"zh_HANS": {"Other": "Test"}}),

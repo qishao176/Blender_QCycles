@@ -19,6 +19,8 @@ def register():
         raise RuntimeError("UNSUPPORTED_HOST: QCycles Node protocol 1 required")
     if NEEDS_HELPERS and "worker_children_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: worker children unavailable")
+    if NEEDS_MEMORY and "worker_memory_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: worker memory limits unavailable")
     required = REQUIRED_TEMPLATES
     if not required.issubset(getattr(api, "TEMPLATES", ())):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles node template unavailable")
@@ -107,7 +109,9 @@ platforms = ["windows-x64"]
             node.update(template="color", gpu_compositor="stage",
                         compute="gpu" if node["id"] == "heap_oom" else "cpu")
     if ident == "qx_helpers":
-        spec.update(max_children=1)
+        spec.update(max_children=1, worker_memory_mb=96)
+    if ident == "qx_memory":
+        spec.update(worker_memory_mb=8192, budget_mb=1)
     if ident == "qx_fault":
         for effect in ("recover", "domain", "stride", "offset", "access", "size", "count", "format",
                        "overflow", "overrun", "nan", "readonly", "cpu_oom", "late", "crash"):
@@ -133,6 +137,7 @@ platforms = ["windows-x64"]
         zip_file.writestr("blender_manifest.toml", manifest)
         required = sorted({node["template"] for node in spec["nodes"]})
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
+        init = init.replace("NEEDS_MEMORY", str("worker_memory_mb" in spec))
         init = init.replace("NEEDS_HELPERS", str("max_children" in spec))
         zip_file.writestr("__init__.py", init.replace("HAS_TRANSLATIONS", str("translations" in spec)))
         zip_file.writestr("nodes.json", json.dumps(spec, indent=2))
@@ -168,7 +173,9 @@ if args.cuda_heap:
 
 
 build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
-build("qx_helpers", ["helper", "helper_idle", "helper_crash", "hang", "crash"], ["/DQX_FAULTS"])
+build("qx_memory", ["large_commit"], ["/DQX_FAULTS"])
+build("qx_helpers", ["helper", "helper_idle", "helper_crash", "hang", "crash", "child_memory", "group_oom"],
+      ["/DQX_FAULTS"])
 build("qx_fault", "no_child recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "
       "offset size count stride overflow access format malformed status nan wrong_version truncated oversize overrun map_fail".split(), ["/DQX_FAULTS"])
 

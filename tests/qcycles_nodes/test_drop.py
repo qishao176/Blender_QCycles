@@ -111,6 +111,8 @@ def localized(keys, nodes):
         view.language = lang
         view.use_translate_interface = view.use_translate_tooltips = True
         zh = lang == "zh_HANS"
+        limits = "Worker group limit {} MiB   Staging {} MiB"
+        assert iface(limits) == ("进程组内存上限 {} MiB   批次暂存 {} MiB" if zh else limits)
         for (name, (_, label, effect)), node in zip(PACKAGES.items(), nodes):
             context = "QX." + keys[name]
             menu, raw, title = ZH[name]

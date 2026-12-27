@@ -24,14 +24,14 @@ extern "C" int qx_cuda_heap_probe();
 using namespace qx_wire;
 
 #ifdef QX_FAULTS
-static HANDLE start_fixture(bool wait)
+static HANDLE start_fixture(const wchar_t *mode)
 {
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
-  wchar_t sleep[] = L"helper.exe sleep", fail[] = L"helper.exe fail";
+  std::wstring command = std::wstring(L"helper.exe ") + mode;
   if (!CreateProcessW(
-          L".\\helper.exe", wait ? sleep : fail, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+          L".\\helper.exe", command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
   {
     return nullptr;
   }
@@ -43,7 +43,7 @@ static void inject(const std::string &effect, Reply &r, const float *input)
 {
   if (effect == "helper" || effect == "helper_idle" || effect == "no_child") {
     if (effect != "no_child") {
-      HANDLE child = start_fixture(true);
+      HANDLE child = start_fixture(L"sleep");
       if (!child) {
         r.status = Unsupported;
         return;
@@ -57,13 +57,57 @@ static void inject(const std::string &effect, Reply &r, const float *input)
       r.compilations = GetProcessId(child);
       CloseHandle(child);
     }
-    if (HANDLE extra = start_fixture(false)) {
+    if (HANDLE extra = start_fixture(L"fail")) {
       CloseHandle(extra);
       r.status = Unsupported;
     }
   }
+  else if (effect == "large_commit") {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    if (!QueryInformationJobObject(
+            nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) ||
+        limits.JobMemoryLimit != (8192ull << 20) ||
+        limits.ProcessMemoryLimit != limits.JobMemoryLimit || !GlobalMemoryStatusEx(&memory) ||
+        memory.ullAvailPageFile < (2ull << 30))
+    {
+      r.status = Unsupported;
+      return;
+    }
+    /* Exercise a commit above the legacy limit, without touching the pages. */
+    void *block = VirtualAlloc(nullptr, 513u << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (block) {
+      VirtualFree(block, 0, MEM_RELEASE);
+    }
+    else {
+      r.status = CpuOom;
+    }
+  }
+  else if (effect == "child_memory" || effect == "group_oom") {
+    void *held = nullptr;
+    if (effect == "group_oom") {
+      held = VirtualAlloc(nullptr, 48u << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+      if (!held) {
+        r.status = Unsupported;
+        return;
+      }
+    }
+    HANDLE child = start_fixture(L"memory");
+    r.status = Unsupported;
+    if (child) {
+      DWORD code = 0;
+      if (WaitForSingleObject(child, 900) == WAIT_OBJECT_0 && GetExitCodeProcess(child, &code)) {
+        r.status = code == 0 ? Ok : code == 42 ? CpuOom : Unsupported;
+      }
+      CloseHandle(child);
+    }
+    if (held) {
+      VirtualFree(held, 0, MEM_RELEASE);
+    }
+  }
   else if (effect == "helper_crash") {
-    HANDLE child = start_fixture(false);
+    HANDLE child = start_fixture(L"fail");
     DWORD code = 0;
     r.status = Unsupported;
     if (child) {
