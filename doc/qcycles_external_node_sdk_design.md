@@ -1,15 +1,15 @@
-# QCycles 外部节点 SDK 设计 RFC 1.1
+# QCycles 外部节点 SDK 设计 RFC 1.2
 
-决策基线为 QCycles-node，源自 QCycles-dev ed9adf30d68，Blender 5.3.1。本版替代 v0.7 及其增补。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。
+发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。
 
 ## 1. 范围和优先级
 
-首期仅 Geometry Nodes。优先级依次为工程不损坏、故障有界、可维护、真实任务性能和接口广度。V0 用内部 Point Offset、属性操作和独立故障包验证宿主。V1 首个用户包是自研 VEX 风格 Point Wrangle，公布语法子集和差异。原版 VEX 需要另行取得授权并确认可用接口与用户运行时，不随包分发 SideFX 组件。
+首期包括 Geometry Nodes 与合成器的静态模板。优先级依次为工程不损坏、故障有界、可维护、真实任务性能和接口广度。V0 用内部 Point Offset、属性操作和独立故障包验证宿主。V1 首个用户包是自研 VEX 风格 Point Wrangle，公布语法子集和差异。原版 VEX 需要另行取得授权并确认可用接口与用户运行时，不随包分发 SideFX 组件。
 
 | 层 | 责任 |
 |---|---|
 | Blender | 既有 Extensions/Add-ons 生命周期、节点树、RNA、真实 ID 用户数、连接、撤销、依赖图、执行域、Field 求值、结果所有权和错误传播 |
-| QCycles 适配层 | 一个永久几何桥接类型、静态描述表、可信路径校验、快照、进程监管、预算、诊断、私有候选结果与提交 |
+| QCycles 适配层 | 各编辑器一个永久桥接类型、静态描述表、可信路径校验、快照、进程监管、预算、诊断、私有候选结果与提交 |
 | 每包独立可执行 Worker | 算法、编译、临时内存、设备与运行库、私有缓存及其持久化、包内函数。不得取得宿主对象或操作 UI |
 | 用户与管理员 | 明确信任代码、配置依赖和部署版本，决定工程程序是否允许执行 |
 
@@ -23,9 +23,13 @@
 
 注册时不启动进程。宿主按会话、包身份和版本管理 Worker。同包串行复用，算法状态按请求隔离。禁止同一 Worker 混用包版本。停用时先停止接单、撤销代次、取消、结束受控子进程，再释放资源及注册记录。更新失效受影响树，已有文件缺少完全匹配的描述时冻结为占位，重新启用后恢复。跨会话文件锁和版本切换须在生产发布前实测。
 
+Shift A 的原生项目在前，扩展区位于其后。宿主为当前编辑器中每个有节点的包创建一个独立菜单。标题取声明名、扩展清单名或包 ID。子菜单必须相对当前包，禁止声明顶层节点、任意菜单 ID、宿主分类、绝对路径、脚本或父级跳转。Preferences → Node Extensions 展示已启用包的节点、编辑器、相对路径和运行诊断。普通 Python 扩展直接操作 UI 的权限仍遵循 Blender 原有信任模型。
+
 ## 3. 最小宿主接入
 
 - 一个 GeometryNodeQXExternal 使用 geo_node_type_base、NOD_REGISTER_NODE、declare 和 geometry_node_execute。安装任意数量的包都不增加 bNodeType 或每包 RNA。V0 固定 Point 端口模板，稳定标识和顺序随模板版本保存。缺包不撤销类型，不把 poll 当成缺包处理。未来增加模板时必须保留旧声明。
+- 合成器以 CompositorNodeQXExternal 注册一个 NodeOperation。Image 端口使用 Dynamic，Factor 为 Single。区分单值、1×1 纹理和一般图像，保留 COM::Result 的域和采样选项。GPU 合成器在宿主读回，Worker 接收 CPU 数据，输出校验后再上传。没有跨进程 GPU 指针。交付给固定尺寸渲染画布时对异尺寸结果调用原生域转换。
+- 端口数据类型和结构类型是独立契约。遵守 Blender 的 Single、Field、List、Grid、Dynamic 及结构推断。单个三维向量、列表、在 Point 域求值的 Field 和二维像素不互换。当前模板只覆盖契约表所列组合。新形状必须先具备明确的原生声明、链接检查、执行和保存回归，插件不得用描述绕过。
 - 原生 socket 默认值承载可连接参数。节点保存包、效果、版本、必要的绑定和标签，固定模板由桥接类型定义，运行时对象不得进入 .blend。node_socket.cc 的 refresh_node_sockets_and_panels 会移除未声明端口，RNA 动画路径还使用索引。禁止缺包时返回空声明、无迁移改变顺序或复用旧 ID。
 - Wrangle 使用 bNode 的 Text ID 引用和 RNA selector。允许 Text Editor 与 bpy.data.texts 编辑。编辑、write、clear、from_string、换绑、撤销、重开、库重载必须失效。宿主生成有上限的不可变 UTF-8 快照，程序信任与模块信任独立。编译缓存使用源码内容、语言版本、绑定类型和后端，不绑定数值参数。
 - 原生 3D 操控器是可选能力。将来只允许 Linear、Dial、Transform 映射到明确可编辑的 RNA/socket，尊重驱动、链接、只读库和撤销。未支持的必需声明拒绝，不能借此建立 UI 回调。V0 可仅使用已有原生节点连线。
@@ -40,7 +44,7 @@
 
 ## 5. 每帧求值、烘焙和插件私有缓存
 
-每个渲染帧按 Blender 的时间和依赖关系取输入。渲染层依赖图需要计算时，宿主同步提交批量请求，等待 Worker 完成该请求的所有计算、GPU 同步和必要的缓存提交，校验结果后才交给渲染器。Worker 可在任务之间空闲驻留以复用编译缓存。不得在返回成功后继续改写该帧数据。失败或超时停止当前帧，禁止用回退几何渲染或输出该帧。动画按此顺序逐帧推进。静态输入允许复用 Blender 已求值的原生几何。
+每个渲染帧的几何解算按 Blender 的时间和依赖关系取输入。渲染层依赖图需要计算时，宿主同步提交批量请求，等待 Worker 完成该请求的所有计算、GPU 同步和必要的缓存提交，校验结果后才交给渲染器。Worker 可在任务之间空闲驻留以复用编译缓存。不得在返回成功后继续改写该帧数据。失败或超时停止当前帧，禁止用回退几何渲染或输出该帧。动画按此顺序逐帧推进。图像合成需要渲染结果时，在本帧渲染之后、写盘之前完成。合成失败取消当前求值，放弃暂存的 File Output。手动合成共用同一写盘检查。直接写盘的 Deep EXR 与启用的外部合成树组合时提前拒绝。含外部节点的合成树不使用 Viewer 帧缓存，避免插件状态变化后命中旧帧。静态输入允许复用 Blender 已求值的原生几何。
 
 | 数据 | 负责方 | 保存与失效 |
 | --- | --- | --- |
@@ -56,4 +60,4 @@
 
 外部惰性 Field、复杂拓扑、更多组件和设备 interop 独立评估。GPU 由 Worker 创建与管理，可用 CPU staging 时记录完整成本。随机时间访问仅请求已有只读快照，可乱序。反馈解算须按 step 顺序，由插件持久化检查点并验证输入、时间和状态格式。禁止修改全局帧、递归重渲或依赖 Worker 内存作为唯一历史。
 
-合成器桥接、原生合成、Motion Path 的 Curve ID、2D gizmo、可选独立 OFX Bridge、材质、程序化纹理、Cycles/SVM 均不进入首期。未来合成须单独保护 Run Compositor、Viewer 缓存、File Output 与 Deep 直写。核心不做厂商兼容。宿主、SDK、示例、算法、模型与所需第三方库分别审核许可证及分发权，进程边界不提供许可豁免。
+Motion Path 的 Curve ID、2D gizmo、可选独立 OFX Bridge、材质、程序化纹理、Cycles/SVM 均不进入首期。交互式预览、多视图和 Deep 联合发布仍需专项验收。核心不做厂商兼容。宿主、SDK、示例、算法、模型与所需第三方库分别审核许可证及分发权，进程边界不提供许可豁免。
