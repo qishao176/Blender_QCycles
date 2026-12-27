@@ -2906,7 +2906,18 @@ void PathTrace::process_full_buffer_from_disk(string_view filename)
        * images are intentionally discarded so this probe cannot alter the render result. */
       const char *pass_benchmark = getenv("CYCLES_DLSS_PASS_BENCH");
       if (render_state_.has_denoised_result && pass_benchmark && strcmp(pass_benchmark, "1") == 0) {
-        for (const string_view pass_name : {"Caustics", "__LPE_raw_0", "__LPE_raw_1"}) {
+        /* Raw LPE buffers can be numbered to avoid user AOVs. Probe the physical names. */
+        int raw_count = 0;
+        for (const BufferPass &pass : full_frame_buffers.params.passes) {
+          if (pass.type == PASS_LPE && string_startswith(pass.name.string(), "__LPE_raw_")) {
+            if (raw_count++ >= 2) {
+              continue;
+            }
+          }
+          else if (pass.type != PASS_CAUSTICS || pass.name != "Caustics") {
+            continue;
+          }
+          const string_view pass_name = pass.name.string();
           vector<float4> pass_output;
           const double pass_start = time_dt();
           const bool pass_success = dlss->reconstruct_film(

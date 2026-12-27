@@ -634,12 +634,20 @@ UnionTerminalKey union_terminal_key(const std::vector<const blender::bNodeSocket
   return {has_source ? first : nullptr, terminal.flags};
 }
 
-void record_sampling_bindings(LPEGraph &graph)
+/* Graph keys refer to logical names. Store the actual buffers in the bindings so that
+ * display-only updates reuse the same numbered passes without allocating them again. */
+void record_sampling_bindings(LPEGraph &graph, const std::map<string, string> &aliases)
 {
   const auto keys = graph_pass_keys(graph);
-  for (const auto &expression : graph.program->expressions) {
-    if (const auto found = keys.find(expression.pass); found != keys.end())
-      graph.program->sampling_bindings[found->second] = expression;
+  for (auto &expression : graph.program->expressions) {
+    const auto key = keys.find(expression.pass);
+    if (key == keys.end()) {
+      continue;
+    }
+    if (const auto alias = aliases.find(expression.pass); alias != aliases.end()) {
+      expression.pass = alias->second;
+    }
+    graph.program->sampling_bindings[key->second] = expression;
   }
   for (const auto &edit : graph.edits)
     graph.program->sampling_bindings["E" + sampling_key(edit.path)] = graph.program->expressions[edit.expression];
@@ -1547,12 +1555,9 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     film.tag_modified();
     set<Pass *> old_raw;
     for (Pass *pass : scene->passes) {
-      if (string_startswith(pass->get_name().string(), "__LPE_raw_") ||
-          string_startswith(pass->get_name().string(), "__LPE_union_") ||
-          string_startswith(pass->get_name().string(), "__LPE_mask_") ||
-          string_startswith(pass->get_name().string(), "__LPE_edit_") ||
-          string_startswith(pass->get_name().string(), "__LPE_shadow_"))
+      if (pass->is_lpe_internal) {
         old_raw.insert(pass);
+      }
     }
     scene->delete_nodes(old_raw);
     lpe_synced_edits = 0;
@@ -1566,14 +1571,50 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   if (!tree) {
     return;
   }
+  /* Preserve public pass names and shader bindings. Snapshot the occupied names before
+   * adding any matcher passes so both sampling phases resolve the same logical name. */
+  std::set<string> occupied;
+  for (const Pass *pass : scene->passes) {
+    occupied.insert(pass->get_name().string());
+  }
+  std::map<string, string> aliases;
+  const auto unique_name = [&](const string &base, const bool shadow = false) {
+    /* Film derives the reference name from the blocked name. Number the pair together. */
+    const auto is_taken = [&](const string &name) {
+      if (shadow) {
+        return occupied.contains(name + "_reference") || occupied.contains(name + "_blocked");
+      }
+      return occupied.contains(name);
+    };
+    string name = base;
+    for (int suffix = 1; is_taken(name); ++suffix) {
+      name = string_printf("%s_%03d", base.c_str(), suffix);
+    }
+    if (name != base) {
+      if (shadow) {
+        aliases[base + "_reference"] = name + "_reference";
+        aliases[base + "_blocked"] = name + "_blocked";
+      }
+      else {
+        aliases[base] = name;
+      }
+    }
+    return name;
+  };
+  const auto add_internal_pass = [&](const PassType type, const string &name) {
+    Pass *pass = scene->create_node<Pass>();
+    pass->is_lpe_internal = true;
+    pass->set_type(type);
+    pass->set_name(ustring(name));
+    pass->set_mode(PassMode::NOISY);
+  };
+
   if (graph.shadow_catcher) {
     /* Use the native split-path estimator and pass accessor, including its
      * normalization and transparent-film edges. No extra matcher states. */
-    if (!Pass::find(scene->passes, "Shadow Catcher")) {
-      Pass *pass = scene->create_node<Pass>();
-      pass->set_type(PASS_SHADOW_CATCHER);
-      pass->set_name(ustring("Shadow Catcher"));
-      pass->set_mode(PassMode::NOISY);
+    const Pass *native = Pass::find(scene->passes, "Shadow Catcher");
+    if (!native || native->get_type() != PASS_SHADOW_CATCHER) {
+      add_internal_pass(PASS_SHADOW_CATCHER, unique_name("Shadow Catcher"));
     }
     film.set_use_approximate_shadow_catcher(false);
   }
@@ -1818,10 +1859,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       return -1;
     }
     if (!Pass::find(scene->passes, pass_name)) {
-      Pass *pass = scene->create_node<Pass>();
-      pass->set_type(PASS_LPE);
-      pass->set_name(ustring(pass_name));
-      pass->set_mode(PassMode::NOISY);
+      add_internal_pass(PASS_LPE, pass_name);
     }
     return terminal_index;
   };
@@ -1878,7 +1916,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       const auto bucket_key = std::make_pair(path_key, reinterpret_cast<uintptr_t>(object));
       auto bucket = edit_buckets.find(bucket_key);
       if (bucket == edit_buckets.end()) {
-        const string name = "__LPE_edit_" + std::to_string(edit_buckets.size());
+        const string name = unique_name("__LPE_edit_" + std::to_string(edit_buckets.size()));
         edit_paths.push_back({request.path, name, object});
         edit_states += compile_budget_path(request.path).size();
         bucket = edit_buckets.emplace(bucket_key, name).first;
@@ -1891,7 +1929,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
           const bool total_source = request.path.size() == 1 &&
                                     STREQ(request.path.front()->identifier, "Total Light");
           const string global_name = total_source ? term.pass :
-              "__LPE_edit_global_" + std::to_string(global_buckets.size());
+              unique_name("__LPE_edit_global_" + std::to_string(global_buckets.size()));
           if (!total_source) {
             edit_paths.push_back({{&source.output_socket(0)}, global_name, object});
             edit_states += compile_budget_path({&source.output_socket(0)}).size();
@@ -2052,15 +2090,16 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       std::swap(film.lpe_initial, film.photon_lpe_initial);
     }
     for (size_t i = 0; i < graph.paths.size() && error.empty(); i++) {
+      const string name = unique_name("__LPE_raw_" + std::to_string(i));
       if (!lpe_path_in_phase(graph.paths[i], matcher_phase)) {
         /* Keep the raw pass addressable even when its contribution is zero in this phase. */
         continue;
       }
-      add_path(graph.paths[i], "__LPE_raw_" + std::to_string(i));
+      add_path(graph.paths[i], name);
     }
     for (size_t i = 0; i < graph.unions.size() && error.empty(); i++) {
       std::map<UnionTerminalKey, int> terminals;
-      const string name = "__LPE_union_" + std::to_string(i);
+      const string name = unique_name("__LPE_union_" + std::to_string(i));
       if (coalesce_light_sources(graph.unions[i])) {
         if (!lpe_path_in_phase(graph.unions[i].front(), matcher_phase))
           continue;
@@ -2123,7 +2162,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         error = "LPE graph exceeds the 64 matcher-state limit";
         break;
       }
-      const string &name = graph.program->expressions[expression_index].pass;
+      const string name = unique_name(graph.program->expressions[expression_index].pass);
       film.lpe_initial |= uint64_t(1) << base;
       for (size_t i = 0; i < states.size(); i++) {
         if (i + 1 < states.size())
@@ -2131,10 +2170,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         film.lpe_states.push_back(states[i]);
         film.lpe_pass_names.push_back(i + 1 == states.size() ? ustring(name) : ustring());
       }
-      Pass *pass = scene->create_node<Pass>();
-      pass->set_type(PASS_AOV_VALUE);
-      pass->set_name(ustring(name));
-      pass->set_mode(PassMode::NOISY);
+      add_internal_pass(PASS_AOV_VALUE, name);
     }
     /* Install optional shadow probes after the mandatory path and mask states. */
     for (size_t i = 0; matcher_phase != 1 && i < graph.shadows.size() && error.empty(); i++) {
@@ -2209,7 +2245,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       rule.pad[1] = receiver_count;
       rule.light_offset = light_offset;
       rule.light_count = light_count;
-      const string base = "__LPE_shadow_" + std::to_string(i);
+      const string base = unique_name("__LPE_shadow_" + std::to_string(i), true);
       /* Empty reference and blocked passes evaluate to neutral visibility. A disabled
        * rule needs neither a shadow probe nor the active estimator's scene restrictions. */
       if (!source.is_muted() && source_casts_shadow && caster_count != 0 && receiver_count != 0) {
@@ -2229,10 +2265,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         }
       }
       for (const char *suffix : {"_reference", "_blocked"}) {
-        Pass *pass = scene->create_node<Pass>();
-        pass->set_type(PASS_LPE);
-        pass->set_name(ustring(base + suffix));
-        pass->set_mode(PassMode::NOISY);
+        add_internal_pass(PASS_LPE, base + suffix);
       }
     }
     if (program == 1) {
@@ -2253,6 +2286,10 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     film.set_lpe_program(std::move(fallback.program));
     return;
   }
+  lpe_synced_edits = stateful_edit_count(graph);
+  lpe_synced_resident_keys = lpe_resident_keys(graph);
+  lpe_synced_sampling_keys = lpe_sampling_keys(graph);
+  record_sampling_bindings(graph, aliases);
   configure_lpe_preview(film, graph.program, preview);
   if (!preview) {
     graph.program->display_evaluate = [cache = create_lpe_preview_cache()](
@@ -2261,10 +2298,6 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       return evaluate_lpe_preview(program, tile, pixels, cache.get(), expression);
     };
   }
-  record_sampling_bindings(graph);
-  lpe_synced_edits = stateful_edit_count(graph);
-  lpe_synced_resident_keys = lpe_resident_keys(graph);
-  lpe_synced_sampling_keys = lpe_sampling_keys(graph);
   film.set_lpe_program(std::move(graph.program));
 }
 

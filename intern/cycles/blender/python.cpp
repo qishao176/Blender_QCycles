@@ -1245,7 +1245,7 @@ static PyObject *viewport_debug_state_func(PyObject *, PyObject *arg)
       "error", progress.get_error_message().c_str());
   PyObject *passes = PyList_New(0);
   for (const Pass *pass : owner->scene->passes) {
-    if (!string_startswith(pass->get_name().string(), "__LPE_")) continue;
+    if (!pass->is_lpe_internal) continue;
     PyObject *name = PyUnicode_FromString(pass->get_name().c_str());
     PyList_Append(passes, name);
     Py_DECREF(name);

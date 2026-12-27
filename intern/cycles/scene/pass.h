@@ -57,6 +57,9 @@ class Pass : public Node {
   NODE_SOCKET_API(bool, include_albedo)
   NODE_SOCKET_API(ustring, lightgroup)
 
+  /* The LPE matcher also owns scalar masks stored as PASS_AOV_VALUE. */
+  bool is_lpe_internal = false;
+
   Pass();
 
   PassInfo get_info() const;

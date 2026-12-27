@@ -1339,10 +1339,13 @@ void BlenderSync::sync_render_passes(blender::RenderLayer &b_rlay,
     PassType pass_type = PASS_NONE;
     PassMode pass_mode = PassMode::DENOISED;
 
+    /* A registered AOV can legally have the name of a disabled native pass.
+     * Do not register a second buffer for a pass already handled above. */
+    if (expected_passes.contains(b_pass.name)) {
+      continue;
+    }
     if (!get_known_pass_type(b_pass, pass_type, pass_mode)) {
-      if (!expected_passes.contains(b_pass.name)) {
-        LOG_ERROR << "Unknown pass " << b_pass.name;
-      }
+      LOG_ERROR << "Unknown pass " << b_pass.name;
       continue;
     }
 

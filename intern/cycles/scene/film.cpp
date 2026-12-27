@@ -711,7 +711,8 @@ int Film::get_aov_offset(Scene *scene, string name, bool &is_color)
   int offset_color = 0;
   int offset_value = 0;
   for (const Pass *pass : scene->passes) {
-    if (pass->get_name() == name) {
+    /* A shader output without a matching user AOV must never write to an LPE mask. */
+    if (!pass->is_lpe_internal && pass->get_name() == name) {
       if (pass->get_type() == PASS_AOV_VALUE) {
         is_color = false;
         return offset_value;

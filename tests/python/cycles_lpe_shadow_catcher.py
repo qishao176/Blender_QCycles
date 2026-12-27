@@ -52,6 +52,22 @@ def run(directory, device):
     np.testing.assert_allclose(standalone['LPE_Shadow'], result['LPE_Shadow'],
                                rtol=2e-4, atol=2e-4,
                                err_msg='LPE declares dependencies without native pass toggle')
+    # A disabled native pass leaves its public name available for shader AOVs.
+    for name, value in (('Shadow Catcher', 0.75), ('Shadow Catcher_001', 0.25)):
+        slot = layer.aovs.add()
+        slot.name, slot.type = name, 'COLOR'
+        node = material.node_tree.nodes.new('ShaderNodeOutputAOV')
+        node.aov_name = name
+        node.inputs['Color'].default_value = (value, 0, 0, 1)
+    layer.update_render_passes()
+    layer.update()
+    assert all(slot.is_valid for slot in layer.aovs)
+    aliased = render(directory, 'lpe_shadow_catcher_aov')
+    close(aliased['Shadow Catcher'].max(), 0.75, 'Public AOV keeps its name and value')
+    close(aliased['Shadow Catcher_001'].max(), 0.25, 'Numbered AOV must also be preserved')
+    for name in ('Combined', 'LPE_Shadow', 'LPE_Mask', 'LPE Viewer'):
+        np.testing.assert_allclose(aliased[name], standalone[name], rtol=2e-4, atol=2e-4,
+                                   err_msg='Shadow Catcher AOV must not affect ' + name)
     ground.is_shadow_catcher = False
     neutral = render(directory, 'lpe_no_catcher')
     close(neutral['LPE_Shadow'], np.ones_like(result['LPE_Shadow']),
