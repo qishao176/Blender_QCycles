@@ -98,8 +98,9 @@ class CyclesRender(bpy.types.RenderEngine):
 
         engine.register_query_viewport(self, context)
         from . import viewport
-        viewport.sync_viewer(context)
+        # Scene switches and undo can invalidate the previous evaluated scene.
         engine.reset(self, context.blend_data, depsgraph)
+        viewport.sync_viewer(context)
         engine.sync(self, depsgraph, context.blend_data)
 
     def view_draw(self, context, depsgraph):

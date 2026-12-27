@@ -378,6 +378,7 @@ void BlenderSession::create_session()
 
   /* create session */
   session = make_unique<Session>(session_params, scene_params);
+  viewport_uses_vcm = session_params.vcm_paths != 0;
   if (!full_buffer_state_) {
     full_buffer_state_ = std::make_shared<FullBufferState>();
   }
@@ -1783,7 +1784,7 @@ void BlenderSession::update_status_progress()
   if (background && !substatus.empty()) {
     status += " | " + substatus;
   }
-  if (!background && !viewport_pass_status.empty() && !blender_scene_uses_vcm(*b_scene)) {
+  if (!background && !viewport_pass_status.empty() && !viewport_uses_vcm) {
     status += " | " + viewport_pass_status;
   }
 

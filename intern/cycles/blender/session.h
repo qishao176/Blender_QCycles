@@ -95,6 +95,8 @@ class BlenderSession {
   unique_ptr<BlenderSync> sync;
   double last_redraw_time;
   uint64_t viewport_resets = 0;
+  /* Session mode stays valid even when the evaluated scene has been replaced. */
+  bool viewport_uses_vcm = false;
   string viewport_pass_status;  /* Main-thread viewport draw and selection callbacks. */
 
   blender::RenderEngine &b_engine;
