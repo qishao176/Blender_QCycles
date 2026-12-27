@@ -11,7 +11,7 @@
     "zh_HANS": {
       "Motion Graphics": "运动图形",
       "Animate pixel coordinates on a cubic Bezier path": "用二维贝塞尔曲线驱动像素坐标动画",
-      "Bezier Path": "贝塞尔路径",
+      "Bezier Path": "贝塞尔路径（扩展）",
       "description:path": "引用一条二维贝塞尔曲线。在查看器上拖动锚点，用进度采样矢量位置，X、Y 可直接驱动变换"
     }
   },

@@ -32,6 +32,7 @@ scripts/addons_core/bl_pkg/bl_extension_ops.py
 scripts/modules/addon_utils.py
 scripts/modules/bpy/__init__.py
 scripts/modules/bpy/qcycles_nodes.py
+scripts/startup/bl_operators/node.py
 scripts/startup/bl_ui/node_add_menu_compositor.py
 scripts/startup/bl_ui/space_node.py
 scripts/startup/bl_ui/space_userpref.py
@@ -58,6 +59,7 @@ source/blender/makesrna/intern/rna_text_api.cc
 source/blender/makesrna/intern/rna_userdef.cc
 source/blender/modifiers/intern/MOD_nodes.cc
 source/blender/nodes/CMakeLists.txt
+source/blender/nodes/NOD_compositor_curve.hh
 source/blender/nodes/NOD_compositor_gizmos.hh
 source/blender/nodes/NOD_qx.hh
 source/blender/nodes/QX_wire.hh
@@ -74,6 +76,13 @@ source/blender/python/intern/bpy_app_handlers.cc
 source/blender/render/intern/compositor.cc
 source/blender/render/intern/engine.cc
 source/blender/render/intern/pipeline.cc
+tools/qcycles_nodes/example_worker.hh
+tools/qcycles_nodes/trajectory/__init__.py
+tools/qcycles_nodes/trajectory/blender_manifest.toml
+tools/qcycles_nodes/trajectory/nodes.json
+tools/qcycles_nodes/trajectory/worker.cc
+tools/qcycles_nodes/trajectory/build.py
+tools/qcycles_nodes/trajectory/example.py
 tools/qcycles_nodes/path2d/__init__.py
 tools/qcycles_nodes/path2d/blender_manifest.toml
 tools/qcycles_nodes/path2d/nodes.json
@@ -92,6 +101,7 @@ tests/qcycles_nodes/test_private.py
 tests/qcycles_nodes/test_compositor_policy.py
 tests/qcycles_nodes/test_curve.py
 tests/qcycles_nodes/test_path2d.py
+tests/qcycles_nodes/test_sample_curve.py
 tests/qcycles_nodes/test_drop.py
 tests/qcycles_nodes/test_cycles.py
 tests/qcycles_nodes/test_schema.py
