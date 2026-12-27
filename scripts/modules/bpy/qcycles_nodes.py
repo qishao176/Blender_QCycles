@@ -10,7 +10,8 @@ import re
 import sys
 
 PROTOCOL = 1
-FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1", "worker_children_v1"})
+FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
+                      "worker_children_v1", "worker_memory_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -109,8 +110,9 @@ def register_node_module(owner, filename):
     descriptor = (root / "nodes.json").resolve(strict=True)
     _check(descriptor.parent == root and descriptor.stat().st_size <= 32768, "invalid manifest")
     data = json.loads(descriptor.read_text("utf8"), object_pairs_hook=_unique)
-    _check(set(data) - {"menu_label", "translations", "max_children"} == {"id", "version", "protocol", "platform", "worker",
-                         "dependencies", "nodes", "timeout_ms", "budget_mb"}, "descriptor fields")
+    optional = {"menu_label", "translations", "max_children", "worker_memory_mb"}
+    _check(set(data) - optional == {"id", "version", "protocol", "platform", "worker",
+                                    "dependencies", "nodes", "timeout_ms", "budget_mb"}, "descriptor fields")
     _check(type(data["protocol"]) is int and data["protocol"] == PROTOCOL, "UNSUPPORTED_PROTOCOL")
     _check(sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
            and data["platform"] == "windows-x64", "UNSUPPORTED_PLATFORM")
@@ -130,6 +132,8 @@ def register_node_module(owner, filename):
             _check(_identifier(name) and _version(version), "invalid dependency")
             entry = (dep / name / version).resolve(strict=True)
             _check(entry.is_relative_to(dep) and entry.is_dir(), "missing dependency " + name)
+    memory = data.setdefault("worker_memory_mb", 512)
+    _check(type(memory) is int and 1 <= memory <= 0x7fffffff, "invalid worker_memory_mb")
     children = data.get("max_children", 0)
     _check(type(children) is int and 0 <= children <= 8, "invalid max_children")
     _check(type(data["timeout_ms"]) is int and type(data["budget_mb"]) is int, "limits")
@@ -159,7 +163,7 @@ def register_node_module(owner, filename):
     import bpy
     registered = False
     _check(_bpy._qx_install(key, str(exe), str(dep), [(k, *v) for k, v in effects.items()],
-                            data["timeout_ms"], data["budget_mb"], children), "registration or limits")
+                            data["timeout_ms"], data["budget_mb"], children, memory), "registration or limits")
     try:
         if messages:
             bpy.app.translations.register("QX." + key, messages)

@@ -104,7 +104,10 @@ struct Child {
       WaitForSingleObject(process.h, 250);
     }
   }
-  bool launch(const std::string &path, const std::string &dependency, int max_children)
+  bool launch(const std::string &path,
+              const std::string &dependency,
+              int max_children,
+              size_t worker_memory)
   {
     job.reset(CreateJobObjectW(nullptr, nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -113,8 +116,9 @@ struct Child {
                                               JOB_OBJECT_LIMIT_JOB_MEMORY |
                                               JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     limits.BasicLimitInformation.ActiveProcessLimit = 1 + max_children;
-    limits.JobMemoryLimit = 512u << 20;
-    limits.ProcessMemoryLimit = 512u << 20;
+    /* One shared commit limit, independent of the per-batch staging budget. */
+    limits.JobMemoryLimit = worker_memory;
+    limits.ProcessMemoryLimit = worker_memory;
     ready.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     done.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     if (!job.h ||
@@ -212,6 +216,7 @@ struct Package {
   std::string key, exe, dependency;
   std::vector<Effect> effects;
   int timeout, max_children;
+  size_t worker_memory;
   uint64_t budget;
   std::atomic<uint64_t> epoch{1};
   std::atomic<bool> retired{false};
@@ -239,14 +244,16 @@ bool install(std::string key,
              std::vector<Effect> effects,
              int timeout_ms,
              int budget_mb,
-             int max_children)
+             int max_children,
+             int worker_memory_mb)
 {
 #ifndef _WIN32
   return false;
 #else
   if (key.empty() || key.size() >= 64 || wide(executable).empty() || timeout_ms < 100 ||
       timeout_ms > 5000 || budget_mb < 1 || budget_mb > 512 || effects.empty() ||
-      effects.size() > 64 || max_children < 0 || max_children > 8)
+      effects.size() > 64 || max_children < 0 || max_children > 8 || worker_memory_mb < 1 ||
+      uint64_t(worker_memory_mb) > (SIZE_MAX >> 20))
   {
     return false;
   }
@@ -262,6 +269,7 @@ bool install(std::string key,
   p->effects = std::move(effects);
   p->timeout = timeout_ms;
   p->max_children = max_children;
+  p->worker_memory = size_t(worker_memory_mb) << 20;
   p->budget = uint64_t(budget_mb) << 20;
   std::lock_guard lock(registry_lock);
   return registry.emplace(key, p).second;
@@ -593,7 +601,7 @@ static std::string attempt(const Module &p,
   }
   if (!p->child) {
     p->child = std::make_unique<Child>();
-    if (!p->child->launch(p->exe, p->dependency, p->max_children)) {
+    if (!p->child->launch(p->exe, p->dependency, p->max_children, p->worker_memory)) {
       return fail("LAUNCH_FAILED");
     }
     p->child->generation = ++generations;

@@ -39,7 +39,8 @@ bool install(std::string key,
              std::vector<Effect> effects,
              int timeout_ms,
              int budget_mb,
-             int max_children = 0);
+             int max_children = 0,
+             int worker_memory_mb = 512);
 void remove(const std::string &key);
 void cancel(const std::string &key);
 Status status(const std::string &key);

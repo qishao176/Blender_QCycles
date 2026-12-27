@@ -2488,6 +2488,8 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
             info = bpy.qcycles_nodes.status(key)
             box.label(text=iface_(package["menu_label"], context), icon='PLUGIN', translate=False)
             box.label(text=key + "   PID " + str(info["pid"]), translate=False)
+            box.label(text=iface_("Worker group limit {} MiB   Staging {} MiB").format(
+                package["worker_memory_mb"], package["budget_mb"]), translate=False)
             effect, _, reason = info["message"].partition(" ")
             active = ""
             for node in package["nodes"]:

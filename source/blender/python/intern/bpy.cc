@@ -683,9 +683,18 @@ static PyObject *qx_install(PyObject *, PyObject *args)
 {
   const char *key, *path, *deps;
   PyObject *items;
-  int timeout, budget, max_children = 0;
-  if (!PyArg_ParseTuple(
-          args, "sssO!ii|i", &key, &path, &deps, &PyList_Type, &items, &timeout, &budget, &max_children))
+  int timeout, budget, max_children = 0, worker_memory_mb = 512;
+  if (!PyArg_ParseTuple(args,
+                        "sssO!ii|ii",
+                        &key,
+                        &path,
+                        &deps,
+                        &PyList_Type,
+                        &items,
+                        &timeout,
+                        &budget,
+                        &max_children,
+                        &worker_memory_mb))
   {
     return nullptr;
   }
@@ -711,8 +720,8 @@ static PyObject *qx_install(PyObject *, PyObject *args)
                        kind >= 3 && kind <= 6 ? kind - 2 : 0,
                        kind == 7});
   }
-  return PyBool_FromLong(
-      nodes::qx::install(key, path, deps, std::move(effects), timeout, budget, max_children));
+  return PyBool_FromLong(nodes::qx::install(
+      key, path, deps, std::move(effects), timeout, budget, max_children, worker_memory_mb));
 }
 
 static PyObject *qx_remove(PyObject *, PyObject *arg)

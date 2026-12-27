@@ -167978,6 +167978,9 @@ msgstr "GPU 暂存"
 msgid "Host memory"
 msgstr "主机内存"
 
+msgid "Worker group limit {} MiB   Staging {} MiB"
+msgstr "进程组内存上限 {} MiB   批次暂存 {} MiB"
+
 msgid "Worker request {}"
 msgstr "计算设备   {}"
 
