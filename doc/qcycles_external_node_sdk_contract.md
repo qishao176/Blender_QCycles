@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 约定 1.2-draft
+# QCycles 节点 SDK 约定 1.3-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
@@ -15,7 +15,7 @@
 | 模板 | 原生树 | 输入类型与结构 | 输出 |
 | --- | --- | --- | --- |
 | point、point_text | GeometryNodeTree | Geometry 单值、Selection 布尔 Field、Offset 向量单值、Attribute 字符串单值 | Geometry 单值 |
-| color | CompositorNodeTree | Image 颜色 Dynamic、Factor 浮点 Single | Image 颜色 Dynamic，保持输入实际形状 |
+| color | CompositorNodeTree | Image 颜色 Dynamic、Factor 浮点 Single、可选 X/Y 像素浮点 Single | Image 颜色 Dynamic，保持输入实际形状 |
 
 宿主决定有效链接和隐式类型转换。Field 由宿主按域求值。传输中的连续列不是 Blender List。当前模板不接受任意数组、Grid、自定义 socket 或用户指定的结构覆盖。不得把 1×1 纹理降为单值，或把浮点数组误解为多通道图像。
 
@@ -33,9 +33,27 @@ Wrangle 读取宿主绑定的 Text 快照，在 Worker 内编译。每个元素�
 
 ## Color 模板
 
-ColorBatch 为操作码 3。请求中 Header.reserved 是宽，Task.reserved 是高，count 为宽乘高，column 为 1 表示单值颜色、0 表示二维纹理，offset[0] 为单个 Factor。无源码、选择字节或命名属性。每像素 16 字节，按 Blender 内存顺序紧排场景线性预乘 RGBA float32，不钳制 HDR 或负值。回复回显完整 Header、包键及 count，stride 为 16，offset 为零，access 为 2，bytes 为 count × 16。format 取 2 表示图像、3 表示单值。宽和元素数同时校验，禁止改变尺寸或形状。保留纹理数据窗、显示窗、变换及原生采样设置，不传出宿主对象。
+每个 color 节点必须声明 compute 和 gpu_compositor。入口检查 bpy.qcycles_nodes.FEATURES 的 color_device_v1，使用 translate 时还需 translate_v1。旧试验包需补齐声明后重新打包，宿主拒绝猜测设备策略。没有匹配包时保留已保存的节点、参数和连线。几何模板不接受这些字段。
 
-暂存预算按每像素 64 字节及 64 字节哨兵预检，覆盖双映射、私有副本和可能的 GPU 读回。512 MiB 可容纳 3840×2160，4096×2160 超限。首版不分块。单边上限沿用本分支合成器的 CPU 32768、GPU 8192。GPU staging 表示宿主传输方式，不能据此推断 Worker 使用 GPU。任何非有限输出、形状错误或错误码均停止该次合成，不能写出本帧。
+| 字段 | 合法值 | 行为 |
+| --- | --- | --- |
+| compute | cpu | Worker 仅执行 CPU 任务 |
+| compute | gpu | 仅 GPU，失败终止本次求值 |
+| compute | prefer_gpu | 作者保证无副作用及等价 CPU 结果。仅有效 GPU_OOM 或 UNSUPPORTED 允许一次 CPU 重试 |
+| gpu_compositor | stage 或 reject | GPU 合成器允许主存暂存，或在派发前拒绝。CPU 合成器也可调用 GPU Worker |
+| gizmo | 省略、none 或 translate | 仅 translate 启用追加在 Factor 后的两个原生像素插槽，保留原有插槽索引 |
+
+ColorBatch 为操作码 3，ColorBatchGPU 为 4。请求中 Header.reserved 是宽，Task.reserved 是高，count 为宽乘高，column 为 1 表示单值颜色、0 表示二维纹理，offset[0] 为单个 Factor，offset[1] 和 offset[2] 为 X/Y，未声明时均为零。无源码、选择字节或命名属性。每像素 16 字节，按 Blender 内存顺序紧排场景线性预乘 RGBA float32，不钳制 HDR 或负值。回复回显完整 Header、包键及 count，stride 为 16，offset 为零，access 为 2，bytes 为 count × 16。format 取 2 表示图像、3 表示单值。宽和元素数同时校验，禁止改变尺寸或形状。保留纹理数据窗、显示窗、变换及原生采样设置，不传出宿主对象。
+
+暂存预算按每像素 64 字节及 64 字节哨兵预检，覆盖双映射、私有副本和可能的 GPU 读回。512 MiB 可容纳 3840×2160，4096×2160 超限。首版不分块。单边上限沿用本分支合成器的 CPU 32768、GPU 8192。GPU staging 表示宿主传输方式，不能据此推断 Worker 使用 GPU。宿主忽略过期回复，任何非有限输出、形状错误或不可回退的错误均终止合成，禁止写出失败帧。只接受二维 RGBA16F 或 RGBA32F 可读纹理。读回检查布局与有限性，独立输出纹理按目标精度转换和回读逐字节校验，复用读回缓冲。宿主错误 HOST_GPU_READBACK_CPU_OOM、HOST_GPU_READBACK_INVALID、HOST_GPU_OUTPUT_ALLOCATION_FAILED 和 HOST_GPU_UPLOAD_VERIFY_FAILED 均不得触发 Worker 回退。
+
+尝试回退前先核对操作码、请求、代次、包键、状态、尾部哨兵。允许回退的 GPU 错误回复必须将 offset、bytes、count、stride、format、access 清零。只允许当次 GPU 执行失败，握手失败不可回退。关闭本包 Worker 后从原始输入建立全新映射与进程，沿用总截止时间和取消代次。取消后不得发布。status 的 backend 为最近请求的设备，fallback 记录触发 CPU 重试的原因，gpu_staging 只记录宿主纹理传输。声明等价性需要包作者提供测试，宿主无法从协议推断算法是否等价。
+
+## 宿主交互与路径
+
+translate 复用节点编辑器背景图和图像编辑器 Viewer 的原生 Translate 控件。只对声明一致、当前有效的节点开放。X/Y 已链接、被动画或驱动控制时禁止写回，带 NLA 的树保守禁用控件。依旧允许由连线或动画驱动算法。拖动校验树会话 ID、节点标识符和两个属性，不自动插帧，使用原生撤销。扩展不得提供绘制、拖动或反向 RPC 回调。
+
+Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64。Factor 为有限 Single，夹到 0 至 1 后按有效结点区间求值。闭合时 1 等同于 0。输出 X/Y/Z 为曲线局部坐标，不自动转换像素、弧长、物体变换或修改器。无效权重、缺失和多条曲线在求值时报错。曲线纯引用，不复制控制点到节点存储或交给插件。
 
 ## 失败及可观测性
 
@@ -52,11 +70,18 @@ ColorBatch 为操作码 3。请求中 Header.reserved 是宽，Task.reserved 是
 
 ## Point Wrangle 子集
 
-这是独立实现的 VEX 风格表达式语言。无 SideFX 编译器、库、授权或完整兼容承诺。每个选中点独立执行最多 64 条语句，按源顺序写回本点。支持 `@P.x`、`@P.y`、`@P.z` 和 Attribute 指定的单个命名浮点列。只读 `@ptnum` 与 `@offset.x/y/z`。每条赋值使用 `=`、`+=`、`-=` 或 `*=`，右侧为数值或变量，可加一次二元加减乘除，语句以分号结束。无循环、宿主调用、任意代码执行或拓扑更改。非有限结果整批失败。
+这是独立实现的 VEX 风格表达式语言，不含 SideFX 编译器或运行时，未承诺原版兼容。使用 Mesh Point 和原生 Text ID。每个选中点按语句顺序写回自身，原始点编号在选择后仍然有效。
 
-```c
-@P.x += @weight * @offset.x;
-@weight = @ptnum + 5;
-```
+- 读写 @P 或 v@P，以及 Attribute 绑定的一个命名 Point 浮点列，例如 @weight 或 f@weight。该子集要求列名仅含 ASCII 字母、数字或下划线，保留 P、ptnum、offset。只读 @ptnum 和 @offset。向量支持 .x、.y、.z。
+- float 和 vector 局部变量、标量广播、括号、常见四则运算优先级、赋值与四种复合赋值、分号、行注释与块注释。函数包括 set、dot、length、sin、cos、sqrt、abs、floor、ceil、min、max、clamp、lerp。
+- 64 KiB 源码，最多 64 条语句、16 个局部变量、32 层表达式、512 条内部指令。最多缓存 8 个程序，按完整源码和绑定列名匹配。参数变化无需重编。错误报告源行号，运行时错误还报告点编号。诊断按固定回复长度过滤可打印 ASCII。
+- 不支持循环、跨点写入、任意宿主代码、拓扑修改和多输入。除零、负数开方、非有限值或类型错误令整批失败。首版顺序批处理，未来并行时每个点仍只有一个写入者。
 
-将 Attribute 设为 `weight`，将程序写入 Text 并绑定。缓存最多 8 个程序，按完整源码与绑定列名比较。参数变化不重编。首版顺序批处理，每点只有一个写入者。迁移到并行后仍须保持这一约束。
+将 Attribute 设为 weight，Offset 设为 (1, 0, 0)，在 Text 中输入下面的程序并绑定到节点。
+
+~~~c
+float scale = clamp(1 + @ptnum * 2, 1, 4);
+vector delta = @offset * scale;
+@P += delta + set(0, @weight, -1);
+f@weight = dot(v@P, set(1, 0, 0));
+~~~
