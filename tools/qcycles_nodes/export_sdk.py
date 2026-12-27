@@ -44,6 +44,9 @@ source/blender/editors/geometry/node_group_operator.cc
 source/blender/editors/object/object_bake_simulation.cc
 source/blender/editors/object/object_modifier.cc
 source/blender/editors/space_node/node_draw.cc
+source/blender/editors/space_node/node_intern.hh
+source/blender/editors/space_node/node_select.cc
+source/blender/editors/space_node/space_node.cc
 source/blender/makesdna/DNA_userdef_types.h
 source/blender/makesrna/intern/rna_nodetree.cc
 source/blender/makesrna/intern/rna_text_api.cc

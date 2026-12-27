@@ -220,8 +220,12 @@ def new(tree, key, effect):
             node.qx_mesh_domain = kind - 2
         if spec.get("gizmo") == "translate":
             node.qx_translate = True
+        # Match native nodes. The data name is assigned once, the displayed
+        # label follows the interface language without renaming animation paths.
+        from bpy.app.translations import pgettext_data
+        node.name = pgettext_data(spec["label"], "QX." + key + "." + effect)
         node.label = spec["label"]
-        node.width = 200
+        node.width = 340 if spec["template"].endswith("_text") else 200
         tree.update_tag()
         return node
     except BaseException:

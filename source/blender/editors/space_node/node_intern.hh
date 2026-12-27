@@ -351,6 +351,8 @@ int node_get_resize_cursor(NodeResizeDirection directions);
 
 /* `node_draw.cc` */
 
+std::string node_editor_label(const bNodeTree &ntree, const bNode &node);
+
 /**
  * Usual convention here would be #node_socket_get_color(),
  * but that's already used (for setting a color property socket).

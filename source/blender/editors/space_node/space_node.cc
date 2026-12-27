@@ -780,6 +780,13 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
 
   /* preview renders */
   switch (wmn->category) {
+    case NC_TEXT:
+      if (wmn->action == NA_EDITED &&
+          any_node_uses_id(snode->edittree, static_cast<const ID *>(wmn->reference)))
+      {
+        ED_area_tag_redraw(area);
+      }
+      break;
     case NC_SCENE:
       switch (wmn->data) {
         case ND_NODES: {

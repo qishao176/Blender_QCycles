@@ -468,12 +468,21 @@ def _qcycles_menu(layout, key, path, label):
     row.menu("NODE_MT_qcycles", text=iface_(label, "QX." + key), translate=False)
 
 
-def _qcycles_roots(layout, tree_type):
+def _qcycles_roots(layout, tree_type, *, is_search=False):
     packages = list(bpy.qcycles_nodes._menus(tree_type))
     if packages:
         layout.separator()
-    for key, label, _nodes in packages:
-        _qcycles_menu(layout, key, [], label)
+    for key, label, nodes in packages:
+        if is_search:
+            # Search visits the shared menu type only once. Include every
+            # package path here without flattening the actual Add menu.
+            for node in nodes:
+                path = [label, *node["submenu"], node["label"]]
+                title = " ▸ ".join(iface_(part, "QX." + key) for part in path)
+                op = layout.operator("node.qcycles_add", text=title, translate=False)
+                op.package, op.effect = key, node["id"]
+        else:
+            _qcycles_menu(layout, key, [], label)
 
 
 class NODE_MT_qcycles(Menu):
@@ -521,10 +530,10 @@ class NODE_MT_add(node_add_menu.AddNodeMenu):
         snode = context.space_data
         if snode.tree_type == 'GeometryNodeTree':
             layout.menu_contents("NODE_MT_geometry_node_add_all")
-            _qcycles_roots(layout, snode.tree_type)
+            _qcycles_roots(layout, snode.tree_type, is_search=getattr(context, "is_menu_search", False))
         elif snode.tree_type == 'CompositorNodeTree':
             layout.menu_contents("NODE_MT_compositor_node_add_all")
-            _qcycles_roots(layout, snode.tree_type)
+            _qcycles_roots(layout, snode.tree_type, is_search=getattr(context, "is_menu_search", False))
         elif snode.tree_type == 'ShaderNodeTree':
             layout.menu_contents("NODE_MT_shader_node_add_all")
         elif snode.tree_type == 'TextureNodeTree':

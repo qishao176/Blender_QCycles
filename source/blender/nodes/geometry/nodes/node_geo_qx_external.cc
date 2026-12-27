@@ -13,6 +13,7 @@
 #include "DNA_text_types.h"
 #include "NOD_qx.hh"
 #include "QX_wire.hh"
+#include "RNA_access.hh"
 #include "UI_interface.hh"
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
@@ -67,6 +68,16 @@ static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
   }
   if (program || node.id || node.custom1) {
     template_id(&layout, C, ptr, "source", "TEXT_OT_new", "TEXT_OT_open", nullptr);
+    if (program && node.id && GS(node.id->name) == ID_TXT && !ID_MISSING(node.id)) {
+      PointerRNA text_ptr = RNA_id_pointer_create(node.id);
+      PropertyRNA *source = RNA_struct_find_property(&text_ptr, "qx_source");
+      if (source && RNA_property_editable(&text_ptr, source)) {
+        layout.textbox(C, &text_ptr, "qx_source", "", IFACE_("Enter code"), 4);
+      }
+      else {
+        layout.label(IFACE_("Use the Text Editor"), ICON_INFO);
+      }
+    }
   }
 }
 

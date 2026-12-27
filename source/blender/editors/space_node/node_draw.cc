@@ -2144,7 +2144,7 @@ static bool is_qx_extension(const bNode &node)
 
 /* Only the package's original label is registered for this effect. Never rewrite a saved
  * label, even when the language changes or the extension is missing. */
-static std::string node_editor_label(const bNodeTree &ntree, const bNode &node)
+std::string node_editor_label(const bNodeTree &ntree, const bNode &node)
 {
   if (node.label[0] && is_qx_extension(node) && BLT_translate_iface()) {
     const std::string context = "QX." + nodes::qx::binding(node, "qx_package") + "." +

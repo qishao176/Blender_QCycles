@@ -167930,6 +167930,21 @@ msgid "Scale each curve uniformly to reach the target length"
 msgstr "均匀缩放每条曲线到特定长度"
 
 
+msgid "Node Source"
+msgstr "节点源码"
+
+msgid "Shift+Enter inserts a line, Enter confirms and Esc cancels. All nodes sharing this Text use the same code"
+msgstr "Shift+Enter 换行，Enter 确认，Esc 取消。共享此文本的所有节点将使用同一份代码"
+
+msgid "Enter code"
+msgstr "输入代码"
+
+msgid "Use the Text Editor"
+msgstr "请使用文本编辑器"
+
+msgid "Program exceeds 65535 bytes. Text left unchanged"
+msgstr "程序超过 65535 字节，原文已保留"
+
 msgid "Node Extensions"
 msgstr "节点扩展"
 
