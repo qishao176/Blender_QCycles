@@ -858,6 +858,19 @@ bool current(const Module &module, uint64_t epoch)
 }
 
 #ifdef _WIN32
+/* A Worker cannot supply format strings, control characters or an unbounded length. */
+static std::string reply_diagnostic(const Reply &reply)
+{
+  size_t length = 0;
+  for (const unsigned char ch : reply.diagnostic) {
+    if (ch < 32 || ch > 126) {
+      break;
+    }
+    ++length;
+  }
+  return std::string(reply.diagnostic, length);
+}
+
 static std::string exchange_task(
     const Module &p, Task &task, Reply &reply, uint64_t epoch, Clock::time_point end)
 {
@@ -911,18 +924,9 @@ static std::string exchange_task(
     case ComputationFailed: {
       std::string message = reply.status == InvalidProgram ? "INVALID_PROGRAM" :
                                                              "COMPUTATION_FAILED";
-      /* Diagnostics are optional and untrusted. Never read past the reply or send control
-       * characters into Blender's UI and batch logs. */
-      size_t length = 0;
-      for (const unsigned char ch : reply.diagnostic) {
-        if (ch < 32 || ch > 126) {
-          break;
-        }
-        ++length;
-      }
-      if (length) {
-        message += " ";
-        message.append(reply.diagnostic, length);
+      const std::string detail = reply_diagnostic(reply);
+      if (!detail.empty()) {
+        message += " " + detail;
       }
       return message;
     }
@@ -1522,13 +1526,17 @@ static std::string attempt(const Module &p,
   p->info.exchange_ns += std::chrono::duration_cast<Ns>(replied - packed).count();
   p->info.validation_ns += std::chrono::duration_cast<Ns>(checked - replied).count();
   p->info.compilations = reply.compilations;
-  p->info.message = b.effect + " OK";
-  if (b.preview.session) {
-    for (const unsigned char c : reply.diagnostic) {
-      if (c < 32 || c > 126) {
-        break;
-      }
-      p->info.message += char(c);
+  /* Attach a warning to this request, never to another instance of the same effect.
+   * Only a validated successful reply may keep its output and report a warning. */
+  const std::string detail = reply_diagnostic(reply);
+  if (detail.starts_with("WARNING ") && detail.size() > 8) {
+    out.warning = detail;
+    p->info.message = b.effect + " " + detail;
+  }
+  else {
+    p->info.message = b.effect + " OK";
+    if (b.preview.session) {
+      p->info.message += detail;
     }
   }
   return {};

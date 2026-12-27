@@ -395,6 +395,9 @@ static std::string execute_schema(GeoNodeExecParams &params,
   if (auto error = qx::run(package, batch, lease, result); !error.empty()) {
     return error;
   }
+  if (!result.warning.empty()) {
+    params.error_message_add(NodeWarningType::Warning, result.warning);
+  }
   for (size_t i = 0; i < size; i++) {
     const auto &p = ports[i];
     if (plan.planes[i].access != 2 || p.type != Positions) {
@@ -585,6 +588,9 @@ static void execute(GeoNodeExecParams params)
     if (!qx::current(module, result.epoch) || scope->failed) {
       return fail("CANCELLED");
     }
+    if (!result.warning.empty()) {
+      params.error_message_add(NodeWarningType::Warning, result.warning);
+    }
     params.set_output("Value"_ustr, result.data[0]);
     params.set_output("Vector"_ustr, float3(result.data[1], result.data[2], result.data[3]));
     params.set_output("Geometry"_ustr, std::move(geometry));
@@ -673,6 +679,9 @@ static void execute(GeoNodeExecParams params)
     return fail(error);
   }
 
+  if (!result.warning.empty()) {
+    params.error_message_add(NodeWarningType::Warning, result.warning);
+  }
   /* The output layout and mask come only from the host. All writers target a private
    * candidate so a later column failure cannot publish an earlier column or position. */
   GeometrySet candidate = geometry;

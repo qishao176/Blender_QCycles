@@ -162,6 +162,8 @@ struct Reply {
   uint32_t stride, format, access, status;
   uint64_t compilations;
   char package[64];
+  /* On Ok, "WARNING " followed by a printable ASCII message reports a recoverable
+   * condition. The complete output contract still applies. */
   char diagnostic[256];
 };
 static_assert(sizeof(Header) == 32 && sizeof(Task) == 65808 && offsetof(Task, source) == 272 &&

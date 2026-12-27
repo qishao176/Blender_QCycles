@@ -2155,25 +2155,35 @@ std::string node_editor_label(const bNodeTree &ntree, const bNode &node)
 }
 
 /* Evaluation can run off the main thread. Translate only when drawing the tooltip.
- * A diagnostic from the worker is opaque text, never a translation or format string. */
-static std::string qx_warning_tooltip(const std::string &message)
+ * Resolve literal diagnostics only in the originating package's own vocabulary. */
+static std::string qx_warning_tooltip(const std::string &message, const std::string &context)
 {
   const size_t split = message.find(' ');
   if (split != std::string::npos) {
     const std::string code = message.substr(0, split);
-    if (ELEM(StringRef(code), "INVALID_PROGRAM", "COMPUTATION_FAILED", "WORKER_EXIT")) {
+    if (code == "WARNING" || code == "COMPUTATION_FAILED") {
+      const size_t suffix = message.find(" code=", split + 1);
+      const std::string detail = message.substr(split + 1, suffix - (split + 1));
+      const std::string prefix = code == "WARNING" ? "" :
+                                                    std::string(CTX_TIP_("QX", code.c_str())) + " ";
+      return prefix + CTX_TIP_(context.c_str(), detail.c_str()) +
+             (suffix == std::string::npos ? "" : message.substr(suffix));
+    }
+    if (ELEM(StringRef(code), "INVALID_PROGRAM", "WORKER_EXIT")) {
       return CTX_TIP_("QX", code.c_str()) + message.substr(split);
     }
   }
   return CTX_TIP_("QX", message.c_str());
 }
 
-static std::string node_errors_tooltip_fn(const Span<nodes::NodeWarning> warnings, const bool qx)
+static std::string node_errors_tooltip_fn(const Span<nodes::NodeWarning> warnings,
+                                          const std::string &context)
 {
   std::string complete_string;
 
   for (const nodes::NodeWarning &warning : warnings.drop_back(1)) {
-    complete_string += qx ? qx_warning_tooltip(warning.message) : warning.message;
+    complete_string += context.empty() ? warning.message :
+                                         qx_warning_tooltip(warning.message, context);
     /* Adding the period is not ideal for multi-line messages, but it is consistent
      * with other tooltip implementations in Blender, so it is added here. */
     complete_string += '.';
@@ -2181,7 +2191,8 @@ static std::string node_errors_tooltip_fn(const Span<nodes::NodeWarning> warning
   }
 
   /* Let the tooltip system automatically add the last period. */
-  complete_string += qx ? qx_warning_tooltip(warnings.last().message) : warnings.last().message;
+  complete_string += context.empty() ? warnings.last().message :
+                                       qx_warning_tooltip(warnings.last().message, context);
 
   return complete_string;
 }
@@ -2246,10 +2257,16 @@ static void node_add_error_message_button(const TreeDrawContext &tree_draw_ctx,
 
     ui::Button *but = add_error_message_button(
         block, rect, nodes::node_warning_type_icon(display_type), icon_offset);
-    const bool qx = is_qx_extension(node) || STREQ(node.idname, "CompositorNodeQXCurvePosition");
+    std::string context;
+    if (is_qx_extension(node)) {
+      context = "QX.Diagnostic." + nodes::qx::binding(node, "qx_package");
+    }
+    else if (STREQ(node.idname, "CompositorNodeQXCurvePosition")) {
+      context = "QX";
+    }
     button_func_quick_tooltip_set(
-        but, [warnings = Array<nodes::NodeWarning>(warnings), qx](const ui::Button * /*but*/) {
-          return node_errors_tooltip_fn(warnings, qx);
+        but, [warnings = Array<nodes::NodeWarning>(warnings), context](const ui::Button * /*but*/) {
+          return node_errors_tooltip_fn(warnings, context);
         });
     return;
   }

@@ -363,6 +363,9 @@ class ExternalOperation : public NodeOperation {
     if (auto error = qx::run(package, batch, lease_, result); !error.empty()) {
       return error;
     }
+    if (!result.warning.empty()) {
+      add_warning(NodeWarningType::Warning, result.warning);
+    }
     readbacks.clear();
     if (!qx::current(package, result.epoch) || context().is_canceled()) {
       return "CANCELLED";
@@ -691,6 +694,9 @@ class ExternalOperation : public NodeOperation {
     }
     if (!qx::current(package, result.epoch) || context().is_canceled()) {
       return fail("CANCELLED");
+    }
+    if (!result.warning.empty()) {
+      add_warning(NodeWarningType::Warning, result.warning);
     }
     if (batch.single_color) {
       output.allocate_single_value();

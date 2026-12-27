@@ -138,6 +138,7 @@ struct ResourceLease;
 struct Candidate {
   std::shared_ptr<ResourceLease> resources;
   std::unique_ptr<float[]> data;
+  std::string warning;
   uint64_t epoch = 0;
 };
 std::string run(const Module &module, const Batch &batch, Reservation &lease, Candidate &output);

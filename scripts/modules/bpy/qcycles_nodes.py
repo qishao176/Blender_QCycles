@@ -13,7 +13,7 @@ PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
-                      "node_trust_v1"})
+                      "node_trust_v1", "worker_warning_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -102,9 +102,18 @@ def _translations(data, key, tagline):
     context = "QX." + key
     for language, entries in catalog.items():
         _check(re.fullmatch(r"[a-z]{2,3}(_[A-Za-z0-9]{2,8}){0,2}", language), "translation locale")
-        _check(isinstance(entries, dict) and entries.keys() <= labels and all(map(_label, entries.values())),
-               "unknown or invalid translated label")
-        messages = {(context, label): value for label, value in entries.items()}
+        _check(isinstance(entries, dict), "translation entries")
+        messages = {}
+        for label, value in entries.items():
+            if label.startswith("diagnostic:") and label not in labels:
+                source = label.removeprefix("diagnostic:")
+                _check(bool(re.fullmatch(r"[ -~]{1,255}", source)) and source == source.strip()
+                       and isinstance(value, str) and value.isprintable() and 0 < len(value.encode()) <= 255,
+                       "invalid diagnostic translation")
+                messages["QX.Diagnostic." + key, source] = value
+            else:
+                _check(label in labels and _label(value), "unknown or invalid translated label")
+                messages[context, label] = value
         # A user rename must not match another effect's translated title.
         for node in data["nodes"]:
             if node["label"] in entries:
