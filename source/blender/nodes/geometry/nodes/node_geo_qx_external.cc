@@ -44,11 +44,12 @@ static void declare(NodeDeclarationBuilder &b)
         .description("Comma-separated columns, e.g. f@weight, v@flow, rf@weight")
         .available(!detail);
     b.add_input<decl::Geometry>("Reference"_ustr)
+        .no_muted_links()
         .description("Read-only mesh with the same element count on this domain")
         .available(!detail);
     if (detail) {
-      b.add_output<decl::Float>("Value"_ustr);
-      b.add_output<decl::Vector>("Vector"_ustr);
+      b.add_output<decl::Float>("Value"_ustr).no_muted_links();
+      b.add_output<decl::Vector>("Vector"_ustr).no_muted_links();
     }
   }
 }

@@ -36,18 +36,32 @@ static void declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Color>("Image"_ustr)
       .structure_type(StructureType::Dynamic)
       .align_with_previous();
-  b.add_input<decl::Float>("Factor"_ustr).default_value(1.0f);
-  b.add_input<decl::Float>("X"_ustr).subtype(PROP_PIXEL).min(-10000.0f).max(10000.0f);
-  b.add_input<decl::Float>("Y"_ustr).subtype(PROP_PIXEL).min(-10000.0f).max(10000.0f);
+  /* Only Image can feed the output when muted, even if only a guide is linked. */
+  b.add_input<decl::Float>("Factor"_ustr).default_value(1.0f).no_muted_links();
+  b.add_input<decl::Float>("X"_ustr)
+      .subtype(PROP_PIXEL)
+      .min(-10000.0f)
+      .max(10000.0f)
+      .no_muted_links();
+  b.add_input<decl::Float>("Y"_ustr)
+      .subtype(PROP_PIXEL)
+      .min(-10000.0f)
+      .max(10000.0f)
+      .no_muted_links();
   b.add_input<decl::Color>("Overlay"_ustr)
       .default_value({0.0f, 0.0f, 0.0f, 0.0f})
-      .structure_type(StructureType::Dynamic);
-  b.add_input<decl::Float>("Mask"_ustr).default_value(1.0f).structure_type(StructureType::Dynamic);
+      .structure_type(StructureType::Dynamic)
+      .no_muted_links();
+  b.add_input<decl::Float>("Mask"_ustr)
+      .default_value(1.0f)
+      .structure_type(StructureType::Dynamic)
+      .no_muted_links();
   b.add_input<decl::Float>("Value"_ustr)
       .default_value(1.0f)
-      .structure_type(StructureType::Dynamic);
-  b.add_input<decl::Vector>("Vector"_ustr).structure_type(StructureType::Dynamic);
-  b.add_input<decl::Float>("Depth"_ustr).structure_type(StructureType::Dynamic);
+      .structure_type(StructureType::Dynamic)
+      .no_muted_links();
+  b.add_input<decl::Vector>("Vector"_ustr).structure_type(StructureType::Dynamic).no_muted_links();
+  b.add_input<decl::Float>("Depth"_ustr).structure_type(StructureType::Dynamic).no_muted_links();
 }
 
 static void update(bNodeTree *tree, bNode *node)

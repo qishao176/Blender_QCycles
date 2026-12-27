@@ -11,7 +11,7 @@ import sys
 
 PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
-                      "worker_children_v1", "worker_memory_v1"})
+                      "worker_children_v1", "worker_memory_v1", "optional_timeout_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -110,9 +110,9 @@ def register_node_module(owner, filename):
     descriptor = (root / "nodes.json").resolve(strict=True)
     _check(descriptor.parent == root and descriptor.stat().st_size <= 32768, "invalid manifest")
     data = json.loads(descriptor.read_text("utf8"), object_pairs_hook=_unique)
-    optional = {"menu_label", "translations", "max_children", "worker_memory_mb"}
+    optional = {"menu_label", "translations", "max_children", "worker_memory_mb", "timeout_ms"}
     _check(set(data) - optional == {"id", "version", "protocol", "platform", "worker",
-                                    "dependencies", "nodes", "timeout_ms", "budget_mb"}, "descriptor fields")
+                                    "dependencies", "nodes", "budget_mb"}, "descriptor fields")
     _check(type(data["protocol"]) is int and data["protocol"] == PROTOCOL, "UNSUPPORTED_PROTOCOL")
     _check(sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
            and data["platform"] == "windows-x64", "UNSUPPORTED_PLATFORM")
@@ -136,7 +136,9 @@ def register_node_module(owner, filename):
     _check(type(memory) is int and 1 <= memory <= 0x7fffffff, "invalid worker_memory_mb")
     children = data.get("max_children", 0)
     _check(type(children) is int and 0 <= children <= 8, "invalid max_children")
-    _check(type(data["timeout_ms"]) is int and type(data["budget_mb"]) is int, "limits")
+    timeout = data.setdefault("timeout_ms", 0)
+    _check(type(timeout) is int and 0 <= timeout <= 0x7fffffff, "invalid timeout_ms")
+    _check(type(data["budget_mb"]) is int, "limits")
     _check(isinstance(data["nodes"], list) and 1 <= len(data["nodes"]) <= 64, "nodes")
     data.setdefault("menu_label", _package_name(root, ident))
     _check(_label(data["menu_label"]), "package menu label")

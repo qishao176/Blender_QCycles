@@ -250,9 +250,9 @@ bool install(std::string key,
 #ifndef _WIN32
   return false;
 #else
-  if (key.empty() || key.size() >= 64 || wide(executable).empty() || timeout_ms < 100 ||
-      timeout_ms > 5000 || budget_mb < 1 || budget_mb > 512 || effects.empty() ||
-      effects.size() > 64 || max_children < 0 || max_children > 8 || worker_memory_mb < 1 ||
+  if (key.empty() || key.size() >= 64 || wide(executable).empty() || timeout_ms < 0 ||
+      budget_mb < 1 || budget_mb > 512 || effects.empty() || effects.size() > 64 ||
+      max_children < 0 || max_children > 8 || worker_memory_mb < 1 ||
       uint64_t(worker_memory_mb) > (SIZE_MAX >> 20))
   {
     return false;
@@ -690,7 +690,10 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
 #ifndef _WIN32
   return "UNSUPPORTED_PLATFORM";
 #else
-  const auto end = Clock::now() + std::chrono::milliseconds(p->timeout);
+  /* A package may opt into one deadline for queueing, startup, execution and fallback.
+   * Without one, keep polling for cancellation and process exit just as before. */
+  const auto end = p->timeout ? Clock::now() + std::chrono::milliseconds(p->timeout) :
+                                Clock::time_point::max();
   const uint64_t epoch = p->epoch;
   std::unique_lock lock(p->lane, std::defer_lock);
   while (!lock.try_lock_for(std::chrono::milliseconds(10))) {
@@ -772,10 +775,17 @@ static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTre
   tree.ensure_topology_cache();
   const auto bridge = tree.type == NTREE_COMPOSIT ? "CompositorNodeQXExternal"_ustr :
                                                    "GeometryNodeQXExternal"_ustr;
-  flags.external |= !tree.nodes_by_type(bridge).is_empty();
+  /* Blender routes muted nodes through their internal links without executing the worker.
+   * A bypassed extension must not block native operations such as applying a modifier. */
+  for (const bNode *node : tree.nodes_by_type(bridge)) {
+    if (!node->is_muted()) {
+      flags.external = true;
+      break;
+    }
+  }
   flags.stateful |= !tree.nodes_by_type("GeometryNodeSimulationOutput"_ustr).is_empty();
   for (const bNode *node : tree.group_nodes()) {
-    if (node->id) {
+    if (node->id && !node->is_muted()) {
       inspect(*reinterpret_cast<const bNodeTree *>(node->id), flags, visited);
     }
   }
