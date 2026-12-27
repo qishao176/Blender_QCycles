@@ -26,7 +26,6 @@
 #    include "kernel/integrator/init_from_bake.h"
 #    include "kernel/integrator/megakernel.h"
 #    include "kernel/integrator/photon_caustics.h"
-#    include "kernel/integrator/vcm_emit.h"
 
 #    include "kernel/film/adaptive_sampling.h"
 #    include "kernel/film/cryptomatte_passes.h"
@@ -80,22 +79,6 @@ CCL_NAMESPACE_BEGIN
     (void)render_buffer; \
     KERNEL_INVOKE(name, kg, state, render_buffer); \
   }
-
-void KERNEL_FUNCTION_FULL_NAME(integrator_vcm_emit)(const ThreadKernelGlobalsCPU *kg,
-                                                   IntegratorStateCPU *state,
-                                                   const VCMLaunch *launch,
-                                                   uint lane)
-{
-#ifdef KERNEL_STUB
-  STUB_ASSERT(KERNEL_ARCH, integrator_vcm_emit);
-  (void)kg;
-  (void)state;
-  (void)launch;
-  (void)lane;
-#else
-  integrator_vcm_emit(kg, state, launch->batch, lane, launch->paths, launch->vertices);
-#endif
-}
 
 DEFINE_INTEGRATOR_INIT_KERNEL(init_from_camera)
 DEFINE_INTEGRATOR_INIT_KERNEL(init_from_bake)

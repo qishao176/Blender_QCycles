@@ -47,7 +47,6 @@ def diff(a, b):
 
 def setup(s, lamps, photon=False):
     c = s.cycles
-    c.integrator_method = 'PATH_TRACING'
     c.caustics_method = 'PHOTON' if photon else 'LIGHT_TRACING'
     c.seed = 41
     c.use_auto_tile = c.use_gpu_guiding = c.use_photon_cache = False

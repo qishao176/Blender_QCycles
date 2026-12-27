@@ -51,7 +51,6 @@ void select_lpe_viewport(void *space, const string &name, const bool overlay, co
   const std::lock_guard lock(sessions_mutex);
   for (const auto &[engine, owner] : sessions) {
     if (owner->b_v3d != space || !owner->session || !owner->scene || owner->background) continue;
-    if (owner->viewport_uses_vcm) continue;
     owner->viewport_pass_status = status;
     Film &film = *owner->scene->film;
     const string previous = film.get_lpe_display_output();
@@ -98,7 +97,7 @@ int update_lpe_sessions(blender::bNodeTree &tree)
   bool needs_sampling = false;
   for (const auto &[engine, owner] : sessions) {
     if (!owner->session || !owner->sync || owner->background ||
-        owner->sync->lpe_synced_tree != tree.id.session_uid || owner->viewport_uses_vcm)
+        owner->sync->lpe_synced_tree != tree.id.session_uid)
       continue;
     /* Compile RNA on the main thread, then publish immutable image plans. Do not
      * wait for scene/buffer locks here: a render batch can be waiting for the

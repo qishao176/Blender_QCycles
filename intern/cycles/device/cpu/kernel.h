@@ -12,7 +12,6 @@ CCL_NAMESPACE_BEGIN
 struct ThreadKernelGlobalsCPU;
 struct KernelFilmConvert;
 struct IntegratorStateCPU;
-struct VCMLaunch;
 struct TileInfo;
 
 class CPUKernels {
@@ -34,8 +33,6 @@ class CPUKernels {
                                  const uint photon_index,
                                  const uint iteration)>;
 
-  CPUKernelFunction<void (*)(const ThreadKernelGlobalsCPU *, IntegratorStateCPU *,
-                             const VCMLaunch *, uint)> integrator_vcm_emit;
   IntegratorInitFunction integrator_init_from_camera;
   IntegratorInitFunction integrator_init_from_bake;
   IntegratorShadeFunction integrator_megakernel;

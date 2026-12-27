@@ -22,32 +22,21 @@ from cycles_sparse_vc.schedule_render import check
 LADDERS = dict(photon=(132, 160, 256, 384, 640, 1024),
                guide=(4096, 8192, 16384, 24576, 40960),
                narrow=(160, 256, 384, 640), diagnostic=(8192, 16384, 32768),
-               vcm=(256, 1024, 4096, 16384), plain=(524288,), guide_off=(512,), control=(512,))
+               plain=(524288,), guide_off=(512,), control=(512,))
 
 
 def fixture(mode, out):
-    scene_mode = {'vcm': 'plain', 'diagnostic': 'plain', 'narrow': 'photon'}.get(mode, mode)
+    scene_mode = {'diagnostic': 'plain', 'narrow': 'photon'}.get(mode, mode)
     scene = render.setup('mirror', scene_mode, 96, compare_photons=True)
-    from cycles.engine import vcm_fallback_reason, vcm_lpe_outputs, use_vcm
     c = scene.cycles
     if mode == 'narrow':
         c.photon_caustics_radius = .0125
     c.pixel_filter_type = 'BOX'
     scene.render.use_persistent_data = False
-    if mode == 'vcm':
-        c.integrator_method = 'VCM'
-        c.vcm_paths_per_round = 96*96
-        bpy.context.view_layer.update()
-        print('ORTHO', vcm_fallback_reason(scene, bpy.context.view_layer), flush=True)
-        assert not use_vcm(scene, bpy.context.view_layer)
     camera = scene.camera.data
     camera.type = 'PERSP'
     camera.lens = camera.sensor_width*(2.6 + math.hypot(1.4, 1.3))/.84
     bpy.context.view_layer.update()
-    if mode == 'vcm':
-        layer = bpy.context.view_layer
-        print('PERSPECTIVE', vcm_fallback_reason(scene, layer), list(vcm_lpe_outputs(layer)), flush=True)
-        assert use_vcm(scene, layer)
     if mode in ('guide', 'guide_off'):
         _cycles.init(str(BASE / 'guide'), str(out), True)
     return scene
@@ -101,7 +90,7 @@ def run(args, custom_scene=None):
                 for spp in args.samples:
                     frame(f'image_{seed}_{spp}', seed, spp)
             return
-        assert 'LPE_Source' in passes and ('LPE_Rare' in passes) == (mode != 'vcm')
+        assert 'LPE_Source' in passes and 'LPE_Rare' in passes
         seeds = [211, 353] if mode == 'plain' else args.seeds
         frozen = None
         for seed in seeds:

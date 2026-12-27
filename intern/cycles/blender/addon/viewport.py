@@ -160,9 +160,8 @@ def display_update(self, context):
 
 def sync_viewer(context):
     """Auto-select on Viewer activation/reconnection; allow later manual choices."""
-    from .engine import use_vcm
     space = context.space_data
-    if not space or space.type != 'VIEW_3D' or use_vcm(context.scene, context.view_layer):
+    if not space or space.type != 'VIEW_3D':
         return
     settings = space.shading.cycles
     tree = context.view_layer.lpe_node_tree

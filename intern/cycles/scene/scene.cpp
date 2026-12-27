@@ -1263,7 +1263,7 @@ void Scene::update_kernel_features()
       kernel_features |= KERNEL_FEATURE_PHOTON_CAUSTICS;
     }
   }
-  else if (!dscene.use_vcm && device->info.has_mnee() && has_caustics_caster &&
+  else if (device->info.has_mnee() && has_caustics_caster &&
            has_caustics_receiver && has_caustics_light)
   {
     dscene.data.integrator.use_caustics = true;

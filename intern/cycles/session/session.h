@@ -63,8 +63,6 @@ class SessionParams {
 
   bool use_profiling;
 
-  /* Zero paths selects the ordinary Cycles integrator. */
-  int vcm_paths = 0;
   bool use_auto_tile;
   bool use_photon_cache;
   bool photon_denoise = false;
@@ -117,7 +115,6 @@ class SessionParams {
      * that can be handled by an existing Session are omitted. */
     return !(device == params.device && headless == params.headless &&
              background == params.background && pixel_size == params.pixel_size &&
-             vcm_paths == params.vcm_paths &&
              threads == params.threads && use_profiling == params.use_profiling &&
              use_auto_tile == params.use_auto_tile && tile_size == params.tile_size &&
              photon_denoise == params.photon_denoise &&

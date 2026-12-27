@@ -29,7 +29,6 @@ set(SRC
   pass_accessor_cpu.cpp
   pass_accessor_gpu.cpp
   path_trace_display.cpp
-  path_trace_vcm.cpp
   path_trace_tile.cpp
   path_trace_work.cpp
   path_trace_work_cpu.cpp
@@ -52,8 +51,6 @@ set(SRC_HEADERS
   guiding.h
   photon_guiding.h
   photon_spectrum.h
-  vcm_merge_round.h
-  vcm_surface_map.h
   path_trace.h
   tile.h
   pass_accessor.h

@@ -1018,9 +1018,8 @@ LPESecondPhase lpe_second_phase(const blender::Scene &scene,
   const bool tiled = RNA_boolean_get(&cycles, "use_auto_tile");
   const int method = RNA_enum_get(&cycles, "caustics_method");
   const bool independent = method == 1 && RNA_boolean_get(&cycles, "use_photon_denoising");
-  if (RNA_enum_get(&cycles, "integrator_method") != 0 ||
-      (!independent && (BlenderSync::use_dlss_render(scene, layer) ||
-                        (!tiled && RNA_enum_get(&cycles, "photon_cache_order") == 2))))
+  if (!independent && (BlenderSync::use_dlss_render(scene, layer) ||
+                       (!tiled && RNA_enum_get(&cycles, "photon_cache_order") == 2)))
     return LPESecondPhase::None;
   /* LT has a separate dispatch even when its round budget follows camera spp. */
   if (method == 2)

@@ -6,15 +6,12 @@
 #include "kernel/film/deep_physical.h"
 #include "integrator/photon_guiding.h"
 #include "integrator/photon_spectrum.h"
-#include "integrator/vcm_merge_round.h"
-#include "kernel/integrator/vcm_types.h"
 
 #include <limits>
 #include <cstdlib>
 #include <new>
 
 #include "device/cpu/kernel.h"
-#include "kernel/device/cpu/vcm_connect.h"
 #include "device/device.h"
 
 #ifdef WITH_CYCLES_DEBUG
@@ -86,44 +83,6 @@ void PathTraceWorkCPU::deinit_execution()
 {
   device_->release_cpu_kernel_thread_globals();
   kernel_thread_globals_ = nullptr;
-}
-
-bool PathTraceWorkCPU::vcm_emit_batch(const VCMBatch &batch,
-                                      const uint count,
-                                      VCMLightPath *paths,
-                                      VCMVertex *vertices)
-{
-  VCMLaunch launch = {batch, paths, vertices};
-  tbb::task_arena arena = local_tbb_arena_create(device_);
-  arena.execute([&] {
-    parallel_for(0u, count, [&](uint i) {
-      ThreadKernelGlobalsCPU *kg = kernel_thread_globals_get(*kernel_thread_globals_);
-      IntegratorStateCPU state = {};
-      kernels_.integrator_vcm_emit(kg, &state, &launch, i);
-    });
-  });
-  return !is_cancel_requested() && !device_->have_error();
-}
-
-bool PathTraceWorkCPU::vcm_connect_batch(const VCMBatch &batch,
-                                         const uint count,
-                                         const VCMLightPath *paths,
-                                         const VCMVertex *vertices,
-                                         const VCMMergeRound *merging,
-                                         VCMConnectionResult *results)
-{
-  tbb::task_arena arena = local_tbb_arena_create(device_);
-  arena.execute([&] {
-    parallel_for(0u, count, [&](uint i) {
-      if (!is_cancel_requested()) {
-        const VCMVertex *prefix = merging ? merging->prefix(paths[i].index) :
-                                           vertices + size_t(i) * batch.max_depth;
-        vcm_connect_cpu(kernel_thread_globals_get(*kernel_thread_globals_),
-                        batch, paths[i], prefix, merging, results[i]);
-      }
-    });
-  });
-  return !is_cancel_requested() && !device_->have_error();
 }
 
 void PathTraceWorkCPU::free_photon_detector_map()

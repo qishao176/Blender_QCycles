@@ -14,8 +14,6 @@ struct UserDef;
 
 CCL_NAMESPACE_BEGIN
 
-const char *blender_vcm_fallback_reason(blender::Scene &scene);
-bool blender_scene_uses_vcm(blender::Scene &scene);
 bool blender_caustics_events_enabled(blender::PointerRNA &cycles);
 
 /* Get number of threads to use for rendering. */

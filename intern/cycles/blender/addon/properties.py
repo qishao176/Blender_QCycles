@@ -518,21 +518,6 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         default='CPU',
         update=update_render_passes,
     )
-    integrator_method: EnumProperty(
-        description="QCycles: Choose the path integration algorithm",
-        name="Integrator",
-        items=(
-            ('PATH_TRACING', "Path Tracing", "Use the Cycles unidirectional path tracer"),
-            ('VCM', "Vertex Connection and Merging (VCM)", "QCycles: Connect and merge light and camera paths"),
-        ),
-        default='PATH_TRACING',
-        update=update_render_passes,
-    )
-    vcm_paths_per_round: IntProperty(
-        name="Light Paths per Round",
-        description="QCycles: Light paths per round across all emission devices, each paired with a camera path",
-        min=1, max=4194304, soft_max=262144, default=65536,
-    )
     shading_system: BoolProperty(
         name="Open Shading Language",
         description="Use Open Shading Language",

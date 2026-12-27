@@ -25,14 +25,6 @@ enum ComputeDevice {
   COMPUTE_DEVICE_NUM
 };
 
-bool blender_scene_uses_vcm(blender::Scene &scene)
-{
-  blender::PointerRNA ptr = RNA_id_pointer_create(&scene.id);
-  blender::PointerRNA cycles = RNA_pointer_get(&ptr, "cycles");
-  return get_enum_identifier(cycles, "integrator_method") == "VCM" &&
-         !blender_vcm_fallback_reason(scene);
-}
-
 bool blender_caustics_events_enabled(blender::PointerRNA &cycles)
 {
   return get_boolean(cycles, "caustics_reflective") || get_boolean(cycles, "caustics_refractive");
@@ -130,15 +122,11 @@ DeviceInfo blender_device_info(blender::UserDef &b_preferences,
   vector<DeviceInfo> light_devices;
   const uint override_mask = BlenderSession::device_override;
   const bool light_tracing = !preview &&
-                             get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING" &&
                              get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
                              blender_caustics_events_enabled(cscene);
   const bool gpu_requested = override_mask == DEVICE_MASK_ALL ?
                                  get_enum_identifier(cscene, "device") == "GPU" :
                                  (override_mask & ~DEVICE_MASK_CPU) != 0;
-  if (!preview && gpu_requested && blender_scene_uses_vcm(b_scene)) {
-    return Device::dummy_device("VCM requires CPU rendering. Select CPU or Path Tracing.");
-  }
   if (compute_device != COMPUTE_DEVICE_CPU) {
     /* Query GPU devices with matching types. */
     uint mask = DEVICE_MASK_CPU;

@@ -21,7 +21,6 @@ X, Y = (-.035, .025, .055), (-.05, .05)
 
 def fixture(args):
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    from cycles.engine import use_vcm, vcm_fallback_reason
     scene = bpy.context.scene
     scene.render.engine = 'CYCLES'
     scene.render.resolution_x = scene.render.resolution_y = SIZE
@@ -92,19 +91,8 @@ def fixture(args):
         else:
             b = render.select(tree, obj, 'Glossy', direct)
         render.connect(tree, output, name, render.select(tree, receiver, 'Diffuse', b))
-    # Check both radii through the evaluated Blender scene. A fallback must
-    # never be measured as VCM. Restore the requested lamp and integrator.
-    c.integrator_method = 'VCM'
-    for radius in (0., .01):
-        lamp.data.shadow_soft_size = radius
-        bpy.context.view_layer.update()
-        print('PRECHECK', radius, use_vcm(scene, layer), vcm_fallback_reason(scene, layer), flush=True)
-        assert use_vcm(scene, layer) == (radius == 0)
     lamp.data.shadow_soft_size = args.radius
-    c.integrator_method = 'VCM' if args.mode == 'vcm' else 'PATH_TRACING'
-    c.vcm_paths_per_round = SIZE**2
     bpy.context.view_layer.update()
-    assert use_vcm(scene, layer) == (args.mode == 'vcm')
     print('FIXTURE', args.case, args.mode, lamp.data.shadow_soft_size, cam.lens, flush=True)
     return scene
 
@@ -112,13 +100,13 @@ def fixture(args):
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('case', choices=['plate', 'mirror'])
-    p.add_argument('mode', choices=['pt', 'photon', 'vcm'])
+    p.add_argument('mode', choices=['pt', 'photon'])
     p.add_argument('--radius', type=float, default=0)
     p.add_argument('--seeds', type=int, nargs='+', default=SEEDS)
     p.add_argument('--samples', type=int, nargs='+', required=True)
     p.add_argument('--output', type=Path, required=True)
     args = p.parse_args(sys.argv[sys.argv.index('--')+1:])
-    assert args.radius >= 0 and (not args.radius or args.mode != 'vcm')
+    assert args.radius >= 0
     args.output.mkdir(parents=True, exist_ok=False)
     scene = fixture(args)
     (args.output / 'config.json').write_text(json.dumps(vars(args), default=str, indent=2))

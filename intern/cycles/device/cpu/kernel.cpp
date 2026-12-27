@@ -17,7 +17,6 @@ CCL_NAMESPACE_BEGIN
 
 CPUKernels::CPUKernels()
     : /* Integrator. */
-      REGISTER_KERNEL(integrator_vcm_emit),
       REGISTER_KERNEL(integrator_init_from_camera),
       REGISTER_KERNEL(integrator_init_from_bake),
       REGISTER_KERNEL(integrator_megakernel),

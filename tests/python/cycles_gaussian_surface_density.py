@@ -384,7 +384,7 @@ def measure(args, case, name, *, save=False, reference=False, extra_transmission
                           else scene.cycles.photon_caustics_radius),
         'neighbors': scene.cycles.gaussian_surface_neighbors if gaussian else None,
         'frame': scene.frame_current,
-        'method': ('PT' if reference else 'VCM' if name == 'vcm' else
+        'method': ('PT' if reference else
                    METHOD if gaussian else scene.cycles.caustics_method),
         'footprint': scene.cycles.photon_caustics_footprint,
         'file': scene.render.filepath, 'rendered': True, 'passes': {k: stats(v) for k, v in p.items()},
@@ -434,7 +434,7 @@ def measure(args, case, name, *, save=False, reference=False, extra_transmission
         for key, value in p.items():
             # Bounded gather can select different candidates when parallel hash
             # insertion order differs. Its test compares the integrated estimator.
-            if name in {'limited', 'lt', 'fg', 'vcm'}:
+            if name in {'limited', 'lt', 'fg'}:
                 if key in {'Caustics', 'Combined'} and integrate(old[key]) > 1e-5:
                     assert abs(integrate(value) / integrate(old[key]) - 1.0) < .04, key
             else:
@@ -488,25 +488,12 @@ def check_channels(p, case, *, diagnostics=True):
 
 def run_regression(args):
     case = 'J'
-    for name in ('pt', 'fixed', 'ellipse', 'limited', 'guide', 'lt', 'fg', 'vcm_fallback', 'vcm'):
-        if name == 'vcm' and args.device != 'CPU':
-            continue  # Native VCM requires CPU on this branch.
+    for name in ('pt', 'fixed', 'ellipse', 'limited', 'guide', 'lt', 'fg'):
         if name in {'lt', 'fg'} and args.device == 'CPU':
             continue
         method = 'PT' if name == 'pt' else 'LIGHT_TRACING' if name in {'lt', 'fg'} else 'PHOTON'
-        scene, _, _, _ = fixture(args, case, method, with_lpe=not name.startswith('vcm'))
+        scene, _, _, _ = fixture(args, case, method, with_lpe=True)
         c = scene.cycles
-        if name.startswith('vcm'):
-            from cycles.engine import use_vcm, vcm_fallback_reason
-            if name == 'vcm':
-                scene.objects['Key'].data.shadow_soft_size = 0
-                c.samples = min(16, args.samples)
-            c.integrator_method = 'VCM'
-            c.vcm_paths_per_round = min(16384, args.photons)
-            bpy.context.view_layer.update()
-            actual_vcm = use_vcm(scene, bpy.context.view_layer)
-            assert actual_vcm == (name == 'vcm'), vcm_fallback_reason(scene, bpy.context.view_layer)
-            print('VCM_NATIVE', name, actual_vcm, flush=True)
         if name in {'lt', 'fg'}:
             c.light_tracing_reflections = name == 'fg'
             c.light_tracing_paths = args.photons
@@ -529,7 +516,7 @@ def run_regression(args):
             np.testing.assert_allclose(p['LPE_KeyTotal'], p['Combined'], atol=5e-6, rtol=6e-5)
             assert p['Caustics'].max() > 0
             assert p['LPE_Key'].max() == p['lg_Key_Photon'].max() == 0
-        elif name not in {'pt', 'vcm', 'vcm_fallback'}:
+        elif name != 'pt':
             check_channels(p, case, diagnostics=False)
 
 

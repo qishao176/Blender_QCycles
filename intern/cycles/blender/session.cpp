@@ -378,7 +378,6 @@ void BlenderSession::create_session()
 
   /* create session */
   session = make_unique<Session>(session_params, scene_params);
-  viewport_uses_vcm = session_params.vcm_paths != 0;
   if (!full_buffer_state_) {
     full_buffer_state_ = std::make_shared<FullBufferState>();
   }
@@ -386,15 +385,6 @@ void BlenderSession::create_session()
   session->progress.set_update_callback([this] { tag_redraw(); });
   session->progress.set_cancel_callback([this] { test_cancel(); });
   session->set_pause(view_paused);
-  blender::PointerRNA scene_ptr = RNA_id_pointer_create(&b_scene->id);
-  blender::PointerRNA cycles = RNA_pointer_get(&scene_ptr, "cycles");
-  if (get_enum_identifier(cycles, "integrator_method") == "VCM") {
-    if (const char *reason = blender_vcm_fallback_reason(*b_scene)) {
-      const string message = string("Rendering with Cycles Path Tracing: ") + reason;
-      LOG_INFO << message;
-      session->progress.set_warning(message);
-    }
-  }
 
   /* create scene */
   scene = session->scene.get();
@@ -563,13 +553,6 @@ void BlenderSession::stamp_view_layer_metadata(Scene *scene, const string &view_
   /* Configured number of samples for the view layer. */
   BKE_render_result_stamp_data(
       b_rr, (prefix + "samples").c_str(), to_string(session->params.samples).c_str());
-
-  if (session->params.vcm_paths && !(b_scene->r.scemode & blender::R_MULTIVIEW)) {
-    /* Every map contributes to the entire view, including render borders. */
-    BKE_render_result_stamp_data(b_rr,
-                                 (prefix + "vcm_completed_rounds").c_str(),
-                                 to_string(session->progress.get_current_sample()).c_str());
-  }
 
   /* Store ranged samples information. */
   /* TODO(sergey): Need to bring this information back. */
@@ -1784,7 +1767,7 @@ void BlenderSession::update_status_progress()
   if (background && !substatus.empty()) {
     status += " | " + substatus;
   }
-  if (!background && !viewport_pass_status.empty() && !viewport_uses_vcm) {
+  if (!background && !viewport_pass_status.empty()) {
     status += " | " + viewport_pass_status;
   }
 

@@ -104,9 +104,6 @@ PathTrace::PathTrace(Device *device,
     }
   });
 
-  if (const char *directory = getenv("CYCLES_VCM_CAPTURE")) {
-    vcm_capture_directory_ = directory;
-  }
   photon_test_replicas_ = photon_test_two_devices(device_->info);
   if (photon_test_replicas_) {
     path_trace_works_.emplace_back(PathTraceWork::create(path_trace_works_.front()->get_device(),
@@ -359,9 +356,7 @@ void PathTrace::render_pipeline(RenderWork render_work)
 
   init_render_buffers(render_work);
 
-  if (!vcm_paths_) {
-    rebalance(render_work);
-  }
+  rebalance(render_work);
   sync_deep_output_buffers();
 
   /* Initialize kernel execution after deep buffer sync so that CPU thread-local kernel globals
@@ -370,14 +365,6 @@ void PathTrace::render_pipeline(RenderWork render_work)
    * scoped so early returns unwind cleanly. */
   render_init_kernel_execution();
   SCOPED_DEFER(render_deinit_kernel_execution());
-
-  if (!vcm_paths_ && !vcm_capture_directory_.empty() && !vcm_capture_complete_ &&
-      render_work.path_trace.num_samples > 0) {
-    if (!render_vcm()) {
-      return;
-    }
-    vcm_capture_complete_ = true;
-  }
 
   /* Reset sample limit. */
   render_scheduler_.set_limit_samples_per_update(0);
@@ -444,19 +431,6 @@ void PathTrace::render_pipeline(RenderWork render_work)
         if (!collect(collect, s)) {
           return;
         }
-      }
-      render_scheduler_.report_path_trace_time(render_work, time_dt() - start, false);
-    }
-  }
-  else if (vcm_paths_) {
-    if (render_work.path_trace.num_samples) {
-      const double start = time_dt();
-      const uint first = render_work.path_trace.start_sample;
-      const uint count = render_work.path_trace.num_samples;
-      render_scheduler_.set_limit_samples_per_update(render_scheduler_.is_background() ? 16 : 1);
-      if (!render_vcm(first, count) ||
-          !write_vcm_tile(first + count - render_work.path_trace.sample_offset)) {
-        return;
       }
       render_scheduler_.report_path_trace_time(render_work, time_dt() - start, false);
     }
@@ -553,14 +527,7 @@ void PathTrace::render_pipeline(RenderWork render_work)
     guiding_update_structures();
   }
 
-  /* Pairs of independent global rounds estimate the noise. For sparse emission budgets
-   * wait for camera coverage before treating repeated black observations as convergence. */
-  const bool sufficient_vcm_coverage =
-      !vcm_paths_ || double(completed_buffer_samples_) * vcm_paths_ >=
-                         4.0 * device_scene_->data.cam.width * device_scene_->data.cam.height;
-  if (sufficient_vcm_coverage) {
-    adaptive_sample(render_work);
-  }
+  adaptive_sample(render_work);
   if (render_cancel_.is_requested) {
     return;
   }

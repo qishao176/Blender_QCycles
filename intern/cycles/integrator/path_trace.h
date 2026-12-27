@@ -106,7 +106,6 @@ class PathTrace {
   void set_progress(Progress *progress);
   PhotonViewportProbe get_photon_viewport_probe() const;
   void reset_light_tracing();
-  void reset_vcm(int paths, int rounds);
 
   /* NOTE: This is a blocking call. Meaning, it will not return until given number of samples are
    * rendered (or until rendering is requested to be canceled). */
@@ -274,18 +273,6 @@ class PathTrace {
   bool render_light_tracing(uint first, uint rounds, bool prepare = false);
   vector<float> projection_cache_;
   unique_ptr<ProjectionCache> projection_prepass_;
-
-  bool render_vcm(uint first_round = 0, uint round_count = 0);
-  bool write_vcm_tile(uint film_samples);
-  uint vcm_paths_ = 0;
-  uint vcm_rounds_ = 1;
-  vector<float3> vcm_film_;
-  vector<float3> vcm_adaptive_film_;
-  /* A completed round's per-emitter Gaussian and effective-sample mixing probability. */
-  vector<float4> vcm_point_targets_;
-  vector<float> vcm_point_fractions_;
-  string vcm_capture_directory_;
-  bool vcm_capture_complete_ = false;
 
   /* Initialize kernel execution on all integrator queues. */
   void render_init_kernel_execution();

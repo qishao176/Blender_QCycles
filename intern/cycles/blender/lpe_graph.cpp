@@ -1020,7 +1020,7 @@ std::vector<std::pair<string, bool>> lpe_viewport_catalog(const blender::bNodeTr
 }
 
 LPEGraph compile_lpe_graph(const blender::bNodeTree &tree, string &error, const bool preview,
-                          const string &preview_output, const bool vcm_sources_only)
+                          const string &preview_output)
 {
   Compiler compiler(tree, error);
   compiler.graph.program->viewport = preview;
@@ -1042,11 +1042,6 @@ LPEGraph compile_lpe_graph(const blender::bNodeTree &tree, string &error, const 
         continue;
       const string name = node == viewer ? "LPE Viewer" : "LPE_" + string(socket->name);
       if (!only_output.empty() && only_output != name) continue;
-      if (vcm_sources_only &&
-          (!lpe_is_light_source(upstream->owner_node()) ||
-           !STREQ(upstream->identifier, "Total Light"))) {
-        continue;
-      }
       if (!names.insert(name).second) {
         error = "Duplicate LPE output: " + name;
         break;
@@ -1086,7 +1081,7 @@ LPEGraph compile_lpe_graph(const blender::bNodeTree &tree, string &error, const 
   }
   /* Light Edit roots are collected after the explicit outputs, so a path that
    * is not wired to an Output still contributes its edit. */
-  if (!vcm_sources_only && error.empty())
+  if (error.empty())
     compiler.lower_edit_roots(root);
   compiler.graph.resident_expressions = int(compiler.graph.program->expressions.size());
   /* A Viewer is a temporary sampling root, even when the same upstream branch

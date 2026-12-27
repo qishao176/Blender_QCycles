@@ -22,7 +22,7 @@ scene = ctx.scene
 c = scene.cycles
 if radius_check:
     c.light_tracing_reflections = True
-assert c.integrator_method == 'PATH_TRACING' and c.caustics_method == 'LIGHT_TRACING'
+assert c.caustics_method == 'LIGHT_TRACING'
 prefs = ctx.preferences.addons["cycles"].preferences
 backend = 'CUDA' if '--cuda' in sys.argv else 'OPTIX'
 prefs.compute_device_type = backend

@@ -25,7 +25,6 @@ from bpy.app.translations import (
     pgettext_rpt as rpt_,
     pgettext_iface as iface_,
 )
-from .engine import use_vcm, vcm_fallback_reason, vcm_lpe_outputs
 from .translations import CONTEXT as photon_caustics_context
 
 
@@ -208,13 +207,12 @@ def show_denoise_active(context):
 def show_preview_dlss_active(context):
     cscene = context.scene.cycles
     return (cscene.use_preview_denoising and cscene.preview_denoiser == 'DLSS' and
-            has_dlss_gpu_devices(context) and not use_vcm(context.scene, context.view_layer))
+            has_dlss_gpu_devices(context))
 
 
 def final_dlss_active(scene):
     cscene = scene.cycles
     return (cscene.use_denoising and cscene.denoiser == 'DLSS' and
-            cscene.integrator_method == 'PATH_TRACING' and
             bpy.context.view_layer.cycles.use_denoising and not photon_caustics_uses_deep_output(scene))
 
 
@@ -315,9 +313,6 @@ class CYCLES_RENDER_PT_sampling_viewport_denoise(CyclesButtonsPanel, Panel):
         effective_preview_denoiser = get_effective_preview_denoiser(context, has_oidn_gpu)
 
         if effective_preview_denoiser == 'DLSS':
-            if use_vcm(scene, context.view_layer):
-                col.label(text="VCM viewport denoising requires OptiX or Open Image Denoise", icon='INFO')
-                return
             if has_dlss_gpu_devices(context):
                 if not cscene.dlss_progressive:
                     col.prop(cscene, "preview_denoising_upscale_quality", text="Upscale Mode")
@@ -333,10 +328,7 @@ class CYCLES_RENDER_PT_sampling_viewport_denoise(CyclesButtonsPanel, Panel):
                     ("7.5", "620"), icon='STATUS_INFO', translate=False)
             return
 
-        if use_vcm(scene, context.view_layer):
-            col.label(text="Denoising input: color")
-        else:
-            col.prop(cscene, "preview_denoising_input_passes", text="Passes")
+        col.prop(cscene, "preview_denoising_input_passes", text="Passes")
 
         if effective_preview_denoiser == 'OPENIMAGEDENOISE':
             col.prop(cscene, "preview_denoising_prefilter", text="Prefilter")
@@ -414,7 +406,7 @@ class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
         sub.active = show_denoise_active(context)
         sub.prop(cscene, "denoiser", text="Denoiser")
         if cscene.denoiser == 'DLSS':
-            if not has_dlss_gpu_devices(context) or use_vcm(scene, context.view_layer):
+            if not has_dlss_gpu_devices(context):
                 col.label(text="DLSS requires a supported NVIDIA GPU and path tracing", icon='ERROR')
                 return
             col.prop(cscene, "dlss_render_density", slider=True)
@@ -470,10 +462,7 @@ class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
                 col.label_multiline(text="Deep output and cropped renders use native resolution", icon='ERROR')
             return
 
-        if use_vcm(scene, context.view_layer):
-            col.label(text="Denoising input: color")
-        else:
-            col.prop(cscene, "denoising_input_passes", text="Passes")
+        col.prop(cscene, "denoising_input_passes", text="Passes")
         if cscene.denoiser == 'OPENIMAGEDENOISE':
             col.prop(cscene, "denoising_prefilter", text="Prefilter")
             col.prop(cscene, "denoising_quality", text="Quality")
@@ -516,7 +505,7 @@ class CYCLES_RENDER_PT_sampling_path_guiding(CyclesButtonsPanel, Panel):
     @classmethod
     def poll(cls, context):
         from . import engine
-        return not use_vcm(context.scene, context.view_layer) and use_cpu(context) and engine.with_path_guiding()
+        return use_cpu(context) and engine.with_path_guiding()
 
     def draw_header(self, context):
         scene = context.scene
@@ -601,15 +590,11 @@ class CYCLES_RENDER_PT_sampling_advanced(CyclesButtonsPanel, Panel):
         cscene = scene.cycles
 
         row = layout.row(align=True)
-        row.active = not use_vcm(scene, context.view_layer)
         row.prop(cscene, "sampling_pattern", text="Pattern")
 
         row = layout.row(align=True)
         row.prop(cscene, "seed")
         row.prop(cscene, "use_animated_seed", text="", icon='TIME')
-
-        if use_vcm(scene, context.view_layer):
-            return
 
         layout.separator()
 
@@ -775,40 +760,6 @@ class CYCLES_RENDER_PT_light_paths(CyclesButtonsPanel, Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
         layout.prop(context.scene.cycles, "use_far_origin_precision")
-
-
-class CYCLES_RENDER_PT_light_paths_integrator(CyclesButtonsPanel, Panel):
-    bl_label = "Integrator"
-    bl_parent_id = "CYCLES_RENDER_PT_light_paths"
-
-    @classmethod
-    def poll(cls, context):
-        # VCM is currently enabled through scene.cycles.integrator_method in Python.
-        return super().poll(context) and context.scene.cycles.integrator_method == 'VCM'
-
-    def draw(self, context):
-        cscene = context.scene.cycles
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        reason = vcm_fallback_reason(context.scene, context.view_layer)
-        if reason:
-            layout.label(text="Rendering with Cycles Path Tracing", icon='INFO')
-            layout.label(text=reason)
-            return
-        if cscene.device == 'GPU' and (get_device_type(context) != 'OPTIX' or
-                                       not backend_has_active_gpu(context)):
-            layout.label(text="Select an OptiX GPU in Preferences", icon='ERROR')
-        layout.prop(cscene, "vcm_paths_per_round")
-        if context.view_layer.lpe_node_tree:
-            layout.label(text="VCM LPE: connect Light or World Total Light directly to an output", icon='INFO')
-            for name, _, supported in vcm_lpe_outputs(context.view_layer):
-                if not supported:
-                    layout.label(text=rpt_("Unsupported VCM light paths: %s") % name,
-                                 translate=False, icon='ERROR')
-        layout.label(text="Final passes are listed under View Layer")
-        if context.scene.render.use_motion_blur and cscene.rolling_shutter_type != 'NONE':
-            layout.label(text="VCM uses a global shutter", icon='INFO')
 
 
 class CYCLES_RENDER_PT_light_paths_max_bounces(CyclesButtonsPanel, Panel):
@@ -1096,10 +1047,6 @@ def draw_light_tracing_settings(layout, context):
 class CYCLES_RENDER_PT_light_paths_caustics(CyclesButtonsPanel, Panel):
     bl_label = "Caustics"
     bl_parent_id = "CYCLES_RENDER_PT_light_paths"
-
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and not use_vcm(context.scene, context.view_layer)
 
     def draw(self, context):
         layout = self.layout
@@ -1862,9 +1809,6 @@ class CYCLES_RENDER_PT_performance_memory(CyclesButtonsPanel, Panel):
         scene = context.scene
         cscene = scene.cycles
 
-        if use_vcm(scene, context.view_layer):
-            layout.label(text="VCM accumulates light paths across the full frame", icon='INFO')
-            return
         dlss = final_dlss_active(scene)
         tiling = layout.column()
         tiling.enabled = not dlss
@@ -2039,8 +1983,7 @@ class CYCLES_RENDER_PT_passes(CyclesButtonsPanel, Panel):
     bl_context = "view_layer"
 
     def draw(self, context):
-        if use_vcm(context.scene, context.view_layer):
-            self.layout.label(text="Available VCM passes are shown below", icon='INFO')
+        pass
 
 
 class CYCLES_RENDER_PT_passes_data(CyclesButtonsPanel, Panel):
@@ -2057,10 +2000,6 @@ class CYCLES_RENDER_PT_passes_data(CyclesButtonsPanel, Panel):
         rd = scene.render
         view_layer = context.view_layer
         cycles_view_layer = view_layer.cycles
-
-        if use_vcm(scene, view_layer):
-            layout.prop(cycles_view_layer, "pass_debug_sample_count", text="Sample Count")
-            return
 
         col = layout.column(heading="Include", align=True)
         col.prop(view_layer, "use_pass_combined")
@@ -2113,10 +2052,6 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
     bl_parent_id = "CYCLES_RENDER_PT_passes"
 
     def draw(self, context):
-        if use_vcm(context.scene, context.view_layer):
-            self.layout.prop(context.view_layer, "use_pass_emit")
-            self.layout.prop(context.view_layer, "use_pass_environment")
-            return
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
@@ -2171,20 +2106,12 @@ class CYCLES_RENDER_PT_passes_crypto(CyclesButtonsPanel, ViewLayerCryptomattePan
     bl_context = "view_layer"
     bl_parent_id = "CYCLES_RENDER_PT_passes"
 
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and not use_vcm(context.scene, context.view_layer)
-
 
 
 class CYCLES_RENDER_PT_passes_aov(CyclesButtonsPanel, ViewLayerAOVPanelHelper, Panel):
     bl_label = "Shader AOV"
     bl_context = "view_layer"
     bl_parent_id = "CYCLES_RENDER_PT_passes"
-
-    @classmethod
-    def poll(cls, context):
-        return super().poll(context) and not use_vcm(context.scene, context.view_layer)
 
 
 
@@ -2203,8 +2130,7 @@ class CYCLES_RENDER_PT_passes_lightgroups_light_pass_aovs(CyclesButtonsPanel, Pa
 
     @classmethod
     def poll(cls, context):
-        return (super().poll(context) and context.view_layer.active_lightgroup is not None and
-                not use_vcm(context.scene, context.view_layer))
+        return (super().poll(context) and context.view_layer.active_lightgroup is not None)
 
     def draw(self, context):
         group = context.view_layer.active_lightgroup
@@ -3625,10 +3551,7 @@ class CYCLES_VIEW3D_PT_shading_render_pass(CyclesShadingButtonsPanel, Panel):
         shading = context.space_data.shading
 
         layout = self.layout
-        if use_vcm(context.scene, context.view_layer):
-            layout.label(text="Combined")
-        else:
-            layout.prop(shading.cycles, "display_pass", text="")
+        layout.prop(shading.cycles, "display_pass", text="")
 
 
 class CYCLES_VIEW3D_PT_lpe_preview_overlay(CyclesShadingButtonsPanel, Panel):
@@ -3636,8 +3559,7 @@ class CYCLES_VIEW3D_PT_lpe_preview_overlay(CyclesShadingButtonsPanel, Panel):
 
     @classmethod
     def poll(cls, context):
-        return (super().poll(context) and context.view_layer.lpe_node_tree is not None and
-                not use_vcm(context.scene, context.view_layer))
+        return (super().poll(context) and context.view_layer.lpe_node_tree is not None)
 
     def draw(self, context):
         self.layout.prop(context.space_data.shading.cycles, "lpe_overlay", text="")
@@ -3725,7 +3647,7 @@ def draw_device(self, context):
         col = layout.column()
         col.prop(cscene, "device")
 
-        if not use_vcm(scene, context.view_layer) and engine.with_osl() and (
+        if engine.with_osl() and (
             use_cpu(context) or (
                 use_optix(context) and (
                 engine.osl_version()[1] >= 13 or engine.osl_version()[0] > 1))):
@@ -3778,7 +3700,6 @@ classes = (
     CYCLES_RENDER_PT_sampling_advanced,
     CYCLES_RENDER_PT_sampling_advanced_sample_subset,
     CYCLES_RENDER_PT_light_paths,
-    CYCLES_RENDER_PT_light_paths_integrator,
     CYCLES_RENDER_PT_light_paths_max_bounces,
     CYCLES_RENDER_PT_light_paths_clamping,
     CYCLES_MT_caustics_method,

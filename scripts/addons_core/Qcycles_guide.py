@@ -103,9 +103,6 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
             box.label_multiline(text="Switch the render engine to Cycles to use this guide.")
             box.operator("qcycles.enable_cycles_gpu", icon='RENDER_STILL')
             return
-        if ui.use_vcm(scene, context.view_layer):
-            layout.label_multiline(text="Photon caustics use the Path Tracing integrator.", icon='INFO')
-            return
         photon = _photon_get(scene)
         projection = _projection_get(scene)
         ctxt = ui.photon_caustics_context
@@ -196,9 +193,7 @@ class CausticsPanel(GuidePanel):
 
     @classmethod
     def poll(cls, context):
-        from cycles.engine import use_vcm
-        return (super().poll(context) and context.scene.cycles.caustics_method in cls.methods and
-                not use_vcm(context.scene, context.view_layer))
+        return (super().poll(context) and context.scene.cycles.caustics_method in cls.methods)
 
 
 class PhotonPanel(CausticsPanel):
@@ -790,8 +785,7 @@ class GZGUIDE_PT_gpu_surface_guiding(GuidePanel, bpy.types.Panel):
         layout = self.layout
         settings = context.scene.cycles
         controls = layout.box().column()
-        controls.enabled = (ui.CYCLES_RENDER_PT_sampling_gpu_guiding.poll(context) and
-                            not ui.use_vcm(context.scene, context.view_layer))
+        controls.enabled = (ui.CYCLES_RENDER_PT_sampling_gpu_guiding.poll(context))
         controls.prop(settings, "use_gpu_guiding")
         training = controls.column()
         training.active = settings.use_gpu_guiding

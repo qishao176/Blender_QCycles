@@ -20,9 +20,6 @@ struct KernelWorkTile;
 struct ThreadKernelGlobalsCPU;
 struct IntegratorStateCPU;
 
-struct VCMBatch;
-struct VCMLightPath;
-struct VCMVertex;
 
 class CPUKernels;
 
@@ -38,13 +35,6 @@ class PathTraceWorkCPU : public PathTraceWork {
                    DeviceScene *device_scene,
                    const bool *cancel_requested_flag);
 
-  bool vcm_emit_batch(const VCMBatch &batch,
-                      uint count,
-                      VCMLightPath *paths,
-                      VCMVertex *vertices);
-  bool vcm_connect_batch(const VCMBatch &batch, uint count, const VCMLightPath *paths,
-                         const VCMVertex *vertices, const struct VCMMergeRound *merging,
-                         struct VCMConnectionResult *results);
   void init_execution() override;
   void deinit_execution() override;
 

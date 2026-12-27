@@ -112,9 +112,6 @@ class DeviceScene {
    * including uploads that are subsequently cancelled. */
   uint64_t photon_caustics_revision = 0;
 
-  /* Select surface transport once for the scene, independently of random path hits. */
-  bool use_vcm = false;
-  bool vcm_native_bsdf = false;
   /* Keep MNEE mutually exclusive even during previews without projection. */
   bool light_tracing_selected = false;
   int light_tracing_paths = 0;

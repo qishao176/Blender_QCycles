@@ -1268,16 +1268,6 @@ static PyObject *photon_world_region_func(PyObject *, PyObject *arg)
   return Py_BuildValue("(ffff)", region.x, region.y, region.z, region.w);
 }
 
-static PyObject *vcm_fallback_reason_func(PyObject * /*self*/, PyObject *arg)
-{
-  auto *scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(arg));
-  if (PyErr_Occurred()) {
-    return nullptr;
-  }
-  const char *reason = scene ? blender_vcm_fallback_reason(*scene) : nullptr;
-  return PyUnicode_FromString(reason ? reason : "");
-}
-
 static PyObject *query_render_source_func(PyObject *, PyObject *args)
 {
   PyObject *scene_ptr, *image_ptr, *user_ptr;
@@ -1577,7 +1567,6 @@ static PyMethodDef methods[] = {
     {"query_begin", query_begin_func, METH_VARARGS, nullptr},
     {"query_take", query_take_func, METH_O, nullptr},
     {"query_pause", query_pause_func, METH_O, nullptr},
-    {"vcm_fallback_reason", vcm_fallback_reason_func, METH_O, ""},
     {"photon_world_region", photon_world_region_func, METH_O, ""},
     {"viewport_debug_display", viewport_debug_display_func, METH_VARARGS, ""},
     {"viewport_debug_state", viewport_debug_state_func, METH_O, ""},

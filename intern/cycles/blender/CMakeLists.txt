@@ -39,7 +39,6 @@ set(SRC
   sync.cpp
   texture_cache.cpp
   viewport.cpp
-  vcm.cpp
   volume.cpp
 
   attribute_convert.h

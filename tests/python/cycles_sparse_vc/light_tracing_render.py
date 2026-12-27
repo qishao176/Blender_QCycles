@@ -24,7 +24,7 @@ def run(name, method, marked):
     bpy.context.view_layer.update()
     path = out / (name + '.exr')
     s.render.filepath = str(path)
-    print('START', name, c.integrator_method, c.caustics_method, c.light_tracing_paths, flush=True)
+    print('START', name, c.caustics_method, c.light_tracing_paths, flush=True)
     bpy.ops.render.render(write_still=True)
     passes = render.read_passes(path)
     print('TOTAL', name, float(passes['Combined'].sum()), float(passes['Caustics'].sum()), flush=True)

@@ -85,7 +85,7 @@ struct LPEGraph {
 
 /* Only the selected Render Only output becomes a temporary preview root. */
 LPEGraph compile_lpe_graph(const blender::bNodeTree &tree, string &error, bool preview = false,
-                          const string &preview_output = "", bool vcm_sources_only = false);
+                          const string &preview_output = "");
 /* Failed graphs must never publish a partial matcher or stop the viewport session. */
 LPEGraph lpe_viewport_fallback(const string &error);
 std::vector<std::pair<string, bool>> lpe_viewport_catalog(const blender::bNodeTree &tree);

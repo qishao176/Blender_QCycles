@@ -80,8 +80,7 @@ bool BlenderSync::use_dlss_render(const blender::Scene &scene, const blender::Vi
   auto ptr = RNA_id_pointer_create(const_cast<blender::ID *>(&scene.id));
   auto settings = RNA_pointer_get(&ptr, "cycles");
   if (!get_boolean(settings, "use_denoising") ||
-      get_enum(settings, "denoiser") != DENOISER_DLSS ||
-      get_enum(settings, "integrator_method") != 0)
+      get_enum(settings, "denoiser") != DENOISER_DLSS)
   {
     return false;
   }
@@ -370,12 +369,6 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
 {
   const BlenderDeepOutputRequirements deep_output = get_deep_output_requirements(
       *b_engine, b_depsgraph, b_v3d != nullptr);
-  const bool vcm = !(b_engine->flag & blender::RE_ENGINE_PREVIEW) &&
-                   blender_scene_uses_vcm(*b_scene);
-  if (vcm && (deep_output.needed() || b_bake_target)) {
-    progress.set_error("VCM supports final Combined renders. Deep output and baking are unsupported.");
-    return;
-  }
   if (scene->film->get_use_deep_output() != deep_output.needed() ||
       synced_deep_passes != deep_output.compositor_passes)
   {
@@ -453,11 +446,11 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
    * once and pass the same graph to the instance-dependent matcher setup below. */
   LPEGraph lpe_graph;
   string lpe_error;
-  if ((!vcm || !b_v3d) && b_view_layer.lpe_node_tree) {
+  if (b_view_layer.lpe_node_tree) {
     b_view_layer.lpe_node_tree->ensure_topology_cache();
     const string requested_output = b_v3d ?
         BlenderViewportParameters(b_screen, b_v3d, use_developer_ui).lpe_display_output : "";
-    lpe_graph = compile_lpe_graph(*b_view_layer.lpe_node_tree, lpe_error, preview, requested_output, vcm);
+    lpe_graph = compile_lpe_graph(*b_view_layer.lpe_node_tree, lpe_error, preview, requested_output);
     if (lpe_error.empty()) {
       validate_lpe_state_budget(lpe_graph,
                                 b_view_layer.name,
@@ -505,7 +498,7 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
   if (!preview && current_layer.lpe_node_tree && scene->need_motion() != Scene::MOTION_NONE) {
     /* LPE paths contain socket pointers. Rebind them on the restored center frame. */
     current_layer.lpe_node_tree->ensure_topology_cache();
-    lpe_graph = compile_lpe_graph(*current_layer.lpe_node_tree, lpe_error, false, "", vcm);
+    lpe_graph = compile_lpe_graph(*current_layer.lpe_node_tree, lpe_error);
     if (!lpe_error.empty()) {
       progress.set_error("LPE: " + lpe_error);
       return;
@@ -541,8 +534,7 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   use_adaptive_subdivision = !b_bake_target;
 
   Integrator *integrator = scene->integrator;
-  const bool lt = get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
-                  get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING";
+  const bool lt = get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING";
   /* Keep the selection to exclude MNEE, but skip LT work when neither event is allowed. */
   const bool active_lt = lt && blender_caustics_events_enabled(cscene) && !b_bake_target &&
                          !(b_engine->flag & blender::RE_ENGINE_PREVIEW);
@@ -598,9 +590,7 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   integrator->set_use_far_origin_precision(get_boolean(cscene, "use_far_origin_precision"));
   integrator->set_caustics_reflective(get_boolean(cscene, "caustics_reflective"));
   integrator->set_caustics_refractive(get_boolean(cscene, "caustics_refractive"));
-  const bool vcm = !(b_engine->flag & blender::RE_ENGINE_PREVIEW) &&
-                   blender_scene_uses_vcm(*b_scene);
-  const bool photon = !vcm && get_enum_identifier(cscene, "caustics_method") == "PHOTON";
+  const bool photon = get_enum_identifier(cscene, "caustics_method") == "PHOTON";
   const string footprint = get_enum_identifier(cscene, "photon_caustics_footprint");
   const bool gaussian = photon && footprint == "GAUSSIAN_SURFACE_DENSITY";
   /* Both methods transport the same light paths. Surface reconstruction and ownership
@@ -792,8 +782,8 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
   integrator->set_direct_light_sampling_type(direct_light_sampling_type);
 #endif
 
-  integrator->set_use_guiding(!vcm && get_boolean(cscene, "use_guiding"));
-  integrator->set_use_gpu_guiding(!vcm && get_boolean(cscene, "use_gpu_guiding"));
+  integrator->set_use_guiding(get_boolean(cscene, "use_guiding"));
+  integrator->set_use_gpu_guiding(get_boolean(cscene, "use_gpu_guiding"));
   integrator->set_gpu_guiding_training_samples(get_int(cscene, "gpu_guiding_training_samples"));
   integrator->set_gpu_guiding_probability(get_float(cscene, "gpu_guiding_probability"));
   integrator->set_use_surface_guiding(get_boolean(cscene, "use_surface_guiding"));
@@ -934,12 +924,7 @@ void BlenderSync::sync_film(blender::ViewLayer &b_view_layer,
 
   Film *film = scene->film;
 
-  if (b_v3d && blender_scene_uses_vcm(*b_scene)) {
-    film->set_display_pass(PASS_COMBINED);
-    film->set_lpe_display_output("N:COMBINED");
-    film->set_show_active_pixels(false);
-  }
-  else if (b_v3d) {
+  if (b_v3d) {
     const BlenderViewportParameters new_viewport_parameters(b_screen, b_v3d, use_developer_ui);
     film->set_display_pass(new_viewport_parameters.display_pass);
     const string &native_name = new_viewport_parameters.native_display_identifier;
@@ -1217,27 +1202,6 @@ void BlenderSync::sync_render_passes(blender::RenderLayer &b_rlay,
 
   /* Always add combined pass. */
   pass_add(scene, PASS_COMBINED, "Combined");
-
-  if (!preview && !(b_engine->flag & blender::RE_ENGINE_PREVIEW) && blender_scene_uses_vcm(*b_scene)) {
-    scene->film->set_cryptomatte_passes(CRYPT_NONE);
-    unordered_set<string> available, expected, names;
-    for (blender::RenderPass &b_pass : b_rlay.passes) {
-      available.insert(b_pass.name);
-      PassType type = PASS_NONE;
-      PassMode mode = PassMode::NOISY;
-      if (get_known_pass_type(b_pass, type, mode) &&
-          (type == PASS_SAMPLE_COUNT || type == PASS_EMISSION || type == PASS_BACKGROUND ||
-           (type == PASS_COMBINED && mode == PassMode::NOISY))) {
-        pass_add(scene, type, b_pass.name, mode);
-      }
-    }
-    int index = 0;
-    for (blender::ViewLayerLightgroup &group : b_view_layer.lightgroups) {
-      const string name = lightgroup_pass_name("Combined_", index++, group.name, names);
-      pass_add_lightgroup_if_available(scene, available, expected, name, PASS_COMBINED, group);
-    }
-    return;
-  }
 
   /* Cryptomatte stores two ID/weight pairs per RGBA layer.
    * User facing parameter is the number of pairs. */
@@ -1672,15 +1636,8 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
   }
 
   if (background && get_enum_identifier(cscene, "caustics_method") == "LIGHT_TRACING" &&
-      get_enum_identifier(cscene, "integrator_method") == "PATH_TRACING" &&
       blender_caustics_events_enabled(cscene))
   {
-    params.use_resolution_divider = false;
-  }
-  if (!(b_engine.flag & blender::RE_ENGINE_PREVIEW) && blender_scene_uses_vcm(b_scene)) {
-    params.vcm_paths = get_int(cscene, "vcm_paths_per_round");
-    /* Global VCM splats can land anywhere in the camera raster. */
-    params.use_auto_tile = false;
     params.use_resolution_divider = false;
   }
   return params;
@@ -1764,8 +1721,7 @@ DenoiseParams BlenderSync::get_denoise_params(blender::Scene &b_scene,
   if (denoising.type == DENOISER_DLSS) {
     /* Final renders reconstruct the accumulated film. Only the viewport has a realtime mode. */
     denoising.dlss_progressive = background || get_boolean(cscene, "dlss_progressive");
-    if (blender_scene_uses_vcm(b_scene) ||
-        !Denoiser::is_device_supported(denoising.type, denoise_device_info))
+    if (!Denoiser::is_device_supported(denoising.type, denoise_device_info))
     {
       denoising.use = false;
       return denoising;
@@ -1812,9 +1768,6 @@ DenoiseParams BlenderSync::get_denoise_params(blender::Scene &b_scene,
     return denoising;
   }
 
-  if (blender_scene_uses_vcm(b_scene)) {
-    input_passes = DENOISER_INPUT_RGB;
-  }
   switch (input_passes) {
     case DENOISER_INPUT_RGB:
       denoising.passes = DENOISER_PASS_NONE;

@@ -25,11 +25,6 @@
       KernelWorkTile *tile, \
       ccl_global float *render_buffer)
 
-void KERNEL_FUNCTION_FULL_NAME(integrator_vcm_emit)(const ThreadKernelGlobalsCPU *kg,
-                                                   IntegratorStateCPU *state,
-                                                   const VCMLaunch *launch,
-                                                   uint lane);
-
 KERNEL_INTEGRATOR_INIT_FUNCTION(init_from_camera);
 KERNEL_INTEGRATOR_INIT_FUNCTION(init_from_bake);
 KERNEL_INTEGRATOR_SHADE_FUNCTION(megakernel);

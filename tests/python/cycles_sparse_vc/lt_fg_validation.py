@@ -114,7 +114,7 @@ def frame(s,name,n=128,seed=41):
     layer = bpy.context.view_layer
     layer.update()
     assert not layer.lpe_node_tree.state_error,layer.lpe_node_tree.state_error
-    assert c.integrator_method=='PATH_TRACING' and not c.use_denoising
+    assert not c.use_denoising
     photon = c.caustics_method=='PHOTON'
     cfg = dict(spp=n,seed=seed,frame=s.frame_current_final,blur=s.render.use_motion_blur,
                shutter=s.render.motion_blur_shutter,method=c.caustics_method,

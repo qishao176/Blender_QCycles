@@ -139,20 +139,6 @@ def render(engine, depsgraph):
     if hasattr(engine, "session"):
         if _query_view_layer is not None:
             depsgraph = _query_view_layer.depsgraph
-        evaluated = depsgraph.scene_eval
-        if use_vcm(evaluated) and not engine.is_preview:
-            excluded = [name for name, _, supported in vcm_lpe_outputs(depsgraph.view_layer_eval)
-                        if not supported]
-            if excluded:
-                from bpy.app.translations import pgettext_rpt as rpt_
-                engine.report({'WARNING'}, rpt_("Unsupported VCM light paths: %s") % ", ".join(excluded))
-        if (evaluated.cycles.integrator_method == 'VCM' and not use_vcm(evaluated) and
-                use_vcm(depsgraph.scene)):
-            # Blender registers passes before evaluating geometry nodes and layer overrides.
-            # Complete the layer's pass list if evaluation revealed a native-only material.
-            layer = depsgraph.view_layer_eval
-            for name, channels, _ in list_render_passes(evaluated, layer):
-                engine.add_pass(name, len(channels), channels, layer=layer.name)
         if _query_view_lighting is None:
             _cycles.render(engine.session, depsgraph.as_pointer())
         else:
@@ -319,34 +305,6 @@ def _lightgroup_pass_name(prefix, lightgroup_index, lightgroup_name, used_names)
     return pass_name
 
 
-def vcm_fallback_reason(scene, view_layer=None):
-    import _cycles
-    if view_layer is not None:
-        graph = view_layer.depsgraph
-        if graph and graph.scene_eval:
-            scene = graph.scene_eval
-    return _cycles.vcm_fallback_reason(scene.as_pointer())
-
-
-def use_vcm(scene, view_layer=None):
-    return scene.cycles.integrator_method == 'VCM' and not vcm_fallback_reason(scene, view_layer)
-
-
-def vcm_lpe_outputs(layer):
-    tree = layer.lpe_node_tree
-    if tree is None:
-        return
-    for link in tree.links:
-        node, socket = link.to_node, link.to_socket
-        viewer = node.bl_idname == 'LPENodeViewer' and node.active
-        if (link.is_muted or node.mute or socket.type not in {'RGBA', 'VALUE'} or
-                (not viewer and node.bl_idname != 'LPENodeOutput')):
-            continue
-        supported = (link.from_node.bl_idname in {'LPENodeTotalLighting', 'LPENodeLight', 'LPENodeWorld'} and
-                     link.from_socket.identifier == 'Total Light')
-        yield ("LPE Viewer" if viewer else "LPE_" + socket.name, socket.type, supported)
-
-
 def list_render_passes(scene, srl):
     import _cycles
     from bpy.app.translations import pgettext_n as n_
@@ -355,22 +313,6 @@ def list_render_passes(scene, srl):
 
     # Combined pass.
     yield ("Combined", "RGBA", 'COLOR')
-    if use_vcm(scene):
-        if srl.use_pass_emit:
-            yield (n_("Emission"), "RGB", 'COLOR')
-        if srl.use_pass_environment:
-            yield (n_("Environment"), "RGB", 'COLOR')
-        if scene.cycles.use_denoising and crl.use_denoising:
-            yield (n_("Noisy Image"), "RGBA", 'COLOR')
-        if crl.pass_debug_sample_count:
-            yield (n_("Debug Sample Count"), "X", 'VALUE')
-        for name, kind, supported in vcm_lpe_outputs(srl):
-            if supported:
-                yield (name, "X" if kind == 'VALUE' else "RGB", kind if kind == 'VALUE' else 'COLOR')
-        used = set()
-        for index, group in enumerate(srl.lightgroups):
-            yield (_lightgroup_pass_name("Combined_", index, group.name, used), "RGB", 'COLOR')
-        return
 
     # Keep alignment for readability.
     # autopep8: off

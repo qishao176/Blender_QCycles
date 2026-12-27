@@ -224,7 +224,6 @@ def run(job):
         c.device = 'GPU'
         if 'view' in job:
             c.light_tracing_paths = c.light_tracing_preview_paths
-    c.integrator_method = 'PATH_TRACING'
     c.use_sample_subset = False
     c.samples = job['samples']
     c.use_adaptive_sampling = c.use_denoising = False

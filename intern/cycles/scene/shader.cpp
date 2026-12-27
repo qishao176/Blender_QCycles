@@ -681,43 +681,6 @@ void ShaderManager::device_update_post(Device *device,
   dscene->svm_nodes.copy_to_device_if_modified();
 }
 
-/* The explicit area-density replay is specialized for single Lambert or ideal closures.
- * Procedural, layered and rough surfaces use Cycles closure-mixture sampling on both subpaths. */
-static bool vcm_simple_surface(Shader *shader)
-{
-  const ShaderOutput *surface = shader->graph->output()->input("Surface")->link;
-  if (!surface) {
-    return true;
-  }
-  ShaderNode *node = surface->parent;
-  if (node->type == DiffuseBsdfNode::get_node_type()) {
-    return !node->input("Roughness")->link &&
-           static_cast<DiffuseBsdfNode *>(node)->get_roughness() == 0;
-  }
-  if (node->type == GlassBsdfNode::get_node_type()) {
-    const auto *glass = static_cast<GlassBsdfNode *>(node);
-    return !node->input("Roughness")->link && glass->get_roughness() == 0 &&
-           !node->input("Thin Film Thickness")->link && glass->get_thin_film_thickness() == 0;
-  }
-  if (node->type == GlossyBsdfNode::get_node_type()) {
-    return !node->input("Roughness")->link &&
-           static_cast<GlossyBsdfNode *>(node)->get_roughness() == 0;
-  }
-  if (node->type == PrincipledBsdfNode::get_node_type()) {
-    const auto *bsdf = static_cast<PrincipledBsdfNode *>(node);
-    for (const ShaderInput *socket : node->inputs) {
-      if (socket->link) {
-        return false;
-      }
-    }
-    return bsdf->get_metallic() == 1 && bsdf->get_roughness() == 0 &&
-           bsdf->get_alpha() == 1 && bsdf->get_coat_weight() == 0 &&
-           bsdf->get_sheen_weight() == 0 && bsdf->get_emission_strength() == 0 &&
-           bsdf->get_thin_film_thickness() == 0;
-  }
-  return false;
-}
-
 /* Integrate the same interpolated CIE/D65 response used by wavelength_to_rgb_d65.
  * The wavelength PDF cancels in the expectation. Discarding the negative RGB lobes
  * alone would brighten even uniform illumination. Both integrals have the same units. */
@@ -775,23 +738,6 @@ void ShaderManager::device_update_common(Device * /*device*/,
                                          Scene *scene,
                                          Progress & /*progress*/)
 {
-  dscene->vcm_native_bsdf = false;
-  if (dscene->use_vcm) {
-    for (Geometry *geometry : scene->geometry) {
-      if (geometry->is_light()) {
-        continue;
-      }
-      for (Node *material : geometry->get_used_shaders()) {
-        if (material && !vcm_simple_surface(static_cast<Shader *>(material))) {
-          dscene->vcm_native_bsdf = true;
-          break;
-        }
-      }
-      if (dscene->vcm_native_bsdf) {
-        break;
-      }
-    }
-  }
   dscene->shaders.free();
 
   if (scene->shaders.empty()) {

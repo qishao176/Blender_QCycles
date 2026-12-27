@@ -1031,7 +1031,6 @@ bool Session::delayed_reset_buffer_params()
   params = delayed_reset_.session_params;
   dlss_output_size_ = make_int2(0, 0);
   path_trace_->reset_light_tracing();
-  path_trace_->reset_vcm(params.vcm_paths, params.samples);
   buffer_params_ = delayed_reset_.buffer_params;
 
   /* Store parameters used for buffers access outside of scene graph. */

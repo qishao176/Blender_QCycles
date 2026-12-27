@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import time
 
-import _cycles
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -20,8 +19,7 @@ from cycles_sparse_vc.schedule_render import check
 W, H = 128, 72
 
 
-def fixture(mode, shutter, root, fixed_ior=False, mh=None):
-    from cycles.engine import use_vcm, vcm_fallback_reason
+def fixture(mode, shutter, root, fixed_ior=False):
     s = bpy.context.scene
     layer, c, r = bpy.context.view_layer, s.cycles, s.render
     r.engine = 'CYCLES'
@@ -44,8 +42,6 @@ def fixture(mode, shutter, root, fixed_ior=False, mh=None):
     c.photon_caustics_separate_sampling = False
     c.photon_caustics_count = W*H
     c.photon_caustics_update_interval = 1
-    c.vcm_paths_per_round = W*H*(2 if mode == 'two' else 1)
-    assert c.vcm_paths_per_round == W*H*(2 if mode == 'two' else 1)
     obj = s.objects['Cube']
     lamp = s.objects['Light']
     assert lamp.data.type == 'SPOT' and lamp.data.shadow_soft_size == 0
@@ -97,41 +93,20 @@ def fixture(mode, shutter, root, fixed_ior=False, mh=None):
             s.frame_set(int(t), subframe=t-int(t))
             assert (obj.location-start-(t-20)*velocity).length < 1e-4
     s.frame_set(20 if r.use_motion_blur else 1)
-    c.integrator_method = 'VCM'
-    layer.update()
-    print('GLASS', spec, 'motion', r.use_motion_blur, 'velocity', tuple(velocity),
-          'curve', [x.location[:] for x in p], 'preflight', use_vcm(s, layer),
-          vcm_fallback_reason(s, layer), 'camera', s.camera.name, flush=True)
-    if r.use_motion_blur:
-        c.rolling_shutter_type = 'TOP'
-        layer.update()
-        print('Rolling preflight only', use_vcm(s, layer), vcm_fallback_reason(s, layer), flush=True)
-        c.rolling_shutter_type = 'NONE'
-    vcm = mode in ('one','two','native')
-    c.integrator_method = 'VCM' if vcm else 'PATH_TRACING'
+    print('GLASS', spec, 'motion', r.use_motion_blur, 'camera', s.camera.name, flush=True)
     c.caustics_method = 'PHOTON' if mode == 'photon' else 'MNEE'
     if mode == 'pt':
         lamp.data.cycles.is_caustics_light = False
     layer.update()
-    assert use_vcm(s, layer) == vcm
-    if mh is not None:
-        assert fixed_ior and shutter == 'still' and mode == 'one' and use_vcm(s, layer)
-        assert not layer.lpe_node_tree and (W, H) == (128, 72)
-        lamp.pass_index = {'off': 0, 'on': 1951, 'stats': 1952}[mh]
-        layer.update()
-        print('PRIVATE_MH', mh, lamp.pass_index, flush=True)
-        _cycles.init(str(BASE/'vcm_glass_mh'), str(root), True)
-    elif mode in ('one','two'):
-        _cycles.init(str(BASE/'vcm_glass'), str(root), True)
     return s
 
 
-def run(out, mode, shutter, trials, neural=None, fixed_ior=False, mh=None):
+def run(out, mode, shutter, trials, neural=None, fixed_ior=False):
     cuda = Path('C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9')
     paths = [os.add_dll_directory(str(cuda / p)) for p in ('bin','extras/CUPTI/lib64')]
     gpu = ct.CDLL(str(BASE/'glass_activity/gpu_activity.dll'))
     check(gpu.gpu_open())
-    scene = fixture(mode, shutter, out, fixed_ior, mh)
+    scene = fixture(mode, shutter, out, fixed_ior)
     if neural is not None:
         c = scene.cycles
         assert mode == 'photon' and isinstance(neural, bool)
@@ -151,7 +126,7 @@ def run(out, mode, shutter, trials, neural=None, fixed_ior=False, mh=None):
             scene.frame_set(frame)
             assert scene.camera.name == 'Camera.001'
             scene.cycles.seed = seed
-            n = paths_per_pixel//2 if mode == 'two' else paths_per_pixel
+            n = paths_per_pixel
             scene.cycles.samples = n
             assert scene.cycles.samples == n
             scene.render.filepath = str(out/(name+'.exr'))
