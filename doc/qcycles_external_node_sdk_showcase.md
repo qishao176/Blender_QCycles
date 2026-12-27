@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.6
+# QCycles 节点 SDK 开发指引与验收 1.7
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
@@ -90,7 +90,7 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -LayersHD -GPU
 
 1. 确认扩展来源可信后，将单个 ZIP 从文件管理器拖入 Blender 窗口。原生安装对话框中选择用户存储库，勾选「启用插件」并确认。按 Esc 可取消。也可从「偏好设置 → 节点扩展 → 从磁盘安装」选择 ZIP。启用插件会在 Blender 进程内运行注册用 Python。
 2. 在「偏好设置 → 节点扩展」查看已启用包、节点路径、设备策略、依赖和进程状态。「管理插件」进入原生插件页。空工程中刚启用的包应显示 PID 0，首次求值才启动 Worker。
-3. 如需中文显示，在「偏好设置 → 界面」将语言切换至简体中文（`zh_HANS`），开启「界面」和「工具提示」翻译。进入相应编辑器，打开节点树，从 Shift A 下方选择包菜单。例如反转节点位于「QCycles 颜色 → 通道 → RGB → 反转 RGB」。下文以英文原名描述端口和菜单。旧工程保留 Point Wrangle，创建旧模板时显示「点属性运算（旧版）」。
+3. 如需中文显示，在「偏好设置 → 界面」将语言切换至简体中文（`zh_HANS`），开启「界面」和「工具提示」翻译。如需新建节点的名称也用中文，另开启「新建数据」翻译。名称在创建时确定，画布标题随界面语言切换，侧栏的自定义标签保留可编辑原文。进入相应编辑器，打开节点树，从 Shift A 下方选择包菜单。例如反转节点位于「QCycles 颜色 → 通道 → RGB → 反转 RGB」。下文以英文原名描述端口和菜单。旧工程保留 Point Wrangle，创建旧模板时显示「点属性运算（旧版）」。
 4. **工程的脚本信任权限与启用插件分开。** 几何和合成扩展均需当前工程允许执行脚本。若提示脚本已禁用，先核实工程和所含脚本，再通过「文件 → 打开」勾选「可信任源」（Trusted Source）重新打开该 `.blend`。这也允许工程内其他自动执行的脚本。来源不明的工程应保持禁用，无需为使用扩展全局开启自动运行 Python 脚本。
 
 ### 原生拖入安装测试
@@ -107,6 +107,8 @@ python tests/qcycles_nodes/test_drop.py "build/install/blender.exe"
 - 从 `build/qx/install/` 复制三个包并改用含中文和空格的文件名。调用 `preferences.extension_url_drop`，确认原生安装对话框进入绘制，模拟首包 Esc 取消和三个包逐一按 Enter 确认。检查取消后无包目录或注册，确认后在 `user_default` 启用、目标编辑器菜单中已登记节点且尚未启动 Worker。
 - 用 `@P.x += 3;` 核对立方体顶点。CPU 合成器串联 Gain 与 Depth Mix，回读 `drop.exr`，8×8 像素均须为 `(0.25, 0.5, 0, 1)`。三个包须有不同的非零 PID。
 - 切换 `zh_HANS → en_US → zh_HANS`，核对菜单绘制参数、标题和警告翻译、重命名以及单包禁用和重新启用后的词表。触发 `INVALID_PROGRAM` 并保存节点编辑器截图 `wrangle.png`。
+- 在窗口内使用 Blender 事件模拟输入两行代码，确认 Shift+Enter 换行，Esc 丢弃本次编辑，Enter 后点位沿 X 增加 5，Ctrl+Z 和 Ctrl+Shift+Z 恢复对应的原生 Text 内容。保存 `inline.png`。将节点名称改为与译文无关的值，通过 Ctrl+F 分别按中文和英文标题选中节点。通过 F3 搜索「面角属性运算」创建节点，点击「新建」，在第二个编辑框输入代码并检查两份 Text 互不覆盖。
+- 后台 `test_wrangle.py` 覆盖两个修改器共享 Text 的失效、几何和属性结果、编译缓存、保存重开、UTF-8、多行末尾空行、链接库与自动执行文本保护。直接写入内联 RNA 视图时，65535 字节程序正常计算，65536 字节产生预期的超限报告，原内容、结果和编译计数不变。此项没有模拟系统剪贴板或耗尽内存。
 
 在独立用户配置中另测同版本覆盖安装。以去掉译文的 0.1.0 包模拟旧安装，先让旧版与网格点 Wrangle 串联求值，再拖入同版本中文包。旧进程退出，新进程代次递增。覆盖期间观察到短暂的修改器回滚警告，请避开渲染与烘焙。重开原工程后连接、Text 引用、属性和参数都保留。两包的 Worker 二进制相同，未覆盖不同宿主版本热切换。
 
@@ -114,9 +116,22 @@ python tests/qcycles_nodes/test_drop.py "build/install/blender.exe"
 
 自动化从 Blender 的拖入操作器开始，未覆盖操作系统向 Blender 传递真实鼠标拖放事件。截图供人工复核，脚本不判断文字排版或提示框是否完整可见。
 
+### 两行代码生成同心波纹
+
+1. 拖入并启用 `qx_wrangle.zip`。用足够细的平面网格，例如边长 6、每边 193 个点。在几何节点中选择 Shift A → QCycles 属性运算（Wrangle）→ 网格点属性运算，把它接在组输入与组输出之间。
+2. 在节点上新建或选择一个 Text。将下列源码粘贴到节点内，按 Enter 确认。手动输入时用 Shift+Enter 换行，按 Esc 放弃本次编辑。包内也附有 `examples/Wrangle_Ripples.vfl`。
+
+~~~c
+float r = length(set(@P.x, @P.y, 0));
+@P.z += 0.25 * sin(5 * r + @offset.x);
+~~~
+
+3. 绑定列表留空。调节偏移 X 改变相位，增加约 6.283 回到原形。修改 0.25 改变振幅，修改 5 改变疏密。仅修改偏移量无需重新编译。
+4. 共享同一个 Text 的节点会一起更新，独立修改前给节点换一份 Text。长程序建议在文本编辑器中维护。当前同一编辑区中的原生多行框会共用高度和滚动状态，代码内容由各自绑定决定。
+
 ### 从立方体开始
 
-连接 Group Input → Mesh Point Wrangle → Group Output，选择或新建一个 Text，设置 Offset 为 (0, 0, 0.1)，Bindings 填 `f@weight,v@flow`。在 Text Editor 输入以下源码。Spreadsheet 的点域应出现两列，位置随原始点号沿 Z 移动。
+连接 Group Input → Mesh Point Wrangle → Group Output，选择或新建一个 Text，设置 Offset 为 (0, 0, 0.1)，Bindings 填 `f@weight,v@flow`。在节点内或 Text Editor 输入以下源码。Spreadsheet 的点域应出现两列，位置随原始点号沿 Z 移动。
 
 ~~~c
 f@weight = @ptnum + 1;

@@ -1,4 +1,4 @@
-# QCycles 外部节点 SDK 设计 RFC 1.6
+# QCycles 外部节点 SDK 设计 RFC 1.7
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。
 
@@ -31,7 +31,7 @@ QCycles-nodes 继承公开分支历史。移植时使用 tools/qcycles_nodes/exp
 
 Shift A 的原生项目在前，扩展区位于其后。宿主为当前编辑器中每个有节点的包创建一个独立菜单。标题取声明名、扩展清单名或包 ID。子菜单必须相对当前包，禁止声明顶层节点、任意菜单 ID、宿主分类、绝对路径、脚本或父级跳转。Preferences → Node Extensions 展示已启用包的节点、编辑器、相对路径和运行诊断。普通 Python 扩展直接操作 UI 的权限仍遵循 Blender 原有信任模型。
 
-显示语言由 Blender 的界面和工具提示翻译设置控制。宿主维护面板、原生插槽说明、设备策略及固定诊断的翻译。扩展可在 `nodes.json` 提供本包菜单和节点标题的[声明式译文](qcycles_external_node_sdk_contract.md#显示文字与翻译)，由宿主按包版本和节点限定作用域，停用即撤销。切换语言仅改变显示，保留 `.blend` 中的原文、用户重命名、包与节点 ID、菜单路径及日志。缺少词条或缺包时显示原文。Worker 不参与 UI 翻译。
+显示语言由 Blender 的界面和工具提示翻译设置控制。宿主维护面板、原生插槽说明、设备策略及固定诊断的翻译。扩展可在 `nodes.json` 提供本包菜单和节点标题的[声明式译文](qcycles_external_node_sdk_contract.md#显示文字与翻译)，由宿主按包版本和节点限定作用域，停用即撤销。切换语言仅改变显示，保留 `.blend` 中的原文、用户重命名、包与节点 ID、菜单路径及日志。缺少词条或缺包时显示原文。Worker 不参与 UI 翻译。新建时按 Blender 的新数据名称翻译开关设置节点名称，避免把所有算法都命名为通用桥接类型。现有名称不随语言切换重写。
 
 ## 3. 最小宿主接入
 
@@ -40,7 +40,7 @@ Shift A 的原生项目在前，扩展区位于其后。宿主为当前编辑器
 - color 模板保留原始输入变换。layers 模板复用同一个节点类型，在原生操作域对齐两路颜色和 Mask、Value、Vector、Depth 后批量求值。宿主按插槽顺序选择第一个纹理的域，单值只传一个元素。标量和向量保留数据语义，Worker 不能指定内存布局、重新解释形状或更改输出域。需要特殊深度采样或向量变换的算法应显式对齐输入。
 - 端口数据类型和结构类型是独立契约。遵守 Blender 的 Single、Field、List、Grid、Dynamic 及结构推断。单个三维向量、列表、在指定域求值的 Field 和二维像素不互换。当前模板只覆盖契约表所列组合。新形状必须先具备明确的原生声明、链接检查、执行和保存回归，插件不得用描述绕过。
 - 原生 socket 默认值承载可连接参数。节点保存包、效果、版本、必要的绑定和标签，固定模板由桥接类型定义，运行时对象不得进入 .blend。node_socket.cc 的 refresh_node_sockets_and_panels 会移除未声明端口，RNA 动画路径还使用索引。禁止缺包时返回空声明、无迁移改变顺序或复用旧 ID。
-- Wrangle 使用 bNode 的 Text ID 引用和 RNA selector。允许 Text Editor 与 bpy.data.texts 编辑。编辑、write、clear、from_string、换绑、撤销、重开、库重载必须失效。宿主生成有上限的不可变 UTF-8 快照，程序信任与模块信任独立。同一个 Worker 版本和后端内，编译缓存按源码内容、协议模板、域、有序列名、宽度和读写方向匹配。数值参数、选择和属性内容变化不触发重新编译。
+- Wrangle 使用 bNode 的 Text ID 引用和原生选择器。节点内的多行框、Text Editor 与 bpy.data.texts 共用一份源码，节点没有第二份程序。多行框由宿主绘制，确认后才提交编辑，Worker 只接收已提交的快照。编辑、write、clear、from_string、换绑、撤销、重开、库重载必须失效。宿主生成有上限的不可变 UTF-8 快照，程序信任与模块信任独立。同一个 Worker 版本和后端内，编译缓存按源码内容、协议模板、域、有序列名、宽度和读写方向匹配。数值参数、选择和属性内容变化不触发重新编译。
 - Mesh Wrangle 使用显式 Bindings，最多八列，支持 float 和 float3。宿主只解析绑定表，Worker 解析 Text。第二个 Geometry 输入只提供同域、同长度、同索引的只读快照。Point 可写位置，Face 与 Corner 只写本域属性。Detail 执行一次，通过原生 Single 输出标量和向量。没有额外属性域、任意寻址或隐式拓扑匹配。
 - 每个元素只有一个写入者。大批次可在包内分段，所有线程结束后才能回复。失败诊断按原始索引择取，发布时仍以宿主保存的 Selection 为准。拒绝顶点组、内建和特殊属性、已有类型或域冲突。不同列不会分别发布。
 - CompositorNodeQXCurvePosition 属于宿主输入节点，直接以 bNode.id 引用 Blender 原生 Curve，节点图登记几何依赖。曲线仍由 Blender 编辑、动画、计数与序列化。节点只读取求值快照，输出三个 Single 浮点值，不启动 Worker。它可直接连接 Translate 或其他参数，单独使用无须安装扩展。
