@@ -25,6 +25,9 @@ namespace blender::nodes::node_geo_qx_external_cc {
 static void declare(NodeDeclarationBuilder &b)
 {
   const bNode *node = b.node_or_null();
+  if (qx::declare_schema(b, node, false)) {
+    return;
+  }
   const int domain = node ? node->custom1 : 0;
   const bool detail = domain == qx_wire::MeshDetail;
   b.use_custom_socket_order();
@@ -64,7 +67,7 @@ static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
                                  program,
                                  false,
                                  &descriptor);
-  if (!module || descriptor->mesh_domain != node.custom1) {
+  if (!module || !qx::matches(node, *descriptor) || descriptor->mesh_domain != node.custom1) {
     layout.label(IFACE_("Missing extension"), ICON_ERROR);
   }
   if (program || node.id || node.custom1) {
@@ -207,17 +210,151 @@ static bool write_column(Mesh &mesh,
   return valid;
 }
 
+/* Geometry is a native GeometrySet in the tree. Only the position view crosses
+ * this adapter. Outputs inherit their declared source, including other components. */
+static std::string execute_schema(GeoNodeExecParams &params,
+                                  const qx::Effect &effect,
+                                  const qx::Module &package,
+                                  qx::Evaluation &scope,
+                                  qx::Batch &batch)
+{
+  using namespace qx_wire;
+  const auto &ports = effect.ports;
+  const size_t size = ports.size();
+  std::vector<GeometrySet> geometry(size);
+  const Mesh *primary = nullptr;
+  batch.count = 1;
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (p.output || p.type != Positions) {
+      continue;
+    }
+    geometry[i] = params.extract_input<GeometrySet>(UString(p.id));
+    const Mesh *mesh = geometry[i].get_mesh();
+    if (!mesh || mesh->verts_num <= 0) {
+      return "UNSUPPORTED_EMPTY_MESH";
+    }
+    if (!primary) {
+      primary = mesh;
+      batch.count = mesh->verts_num;
+    }
+    else if (mesh->verts_num != primary->verts_num) {
+      return "REFERENCE_MISMATCH";
+    }
+  }
+  qx::Plan plan(effect);
+  for (const auto &p : ports) {
+    const bool column = p.type == Positions || p.varying;
+    if (!plan.add(column ? MeshVertices : Single,
+                  column ? batch.count : 1,
+                  !p.output || params.output_is_required(UString(p.id))))
+    {
+      return "BAD_INPUT_LAYOUT";
+    }
+  }
+  qx::Reservation lease;
+  if (!plan.reserve(package, lease)) {
+    return "BUDGET_EXCEEDED";
+  }
+  std::vector<std::unique_ptr<float[]>> storage(size);
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (p.output) {
+      continue;
+    }
+    if (p.type == Positions) {
+      plan.inputs[i] = reinterpret_cast<const float *>(
+          geometry[i].get_mesh()->vert_positions().data());
+      continue;
+    }
+    const auto &plane = plan.planes[i];
+    storage[i].reset(new (std::nothrow) float[plane.count * p.type]);
+    float *dst = storage[i].get();
+    if (!dst) {
+      return "HOST_CPU_OOM";
+    }
+    plan.inputs[i] = dst;
+    const UString id(p.id);
+    if (p.varying) {
+      const bke::MeshFieldContext context(*primary, bke::AttrDomain::Point);
+      fn::FieldEvaluator evaluator(context, primary->verts_num);
+      if (p.type == Scalar) {
+        evaluator.add_with_destination(params.extract_input<Field<float>>(id),
+                                       MutableSpan<float>(dst, primary->verts_num));
+      }
+      else {
+        evaluator.add_with_destination(
+            params.extract_input<Field<float3>>(id),
+            MutableSpan<float3>(reinterpret_cast<float3 *>(dst), primary->verts_num));
+      }
+      evaluator.evaluate();
+    }
+    else if (p.type == Scalar) {
+      *dst = params.extract_input<float>(id);
+    }
+    else {
+      const float3 value = params.extract_input<float3>(id);
+      memcpy(dst, &value, sizeof(value));
+    }
+  }
+  batch.plan = &plan;
+  qx::Candidate result;
+  if (auto error = qx::run(package, batch, result); !error.empty()) {
+    return error;
+  }
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (plan.planes[i].access != 2 || p.type != Positions) {
+      continue;
+    }
+    geometry[i] = geometry[p.source_index];
+    const float *dst = result.data.get() + plan.planes[i].offset / 4;
+    const size_t bytes = batch.count * sizeof(float3);
+    if (memcmp(geometry[i].get_mesh()->vert_positions().data(), dst, bytes) != 0) {
+      Mesh *mesh = geometry[i].get_mesh_for_write();
+      memcpy(mesh->vert_positions_for_write().data(), dst, bytes);
+      mesh->tag_positions_changed();
+    }
+  }
+  if (scope.failed || !qx::current(package, result.epoch)) {
+    return "CANCELLED";
+  }
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (plan.planes[i].access != 2) {
+      continue;
+    }
+    const UString id(p.id);
+    const float *value = result.data.get() + plan.planes[i].offset / 4;
+    if (p.type == Positions) {
+      params.set_output(id, std::move(geometry[i]));
+    }
+    else if (p.type == Scalar) {
+      params.set_output(id, float(value[0]));
+    }
+    else {
+      params.set_output(id, float3(value));
+    }
+  }
+  return {};
+}
+
 static void execute(GeoNodeExecParams params)
 {
   const bNode &node = params.node();
-  GeometrySet geometry = params.extract_input<GeometrySet>("Geometry"_ustr);
+  GeometrySet geometry;
+  if (!(node.custom2 & 1)) {
+    geometry = params.extract_input<GeometrySet>("Geometry"_ustr);
+  }
   auto *scope = qx::Evaluation::get(params.user_data()->call_data);
   auto fail = [&](const std::string &message) {
     if (scope) {
       scope->failed = true;
     }
     params.error_message_add(NodeWarningType::Error, message);
-    params.set_output("Geometry"_ustr, std::move(geometry));
+    if (!(node.custom2 & 1)) {
+      params.set_output("Geometry"_ustr, std::move(geometry));
+    }
     params.set_default_remaining_outputs();
   };
   if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
@@ -242,13 +379,20 @@ static void execute(GeoNodeExecParams params)
   const qx::Effect *descriptor = nullptr;
   const auto module = qx::lookup(
       qx::binding(node, "qx_package"), batch.effect, program, false, &descriptor);
-  if (!module || descriptor->mesh_domain != node.custom1) {
+  if (!module || !qx::matches(node, *descriptor) || descriptor->mesh_domain != node.custom1) {
     return fail("Missing or incompatible QCycles node package");
   }
   auto reject = [&](const char *reason) {
     qx::host_error(module, batch.effect, reason);
     fail(reason);
   };
+  if (!descriptor->ports.empty()) {
+    const auto error = execute_schema(params, *descriptor, module, *scope, batch);
+    if (!error.empty()) {
+      reject(error.c_str());
+    }
+    return;
+  }
   const Mesh *mesh = geometry.get_mesh();
   const bool detail = node.custom1 == qx_wire::MeshDetail;
   const auto domain = node.custom1 == qx_wire::MeshFace   ? bke::AttrDomain::Face :
@@ -263,6 +407,10 @@ static void execute(GeoNodeExecParams params)
   memcpy(batch.offset, &offset, sizeof(batch.offset));
   batch.count = n;
   if (program) {
+    /* The Wrangle v1 index and count registers are f32. */
+    if (n > (1 << 24)) {
+      return reject("UNSUPPORTED: inexact Wrangle indices");
+    }
     if (!node.id || GS(node.id->name) != ID_TXT || ID_MISSING(node.id)) {
       return reject("MISSING_TEXT: a Text source is required");
     }
@@ -308,12 +456,13 @@ static void execute(GeoNodeExecParams params)
     return;
   }
 
+  qx::Reservation lease;
   GeometrySet reference;
   if (batch.mesh) {
     if (!parse_bindings(params.extract_input<std::string>("Bindings"_ustr), schema)) {
       return reject("INVALID_BINDING: expected f@name, v@name, rf@name or rv@name");
     }
-    if (!qx::fits_mesh(module, n, schema)) {
+    if (!qx::fits_mesh(module, n, schema, &lease)) {
       return reject("BUDGET_EXCEEDED");
     }
     reference = params.extract_input<GeometrySet>("Reference"_ustr);
@@ -321,7 +470,7 @@ static void execute(GeoNodeExecParams params)
   else {
     /* Keep Execute's original socket order and payload, including the zero-copy position view. */
     batch.attribute = params.extract_input<std::string>("Attribute"_ustr);
-    if (!qx::fits(module, n, !batch.attribute.empty())) {
+    if (!qx::fits(module, n, !batch.attribute.empty(), &lease)) {
       return reject("BUDGET_EXCEEDED");
     }
     if (!batch.attribute.empty()) {
@@ -350,7 +499,7 @@ static void execute(GeoNodeExecParams params)
     batch.data = cursor;
     if (point) {
       memcpy(cursor, mesh->vert_positions().data(), sizeof(float3) * n);
-      cursor += 3 * n;
+      cursor += 3 * size_t(n);
     }
   }
   else {
@@ -366,7 +515,7 @@ static void execute(GeoNodeExecParams params)
     const StringRef name(col.name);
     if (col.reference && name == "P") {
       memcpy(cursor, owner->vert_positions().data(), sizeof(float3) * n);
-      cursor += 3 * n;
+      cursor += 3 * size_t(n);
       continue;
     }
     if (!allowed_attribute(*owner, name)) {
@@ -391,7 +540,7 @@ static void execute(GeoNodeExecParams params)
         return reject("INVALID_BINDING: cannot read attribute");
       }
     }
-    cursor += col.width * n;
+    cursor += col.width * size_t(n);
   }
 
   const bke::MeshFieldContext context(*mesh, domain);
@@ -425,7 +574,7 @@ static void execute(GeoNodeExecParams params)
       copy_selected<float3>(values, dst.vert_positions_for_write(), mask);
       dst.tag_positions_changed();
     }
-    values += 3 * n;
+    values += 3 * size_t(n);
   }
   for (uint32_t i = 0; i < schema.columns; i++) {
     const auto &col = schema.bindings[i];
@@ -439,7 +588,7 @@ static void execute(GeoNodeExecParams params)
       return reject("INVALID_BINDING: cannot write attribute");
     }
     params.used_named_attribute(name, NamedAttributeUsage::Write);
-    values += col.width * n;
+    values += col.width * size_t(n);
   }
   if (!qx::current(module, result.epoch) || scope->failed) {
     return fail("CANCELLED");

@@ -1490,7 +1490,8 @@ static bool external_translate_inputs(const bContext *C,
                                       ExternalTranslateInput (&inputs)[2])
 {
   /* RNA_property_animated checks the active action and drivers, but not all NLA strips. */
-  if (!qx::has_translate_gizmo(node) || node.is_muted() ||
+  std::string bindings[3];
+  if (!qx::has_translate_gizmo(node, bindings) || node.is_muted() ||
       !BKE_id_is_editable(CTX_data_main(C), &tree.id) ||
       (tree.adt && tree.adt->nla_tracks.first()))
   {
@@ -1498,12 +1499,12 @@ static bool external_translate_inputs(const bContext *C,
   }
 
   tree.ensure_topology_cache();
-  const bNodeSocket *image = bke::node_find_socket(node, SOCK_IN, "Image"_ustr);
+  const bNodeSocket *image = bke::node_find_socket(node, SOCK_IN, UString(bindings[0]));
   if (!image || image->type != SOCK_RGBA || !image->is_available()) {
     return false;
   }
   for (const int i : IndexRange(2)) {
-    bNodeSocket *socket = bke::node_find_socket(node, SOCK_IN, i == 0 ? "X"_ustr : "Y"_ustr);
+    bNodeSocket *socket = bke::node_find_socket(node, SOCK_IN, UString(bindings[i + 1]));
     if (!socket || socket->type != SOCK_FLOAT || !socket->default_value ||
         !socket->is_available() || socket->is_directly_linked())
     {
@@ -1597,7 +1598,9 @@ void translate_setup(const bContext * /*C*/, wmGizmoGroup *gzgroup)
 static const eval_log::ImageInfoLog *gizmo_input_image_log(const SpaceNode &snode,
                                                            const bNode &node)
 {
-  const bNodeSocket *image_input = bke::node_find_socket(node, SOCK_IN, "Image"_ustr);
+  std::string bindings[3];
+  const auto id = qx::has_translate_gizmo(node, bindings) ? UString(bindings[0]) : "Image"_ustr;
+  const bNodeSocket *image_input = bke::node_find_socket(node, SOCK_IN, id);
   if (!image_input) {
     return nullptr;
   }

@@ -702,23 +702,25 @@ static PyObject *qx_install(PyObject *, PyObject *args)
   for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
     const char *id;
     int kind, compute, stage, translate;
+    const char *schema = "";
     PyObject *item = PyList_GET_ITEM(items, i);
     if (!PyTuple_Check(item) ||
-        !PyArg_ParseTuple(item, "siipp", &id, &kind, &compute, &stage, &translate) || kind < 0 ||
-        kind > 7 || compute < 0 || compute > 2 || (kind != 2 && translate) ||
-        (kind != 2 && kind != 7 && (compute || stage)))
+        !PyArg_ParseTuple(item, "siipp|s", &id, &kind, &compute, &stage, &translate, &schema) ||
+        kind < 0 || kind > 9 || ((kind >= 8) != bool(*schema)) || compute < 0 || compute > 2 ||
+        (kind != 2 && translate) || (kind != 2 && kind != 7 && kind != 9 && (compute || stage)))
     {
       PyErr_SetString(PyExc_TypeError, "Invalid external node descriptor");
       return nullptr;
     }
     effects.push_back({id,
                        kind == 1 || (kind >= 3 && kind <= 6),
-                       kind == 2 || kind == 7,
+                       kind == 2 || kind == 7 || kind == 9,
                        nodes::qx::Compute(compute),
                        bool(stage),
                        bool(translate),
                        kind >= 3 && kind <= 6 ? kind - 2 : 0,
-                       kind == 7});
+                       kind == 7,
+                       schema});
   }
   return PyBool_FromLong(nodes::qx::install(
       key, path, deps, std::move(effects), timeout, budget, max_children, worker_memory_mb));

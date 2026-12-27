@@ -5257,8 +5257,18 @@ static void def_qx_curve_position(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update_relations");
 }
 
+static void def_qx_schema(StructRNA *srna)
+{
+  PropertyRNA *prop = RNA_def_property(srna, "qx_has_schema", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "custom2", 1);
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+}
+
 static void def_qx_color(BlenderRNA * /*brna*/, StructRNA *srna)
 {
+  def_qx_schema(srna);
   PropertyRNA *prop = RNA_def_property(srna, "qx_translate", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "custom1", 1);
   RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
@@ -5275,6 +5285,7 @@ static void def_qx_color(BlenderRNA * /*brna*/, StructRNA *srna)
 static void def_qx_external(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   /* The socket layout must survive missing packages. Zero keeps the original Point template. */
+  def_qx_schema(srna);
   PropertyRNA *prop = RNA_def_property(srna, "qx_mesh_domain", PROP_INT, PROP_NONE);
   RNA_def_property_int_sdna(prop, nullptr, "custom1");
   RNA_def_property_range(prop, 0, 4);

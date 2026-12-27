@@ -2499,10 +2499,11 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
                     active = title
                 path = " / ".join([*(iface_(item, context) for item in node["submenu"]), title])
                 box.label(text=f"{editor}   {path}", translate=False)
-                if node["template"] in {"color", "layers"}:
+                if node["tree"] == "CompositorNodeTree":
+                    gizmo = node.get("gizmo", "none")
                     policy = iface_("Worker {}   GPU compositor {}   Gizmo {}").format(
                         iface_(node["compute"], "QX"), iface_(node["gpu_compositor"], "QX"),
-                        iface_(node.get("gizmo", "none"), "QX"))
+                        iface_(gizmo["type"] if isinstance(gizmo, dict) else gizmo, "QX"))
                     box.label(text=policy, translate=False)
             deps = ", ".join(f"{k} {v}" for k, v in package["dependencies"].items())
             box.label(text=iface_("Dependencies {}").format(deps or iface_("None")), translate=False)

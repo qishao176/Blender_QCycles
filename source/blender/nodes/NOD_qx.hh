@@ -7,15 +7,26 @@
 #include <string>
 #include <vector>
 
-namespace qx_wire {
-struct MeshSchema;
-}
+#include "QX_wire.hh"
 
 namespace blender {
 struct bNode;
 struct bNodeTree;
 struct Object;
+namespace nodes {
+class NodeDeclarationBuilder;
+}
+
 namespace nodes::qx {
+struct Port {
+  std::string id, name, source, mute;
+  uint32_t type = 0;
+  size_t source_index = 0;
+  int gizmo = 0; /* Image, horizontal and vertical inputs use 1, 2, 3. */
+  bool output = false, varying = false;
+  float value[4]{};
+};
+bool declare_schema(NodeDeclarationBuilder &builder, const bNode *node, bool compositor);
 enum class Compute : int { CPU, GPU, PreferGPU };
 struct Effect {
   std::string id;
@@ -24,6 +35,9 @@ struct Effect {
   bool stage, translate;
   int mesh_domain = 0;
   bool layers = false;
+  std::string schema;
+  std::vector<Port> ports;
+  std::vector<qx_wire::SocketPlane> layout;
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
@@ -51,12 +65,32 @@ Module lookup(const std::string &key,
               bool &program,
               bool compositor = false,
               const Effect **descriptor = nullptr);
-bool has_translate_gizmo(const bNode &node);
+bool matches(const bNode &node, const Effect &effect);
+bool has_translate_gizmo(const bNode &node, std::string *bindings = nullptr);
 struct Layers {
   uint32_t singles = 0;
   const float *planes[6] = {};
 };
+/* Reserve staging before materializing fields or reading textures. Keep the lease
+ * until the candidate has been validated and consumed. No pages are committed here. */
+struct Reservation {
+  uint64_t bytes = 0;
+  Reservation() = default;
+  Reservation(const Reservation &) = delete;
+  Reservation &operator=(const Reservation &) = delete;
+  void release();
+  ~Reservation();
+};
+struct Plan {
+  std::vector<qx_wire::SocketPlane> planes;
+  std::vector<const float *> inputs;
+  uint64_t input_bytes = 0, output_bytes = 0;
+  explicit Plan(const Effect &effect);
+  bool add(uint32_t shape, uint64_t count, bool needed);
+  bool reserve(const Module &module, Reservation &reservation, bool gpu = false) const;
+};
 struct Batch {
+  const Plan *plan = nullptr;
   uint64_t count;
   const float *data; /* Packed xyz, RGBA or MeshBatch columns. */
   const qx_wire::MeshSchema *mesh = nullptr;
@@ -69,12 +103,16 @@ struct Batch {
   float offset[3];
   std::string effect, attribute, source;
 };
-bool fits_mesh(const Module &module, uint64_t count, const qx_wire::MeshSchema &schema);
+bool fits_mesh(const Module &module,
+               uint64_t count,
+               const qx_wire::MeshSchema &schema,
+               Reservation *lease = nullptr);
 bool fits_image(const Module &module,
                 uint64_t width,
                 uint64_t height,
-                const Layers *layers = nullptr);
-bool fits(const Module &module, uint64_t count, bool column);
+                const Layers *layers = nullptr,
+                Reservation *lease = nullptr);
+bool fits(const Module &module, uint64_t count, bool column, Reservation *lease = nullptr);
 struct Candidate {
   std::unique_ptr<float[]> data;
   uint64_t epoch = 0;

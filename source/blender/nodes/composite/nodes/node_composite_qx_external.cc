@@ -26,6 +26,9 @@ using compositor::Color;
 
 static void declare(NodeDeclarationBuilder &b)
 {
+  if (qx::declare_schema(b, b.node_or_null(), true)) {
+    return;
+  }
   b.use_custom_socket_order();
   b.allow_any_socket_order();
   b.add_default_layout();
@@ -66,6 +69,9 @@ static void declare(NodeDeclarationBuilder &b)
 
 static void update(bNodeTree *tree, bNode *node)
 {
+  if (node->custom2 & 1) {
+    return;
+  }
   /* Persist the socket shape even when opening a file without its extension. */
   for (const auto name : {"Overlay"_ustr, "Mask"_ustr, "Value"_ustr, "Vector"_ustr, "Depth"_ustr})
   {
@@ -86,7 +92,9 @@ static qx::Module module(const bNode &node, const qx::Effect **descriptor = null
   const qx::Effect *effect = nullptr;
   auto package = qx::lookup(
       qx::binding(node, "qx_package"), qx::binding(node, "qx_effect"), program, true, &effect);
-  if (!package || node.custom1 != (effect->layers ? 2 : int(effect->translate))) {
+  if (!package || !qx::matches(node, *effect) ||
+      node.custom1 != (effect->layers ? 2 : int(effect->translate)))
+  {
     return nullptr;
   }
   if (descriptor) {
@@ -200,10 +208,12 @@ static const char *upload_image(const gpu::TextureFormat format,
   {
     return "HOST_GPU_OUTPUT_ALLOCATION_FAILED";
   }
-  const bool half = format == gpu::TextureFormat::SFLOAT_16_16_16_16;
+  const bool half = ELEM(
+      format, gpu::TextureFormat::SFLOAT_16_16_16_16, gpu::TextureFormat::SFLOAT_16);
   const eGPUDataFormat transfer = half ? GPU_DATA_HALF_FLOAT : GPU_DATA_FLOAT;
   const size_t bytes = count * (half ? sizeof(uint16_t) : sizeof(float));
-  if ((!half && format != gpu::TextureFormat::SFLOAT_32_32_32_32) ||
+  if ((!half &&
+       !ELEM(format, gpu::TextureFormat::SFLOAT_32_32_32_32, gpu::TextureFormat::SFLOAT_32)) ||
       GPU_texture_read_size_get(texture.get(), transfer, 0) != bytes)
   {
     return "HOST_GPU_OUTPUT_LAYOUT";
@@ -239,12 +249,13 @@ class ExternalOperation : public NodeOperation {
   static constexpr const char *plane_names[qx_wire::layer_count] = {
       "Image", "Overlay", "Mask", "Value", "Vector", "Depth"};
   const char *preflight_error_ = nullptr;
+  mutable qx::Reservation lease_;
 
   const char *check_size(const qx::Module &package,
                          const int2 size,
                          const qx::Layers *layers) const
   {
-    if (size.x <= 0 || size.y <= 0 || !qx::fits_image(package, size.x, size.y, layers)) {
+    if (size.x <= 0 || size.y <= 0 || !qx::fits_image(package, size.x, size.y, layers, &lease_)) {
       return "BUDGET_EXCEEDED";
     }
     const int max_size = context().use_gpu() ? 8192 : 32768;
@@ -254,11 +265,241 @@ class ExternalOperation : public NodeOperation {
     return nullptr;
   }
 
+  void mark_external()
+  {
+    context().has_external_image = true;
+  }
+
+  const char *plan_schema(const qx::Effect &effect,
+                          const qx::Module &package,
+                          qx::Plan &plan,
+                          const int2 size,
+                          const bool single)
+  {
+    const int limit = context().use_gpu() ? 8192 : 32768;
+    if (size.x <= 0 || size.y <= 0 || size.x > limit || size.y > limit) {
+      return "Image exceeds compositor allocation limits";
+    }
+    for (const qx::Port &p : effect.ports) {
+      const bool image = p.output ? (p.varying && !single) : !get_input(p.id).is_single_value();
+      if (image && !p.varying) {
+        return "EXPECTED_SINGLE";
+      }
+      if (!plan.add(image ? qx_wire::ImagePlane : qx_wire::Single,
+                    image ? uint64_t(size.x) * size.y : 1,
+                    !p.output || get_result(p.id).should_compute()))
+      {
+        return "BAD_INPUT_LAYOUT";
+      }
+    }
+    return plan.reserve(package, lease_, context().use_gpu()) ? nullptr : "BUDGET_EXCEEDED";
+  }
+
+  std::string execute_schema(const qx::Module &package, const qx::Effect &effect)
+  {
+    const auto &ports = effect.ports;
+    const Domain *domain = nullptr;
+    for (const qx::Port &p : ports) {
+      if (p.output) {
+        continue;
+      }
+      const Result &input = get_input(p.id);
+      const ResultType expected = p.type == 4 ? ResultType::Color :
+                                  p.type == 3 ? ResultType::Float3 :
+                                                ResultType::Float;
+      if (input.type() != expected) {
+        return "BAD_INPUT_TYPE";
+      }
+      if (input.is_single_value()) {
+        continue;
+      }
+      if (domain && !Domain::is_equal(*domain, input.domain())) {
+        return "BAD_INPUT_DOMAIN";
+      }
+      domain = &input.domain();
+    }
+    const int2 size = domain ? domain->data_size : int2(1);
+    qx::Plan plan(effect);
+    if (auto reason = plan_schema(effect, package, plan, size, !domain)) {
+      return reason;
+    }
+    qx::Batch batch{};
+    batch.effect = effect.id;
+    batch.plan = &plan;
+    batch.width = size.x;
+    batch.height = size.y;
+    batch.count = uint64_t(size.x) * size.y;
+    batch.single_color = !domain;
+    batch.compute = effect.compute;
+    batch.gpu_staging = context().use_gpu() && domain;
+    std::vector<std::unique_ptr<float[]>> readbacks(ports.size());
+    for (size_t i = 0; i < ports.size(); i++) {
+      const auto &p = ports[i];
+      if (p.output) {
+        continue;
+      }
+      const Result &input = get_input(p.id);
+      if (input.is_single_value()) {
+        plan.inputs[i] = p.type == 4 ?
+                             reinterpret_cast<const float *>(&input.get_single_value<Color>()) :
+                         p.type == 3 ?
+                             reinterpret_cast<const float *>(&input.get_single_value<float3>()) :
+                             &input.get_single_value<float>();
+      }
+      else if (context().use_gpu()) {
+        if (auto error = read_image(input.gpu_texture(), size, p.type, readbacks[i])) {
+          return error;
+        }
+        plan.inputs[i] = readbacks[i].get();
+      }
+      else {
+        if (uint64_t(input.cpu_data().size()) != batch.count) {
+          return "BAD_INPUT_LAYOUT";
+        }
+        plan.inputs[i] = static_cast<const float *>(input.cpu_data().data());
+      }
+    }
+    qx::Candidate result;
+    if (auto error = qx::run(package, batch, result); !error.empty()) {
+      return error;
+    }
+    readbacks.clear();
+    if (!qx::current(package, result.epoch) || context().is_canceled()) {
+      return "CANCELLED";
+    }
+    /* Prepare all owners before publishing any socket. CPU outputs share the
+     * validated snapshot. GPU outputs own distinct textures and reuse one scratch. */
+    std::vector<ImplicitSharingPtr<>> owners(ports.size());
+    std::vector<gpu::Texture *> textures(ports.size());
+    std::unique_ptr<float[]> scratch;
+    float *base = result.data.get();
+    ImplicitSharingPtr<> shared;
+    for (size_t i = 0; i < ports.size(); i++) {
+      const auto &p = ports[i];
+      if (plan.planes[i].access != 2 || plan.planes[i].shape == qx_wire::Single) {
+        continue;
+      }
+      if (!context().use_gpu() && shared) {
+        owners[i] = shared;
+        continue;
+      }
+      auto *owner = new (std::nothrow) SharedImage();
+      if (!owner) {
+        return "HOST_CPU_OWNER_OOM";
+      }
+      owners[i] = ImplicitSharingPtr<>(owner);
+      if (!context().use_gpu()) {
+        owner->pixels = std::move(result.data);
+        shared = owners[i];
+        continue;
+      }
+      const float *pixels = base + plan.planes[i].offset / 4;
+      const uint32_t channels = p.type == 1 ? 1 : 4;
+      if (!scratch) {
+        scratch.reset(new (std::nothrow) float[batch.count * 4]);
+      }
+      if (!scratch) {
+        return "HOST_GPU_UPLOAD_CPU_OOM";
+      }
+      std::unique_ptr<float[]> padded;
+      if (p.type == 3) {
+        padded.reset(new (std::nothrow) float[batch.count * 4]);
+        if (!padded) {
+          return "HOST_GPU_UPLOAD_CPU_OOM";
+        }
+        for (uint64_t j = 0; j < batch.count; j++) {
+          memcpy(padded.get() + j * 4, pixels + j * 3, 3 * sizeof(float));
+          padded[j * 4 + 3] = 0;
+        }
+        pixels = padded.get();
+      }
+      /* Exercise cleanup after earlier outputs already own private textures. */
+      if (test_failure(2708) && p.type == qx_wire::Vec3) {
+        return "HOST_GPU_OUTPUT_ALLOCATION_FAILED";
+      }
+      if (auto reason = upload_image(get_result(p.id).get_gpu_texture_format(),
+                                     size,
+                                     batch.count * channels,
+                                     pixels,
+                                     scratch.get(),
+                                     owner->texture))
+      {
+        return reason;
+      }
+      textures[i] = owner->texture.get();
+    }
+    if (!qx::current(package, result.epoch) || context().is_canceled()) {
+      return "CANCELLED";
+    }
+    for (size_t i = 0; i < ports.size(); i++) {
+      const auto &p = ports[i];
+      if (plan.planes[i].access != 2) {
+        continue;
+      }
+      Result &output = get_result(p.id);
+      const float *pixels = base + plan.planes[i].offset / 4;
+      if (plan.planes[i].shape == qx_wire::Single) {
+        output.allocate_single_value();
+        if (p.type == 4) {
+          output.set_single_value(Color(float4(pixels)));
+        }
+        else if (p.type == 3) {
+          output.set_single_value(float3(pixels));
+        }
+        else {
+          output.set_single_value(*pixels);
+        }
+      }
+      else {
+        if (context().use_gpu()) {
+          output.share_data(textures[i], std::move(owners[i]));
+        }
+        else {
+          output.share_data(pixels, size, std::move(owners[i]));
+        }
+        output.domain() = *domain;
+        mark_external();
+      }
+    }
+    return {};
+  }
+
   /* Native realization may allocate all six inputs, or clamp a transformed
    * domain to the compositor limit. Reject oversized plans before either. */
   void evaluate_input_processors() override
   {
-    if (node().custom1 == 2) {
+    if (node().custom2 & 1) {
+      const qx::Effect *effect = nullptr;
+      const auto package = module(node(), &effect);
+      if (!package || !(G.f & G_FLAG_SCRIPT_AUTOEXEC) || (context().use_gpu() && !effect->stage)) {
+        preflight_error_ = "Extension unavailable during input processing";
+        return;
+      }
+      bool single = true;
+      const int limit = context().use_gpu() ? 8192 : 32768;
+      for (const auto &p : effect->ports) {
+        if (p.output || get_input(p.id).is_single_value()) {
+          continue;
+        }
+        const auto size = get_input(p.id).domain().data_size;
+        if (size.x <= 0 || size.y <= 0 || size.x > limit || size.y > limit) {
+          preflight_error_ = "Image exceeds compositor allocation limits";
+          return;
+        }
+        single = false;
+      }
+      qx::Plan plan(*effect);
+      preflight_error_ = plan_schema(*effect,
+                                     package,
+                                     plan,
+                                     single ? int2(1) :
+                                              compute_domain().realize_transformation().data_size,
+                                     single);
+      if (preflight_error_) {
+        return;
+      }
+    }
+    else if (node().custom1 == 2) {
       const qx::Effect *effect = nullptr;
       const auto package = module(node(), &effect);
       if (!package || !(G.f & G_FLAG_SCRIPT_AUTOEXEC) || (context().use_gpu() && !effect->stage)) {
@@ -292,8 +533,7 @@ class ExternalOperation : public NodeOperation {
  public:
   ExternalOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    /* Preserve the old ColorBatch input domain. Layers alone requests native
-     * realization, in socket order, before accessing any pixel data. */
+    /* Preserve the old ColorBatch domain. Layers and schema ports use native realization. */
     if (node.custom1 == 2) {
       get_input_descriptor("Image").realization_mode = InputRealizationMode::OperationDomain;
     }
@@ -301,15 +541,26 @@ class ExternalOperation : public NodeOperation {
 
   void execute() override
   {
+    execute_batch();
+    lease_.release();
+  }
+
+  void execute_batch()
+  {
     static_assert(sizeof(Color) == 4 * sizeof(float));
-    const Result &input = get_input("Image");
-    const Result &factor = get_input("Factor");
-    Result &output = get_result("Image");
     auto fail = [&](const std::string &reason) {
       const std::string message = "QCycles " + qx::binding(node(), "qx_package") + " " +
                                   qx::binding(node(), "qx_effect") + ": " + reason;
       add_warning(NodeWarningType::Error, reason);
-      output.allocate_invalid();
+      for (const bNodeSocket *socket : node().output_sockets()) {
+        if (!socket->is_available()) {
+          continue;
+        }
+        Result &out = get_result(socket->identifier);
+        if (out.should_compute() && !out.is_allocated()) {
+          out.allocate_invalid();
+        }
+      }
       context().fail_evaluation();
       if (RenderContext *render = context().render_context()) {
         BKE_report(render->reports, RPT_ERROR, message.c_str());
@@ -328,8 +579,21 @@ class ExternalOperation : public NodeOperation {
       return fail("GPU_COMPOSITOR_UNSUPPORTED");
     }
     if (preflight_error_) {
+      if (!effect->ports.empty()) {
+        qx::host_error(package, effect->id, preflight_error_);
+      }
       return fail(preflight_error_);
     }
+    if (!effect->ports.empty()) {
+      if (auto error = execute_schema(package, *effect); !error.empty()) {
+        qx::host_error(package, effect->id, error.c_str());
+        fail(error);
+      }
+      return;
+    }
+    const Result &input = get_input("Image");
+    const Result &factor = get_input("Factor");
+    Result &output = get_result("Image");
     if (!factor.is_single_value() || !std::isfinite(factor.get_single_value<float>())) {
       return fail("Expected a single finite factor");
     }
@@ -478,7 +742,7 @@ class ExternalOperation : public NodeOperation {
       output.share_data(owner->pixels.get(), size, ImplicitSharingPtr<>(owner));
     }
     output.domain() = *domain;
-    context().has_external_image = true;
+    mark_external();
   }
 };
 

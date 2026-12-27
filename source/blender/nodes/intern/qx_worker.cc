@@ -3,21 +3,27 @@
 #include "BKE_idprop.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
+#include "BLI_simd.hh"
 #include "BLI_string_ref.hh"
+#include "BLI_string_utf8.hh"
 #include "DNA_modifier_types.h"
 #include "DNA_node_types.h"
 #include "DNA_object_types.h"
 #include "NOD_qx.hh"
+#include "NOD_socket_declarations.hh"
+#include "NOD_socket_declarations_geometry.hh"
 #include "QX_wire.hh"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <new>
 #include <set>
+#include <sstream>
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -56,10 +62,10 @@ struct Region {
     }
     handle.reset();
   }
-  bool create(DWORD bytes)
+  bool create(uint64_t bytes)
   {
-    handle.reset(
-        CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bytes, nullptr));
+    handle.reset(CreateFileMappingW(
+        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, DWORD(bytes >> 32), DWORD(bytes), nullptr));
     return handle.h && (data = MapViewOfFile(handle.h, FILE_MAP_WRITE, 0, 0, bytes));
   }
   ~Region()
@@ -115,7 +121,7 @@ struct Child {
                                               JOB_OBJECT_LIMIT_PROCESS_MEMORY |
                                               JOB_OBJECT_LIMIT_JOB_MEMORY |
                                               JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1 + max_children;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1u + DWORD(max_children);
     /* One shared commit limit, independent of the per-batch staging budget. */
     limits.JobMemoryLimit = worker_memory;
     limits.ProcessMemoryLimit = worker_memory;
@@ -238,6 +244,222 @@ static Module find_module(const std::string &key)
   return it == registry.end() ? nullptr : it->second;
 }
 
+/* The installed descriptor and the saved copy use the same bounded, non-recursive
+ * grammar. Never load code, follow a path or trust a type name from the file. */
+static bool parse_schema(const std::string &code, const bool compositor, std::vector<Port> &ports)
+{
+  std::istringstream lines(code);
+  std::string line, bypass;
+  if (!std::getline(lines, line)) {
+    return false;
+  }
+  std::string gizmo[3];
+  int pending = 0;
+  if (compositor && line.starts_with("1C ")) {
+    std::istringstream names(line.substr(3));
+    if (!(names >> gizmo[0] >> gizmo[1] >> gizmo[2]) || !names.eof()) {
+      return false;
+    }
+    pending = 3;
+  }
+  else if (line != (compositor ? "1C" : "1G")) {
+    return false;
+  }
+  std::map<std::string, size_t> inputs;
+  std::set<std::string> ids;
+  bool outputs = false, mesh = false, field = false;
+  while (std::getline(lines, line)) {
+    std::istringstream row(line);
+    row.imbue(std::locale::classic());
+    std::string direction, type, shape;
+    Port p;
+    if (!(row >> direction >> p.id >> type >> shape >> p.source >> p.mute) ||
+        (direction != "i" && direction != "o") || p.id.size() >= 40 || p.id[0] < 'a' ||
+        p.id[0] > 'z' ||
+        p.id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos ||
+        !ids.insert(p.id).second)
+    {
+      return false;
+    }
+    p.output = direction == "o";
+    if (!p.output && outputs) {
+      return false;
+    }
+    outputs |= p.output;
+    for (float &v : p.value) {
+      if (!(row >> v) || !std::isfinite(v)) {
+        return false;
+      }
+    }
+    if (row.get() != ' ' || !std::getline(row, p.name) || p.name.empty() || p.name.size() >= 64 ||
+        p.name.find('\0') != std::string::npos ||
+        BLI_str_utf8_invalid_byte(p.name.data(), p.name.size()) >= 0)
+    {
+      return false;
+    }
+    if (type == "NodeSocketFloat") {
+      p.type = Scalar;
+    }
+    else if (type == "NodeSocketVector") {
+      p.type = Vec3;
+    }
+    else if (compositor && type == "NodeSocketColor") {
+      p.type = RGBA;
+    }
+    else if (!compositor && type == "NodeSocketGeometry") {
+      p.type = Positions;
+    }
+    else {
+      return false;
+    }
+    p.varying = shape != "SINGLE";
+    if (p.varying && (p.type == Positions ||
+                      (compositor ? shape != "DYNAMIC" : (shape != "FIELD" || p.output))))
+    {
+      return false;
+    }
+    field |= !compositor && p.varying;
+    if (!p.output) {
+      if (p.source != "-" || p.mute != "-") {
+        return false;
+      }
+      for (int i = 0; i < 3; i++) {
+        if (p.id != gizmo[i]) {
+          continue;
+        }
+        if (p.gizmo || (i == 0 ? p.type != RGBA : (p.type != Scalar || p.varying))) {
+          return false;
+        }
+        p.gizmo = i + 1;
+        pending--;
+      }
+      inputs.emplace(p.id, ports.size());
+      mesh |= p.type == Positions;
+    }
+    else {
+      const auto compatible = [&](const std::string &id) {
+        auto it = inputs.find(id);
+        return it != inputs.end() && ports[it->second].type == p.type;
+      };
+      if (p.type == Positions ? !compatible(p.source) : p.source != "-") {
+        return false;
+      }
+      if (p.type == Positions) {
+        p.source_index = inputs.at(p.source);
+      }
+      if (p.mute != "-") {
+        if (!compatible(p.mute) || (!bypass.empty() && bypass != p.mute)) {
+          return false;
+        }
+        bypass = p.mute;
+      }
+    }
+    ports.push_back(std::move(p));
+  }
+  return !pending && !inputs.empty() && outputs && (!field || mesh);
+}
+
+bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool compositor)
+{
+  if (!node || !(node->custom2 & 1)) {
+    return false;
+  }
+  /* Use the registered plan when possible. Files may also be opened before
+   * extension registration, or with an incompatible package installed. */
+  bool program;
+  const Effect *effect = nullptr;
+  const auto package = lookup(
+      binding(*node, "qx_package"), binding(*node, "qx_effect"), program, compositor, &effect);
+  const std::string saved = binding(*node, "qx_schema");
+  const bool use_registered = package && !saved.empty() && effect->schema == saved;
+  std::vector<Port> fallback;
+  if (!use_registered && !parse_schema(saved, compositor, fallback)) {
+    return true;
+  }
+  const auto &ports = use_registered ? effect->ports : fallback;
+  std::string bypass;
+  for (const Port &p : ports) {
+    if (p.mute != "-") {
+      bypass = p.mute;
+    }
+  }
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+  b.add_default_layout();
+  for (const Port &p : ports) {
+    const UString name(p.name), id(p.id);
+    BaseSocketDeclarationBuilder *socket = nullptr;
+    switch (p.type) {
+      case Scalar:
+        if (p.output) {
+          socket = &b.add_output<decl::Float>(name, id);
+        }
+        else {
+          auto &input = b.add_input<decl::Float>(name, id).default_value(p.value[0]);
+          if (p.gizmo) {
+            input.subtype(PROP_PIXEL).min(-10000.0f).max(10000.0f);
+          }
+          socket = &input;
+        }
+        break;
+      case Vec3:
+        socket = p.output ? &b.add_output<decl::Vector>(name, id) :
+                            &b.add_input<decl::Vector>(name, id).default_value(float3(p.value));
+        break;
+      case RGBA:
+        socket = p.output ? &b.add_output<decl::Color>(name, id) :
+                            &b.add_input<decl::Color>(name, id).default_value(
+                                {p.value[0], p.value[1], p.value[2], p.value[3]});
+        break;
+      case Positions:
+        socket = p.output ? &b.add_output<decl::Geometry>(name, id).propagate_all_geometry() :
+                            &b.add_input<decl::Geometry>(name, id);
+        break;
+      default:
+        BLI_assert_unreachable();
+        return true;
+    }
+    if (p.varying) {
+      if (compositor) {
+        socket->structure_type(StructureType::Dynamic);
+      }
+      else {
+        socket->evaluated_geometry_field();
+      }
+    }
+    socket->no_muted_links(p.output ? p.mute == "-" : p.id != bypass);
+  }
+  return true;
+}
+
+bool matches(const bNode &node, const Effect &effect)
+{
+  if (effect.schema.empty()) {
+    return !(node.custom2 & 1);
+  }
+  const IDProperty *saved = IDP_GetPropertyFromGroup_null(node.prop, "qx_schema");
+  if (!(node.custom2 & 1) || node.custom1 || !saved || saved->type != IDP_STRING ||
+      saved->subtype != IDP_STRING_SUB_UTF8 || saved->len != effect.schema.size() + 1 ||
+      memcmp(IDP_string_get(saved), effect.schema.data(), effect.schema.size()) != 0)
+  {
+    return false;
+  }
+  auto *input = node.inputs.first();
+  auto *output = node.outputs.first();
+  for (const auto &port : effect.ports) {
+    auto *&s = port.output ? output : input;
+    const auto type = port.type == Positions ? SOCK_GEOMETRY :
+                      port.type == Scalar    ? SOCK_FLOAT :
+                      port.type == Vec3      ? SOCK_VECTOR :
+                                               SOCK_RGBA;
+    if (!s || s->type != type || s->identifier != port.id || !s->is_available()) {
+      return false;
+    }
+    s = s->next;
+  }
+  return !input && !output;
+}
+
 bool install(std::string key,
              std::string executable,
              std::string dependency,
@@ -251,13 +473,25 @@ bool install(std::string key,
   return false;
 #else
   if (key.empty() || key.size() >= 64 || wide(executable).empty() || timeout_ms < 0 ||
-      budget_mb < 1 || budget_mb > 512 || effects.empty() || effects.size() > 64 ||
-      max_children < 0 || max_children > 8 || worker_memory_mb < 1 ||
+      budget_mb < 1 || uint64_t(budget_mb) > (SIZE_MAX >> 20) || effects.empty() ||
+      max_children < 0 || max_children == INT_MAX || worker_memory_mb < 1 ||
       uint64_t(worker_memory_mb) > (SIZE_MAX >> 20))
   {
     return false;
   }
-  for (const Effect &effect : effects) {
+  for (Effect &effect : effects) {
+    if (!effect.schema.empty() && !parse_schema(effect.schema, effect.compositor, effect.ports)) {
+      return false;
+    }
+    effect.layout.reserve(effect.ports.size());
+    for (const Port &port : effect.ports) {
+      SocketPlane plane{};
+      memcpy(plane.id, port.id.c_str(), port.id.size() + 1);
+      plane.type = port.type;
+      plane.access = port.output ? 2 : 1;
+      plane.stride = (port.type == Positions ? 3 : port.type) * sizeof(float);
+      effect.layout.push_back(plane);
+    }
     if (effect.id.empty() || effect.id.size() >= 64) {
       return false;
     }
@@ -266,6 +500,9 @@ bool install(std::string key,
   p->key = key;
   p->exe = std::move(executable);
   p->dependency = std::move(dependency);
+  std::sort(effects.begin(), effects.end(), [](const Effect &a, const Effect &b) {
+    return a.id < b.id;
+  });
   p->effects = std::move(effects);
   p->timeout = timeout_ms;
   p->max_children = max_children;
@@ -318,8 +555,8 @@ void host_error(const Module &module, const std::string &effect, const char *rea
 std::string binding(const bNode &node, const char *key)
 {
   const IDProperty *value = IDP_GetPropertyFromGroup_null(node.prop, key);
-  if (!value || value->type != IDP_STRING || value->len < 2 || value->len > 64 ||
-      value->subtype != IDP_STRING_SUB_UTF8)
+  if (!value || value->type != IDP_STRING || value->len < 2 ||
+      (value->len > 64 && strcmp(key, "qx_schema") != 0) || value->subtype != IDP_STRING_SUB_UTF8)
   {
     return {};
   }
@@ -333,28 +570,52 @@ Module lookup(const std::string &key,
               const Effect **descriptor)
 {
   if (auto p = find_module(key)) {
-    for (const Effect &e : p->effects) {
-      if (e.id == effect && e.compositor == compositor) {
-        if (descriptor) {
-          *descriptor = &e;
-        }
-        program = e.program;
-        return p;
+    const auto it = std::lower_bound(
+        p->effects.begin(), p->effects.end(), effect, [](const Effect &e, const std::string &id) {
+          return e.id < id;
+        });
+    if (it != p->effects.end() && it->id == effect && it->compositor == compositor) {
+      if (descriptor) {
+        *descriptor = &*it;
       }
+      program = it->program;
+      return p;
     }
   }
   return nullptr;
 }
-bool has_translate_gizmo(const bNode &node)
+bool has_translate_gizmo(const bNode &node, std::string *bindings)
 {
-  if (node.custom1 != 1 || StringRef(node.idname) != "CompositorNodeQXExternal") {
+  if ((node.custom1 != 1 && !(node.custom2 & 1)) ||
+      StringRef(node.idname) != "CompositorNodeQXExternal")
+  {
     return false;
   }
   const Effect *descriptor = nullptr;
   bool program;
   const auto module = lookup(
       binding(node, "qx_package"), binding(node, "qx_effect"), program, true, &descriptor);
-  return module && descriptor->translate;
+  if (!module || !matches(node, *descriptor)) {
+    return false;
+  }
+  if (descriptor->translate) {
+    if (bindings) {
+      bindings[0] = "Image";
+      bindings[1] = "X";
+      bindings[2] = "Y";
+    }
+    return true;
+  }
+  bool found = false;
+  for (const auto &port : descriptor->ports) {
+    if (port.gizmo) {
+      found = true;
+      if (bindings) {
+        bindings[port.gizmo - 1] = port.id;
+      }
+    }
+  }
+  return found;
 }
 
 bool current(const Module &module, uint64_t epoch)
@@ -441,7 +702,139 @@ static std::string exchange_task(
 }
 #endif
 
-bool fits_image(const Module &module, uint64_t width, uint64_t height, const Layers *layers)
+static std::atomic<uint64_t> reserved{0};
+
+Reservation::~Reservation()
+{
+  release();
+}
+
+void Reservation::release()
+{
+  if (bytes) {
+    reserved.fetch_sub(bytes);
+  }
+  bytes = 0;
+}
+
+static bool admit(const Module &module, const uint64_t bytes, Reservation *lease)
+{
+  if (bytes > module->budget) {
+    return false;
+  }
+  if (!lease || lease->bytes >= bytes) {
+    return true;
+  }
+  uint64_t limit = UINT64_MAX;
+#ifdef _WIN32
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (!GlobalMemoryStatusEx(&status)) {
+    return false;
+  }
+  /* Keep headroom for Blender, the driver and other processes. A host policy can
+   * replace the default shared pool, never the live physical and commit check. */
+  limit = status.ullTotalPhys / 2;
+  wchar_t setting[32]{};
+  const DWORD n = GetEnvironmentVariableW(L"QCYCLES_NODE_STAGING_MB", setting, 32);
+  if (n) {
+    if (n >= 32 || setting[0] < L'0' || setting[0] > L'9') {
+      return false;
+    }
+    wchar_t *end;
+    const uint64_t mb = wcstoull(setting, &end, 10);
+    if (*end || !mb || mb > (UINT64_MAX >> 20)) {
+      return false;
+    }
+    limit = mb << 20;
+  }
+  if (bytes > std::min(status.ullAvailPhys, status.ullAvailPageFile) / 2) {
+    return false;
+  }
+#endif
+  const uint64_t extra = bytes - lease->bytes;
+  uint64_t used = reserved.load();
+  do {
+    if (used > limit || extra > limit - used) {
+      return false;
+    }
+  } while (!reserved.compare_exchange_weak(used, used + extra));
+  lease->bytes = bytes;
+  return true;
+}
+
+Plan::Plan(const Effect &effect) : planes(effect.layout)
+{
+  input_bytes = planes.size() * sizeof(SocketPlane);
+  inputs.reserve(planes.size());
+}
+
+bool Plan::add(uint32_t shape, uint64_t count, bool needed)
+{
+  const size_t index = inputs.size();
+  if (index >= planes.size() || !count || count > max_points || (shape == Single && count != 1)) {
+    return false;
+  }
+  inputs.push_back(nullptr);
+  SocketPlane &plane = planes[index];
+  plane.shape = shape;
+  if (!needed && plane.access == 2) {
+    plane.access = 0;
+    return true;
+  }
+  plane.count = count;
+  uint64_t &size = plane.access == 2 ? output_bytes : input_bytes;
+  plane.offset = size;
+  if (count > (SIZE_MAX - size) / plane.stride) {
+    return false;
+  }
+  size += count * plane.stride;
+  return true;
+}
+
+bool Plan::reserve(const Module &module, Reservation &lease, bool gpu) const
+{
+  /* Account for private results, readback and padded GPU vectors before allocation. */
+  if (planes.size() != inputs.size() || !output_bytes || input_bytes > SIZE_MAX / 4 ||
+      output_bytes > SIZE_MAX / 4)
+  {
+    return false;
+  }
+  uint64_t size = 2 * (input_bytes + output_bytes);
+  if (size > SIZE_MAX - guard_size) {
+    return false;
+  }
+  size += guard_size;
+  if (gpu) {
+    uint64_t upload = 0;
+    for (const SocketPlane &plane : planes) {
+      if (plane.shape != ImagePlane || !plane.access) {
+        continue;
+      }
+      if (plane.access == 1 && plane.type == Vec3) {
+        if (plane.count > (SIZE_MAX - size) / 4) {
+          return false;
+        }
+        size += plane.count * 4;
+      }
+      /* One reusable RGBA scratch, optional vector padding and half conversion. */
+      if (plane.access == 2) {
+        upload = std::max(upload, plane.count * (plane.type == Vec3 ? 40 : 24));
+      }
+    }
+    if (upload > SIZE_MAX - size) {
+      return false;
+    }
+    size += upload;
+  }
+  return admit(module, size, &lease);
+}
+
+bool fits_image(const Module &module,
+                uint64_t width,
+                uint64_t height,
+                const Layers *layers,
+                Reservation *lease)
 {
   /* Reserve input readback + mapping, output mapping + private candidate. On GPU,
    * Float3 occupies four channels until packed. Never multiply unbounded dimensions. */
@@ -449,7 +842,7 @@ bool fits_image(const Module &module, uint64_t width, uint64_t height, const Lay
     const uint64_t count = width * height;
     const uint64_t floats = layers ? layers_shape(count, layers->singles).floats : count * 4;
     const uint64_t padding = layers && !(layers->singles & (1u << 4)) ? count * 4 : 0;
-    if (floats && floats * 8 + count * 32 + padding + guard_size <= module->budget) {
+    if (floats && admit(module, floats * 8 + count * 32 + padding + guard_size, lease)) {
       return true;
     }
   }
@@ -458,7 +851,7 @@ bool fits_image(const Module &module, uint64_t width, uint64_t height, const Lay
   return false;
 }
 
-bool fits_mesh(const Module &module, uint64_t count, const MeshSchema &schema)
+bool fits_mesh(const Module &module, uint64_t count, const MeshSchema &schema, Reservation *lease)
 {
   /* Both the host snapshot and its read-only mapping include a selection byte.
    * The reply mapping and its private copy never contain reference columns. */
@@ -466,7 +859,7 @@ bool fits_mesh(const Module &module, uint64_t count, const MeshSchema &schema)
   const uint64_t element = 8 * (shape.input + shape.output) + 2;
   if (!shape.output || !count || count > max_points ||
       (schema.domain == MeshDetail && count != 1) ||
-      count > (module->budget - sizeof(MeshSchema) - guard_size) / element)
+      !admit(module, count * element + sizeof(MeshSchema) + guard_size, lease))
   {
     host_error(module, "MeshBatch", "BUDGET_EXCEEDED");
     return false;
@@ -474,11 +867,11 @@ bool fits_mesh(const Module &module, uint64_t count, const MeshSchema &schema)
   return true;
 }
 
-bool fits(const Module &module, uint64_t count, bool column)
+bool fits(const Module &module, uint64_t count, bool column, Reservation *lease)
 {
   /* Input, output, private copy, selection and optional materialized float column. */
   const uint64_t per_point = column ? 54 : 38;
-  if (!count || count > max_points || count > (module->budget - guard_size) / per_point) {
+  if (!count || count > max_points || !admit(module, count * per_point + guard_size, lease)) {
     std::lock_guard guard(module->diagnostics);
     module->info.message = "BUDGET_EXCEEDED";
     return false;
@@ -487,6 +880,33 @@ bool fits(const Module &module, uint64_t count, bool column)
 }
 
 #ifdef _WIN32
+/* Validate exactly the bytes being copied. Read each shared word once, even if
+ * a faulty peer is still writing. An all-ones exponent covers NaN and infinity. */
+static bool copy_finite(float *dst, const float *src, const size_t count)
+{
+  size_t i = 0;
+#  if defined(_M_X64) || BLI_HAVE_SSE2
+  const __m128i exponent = _mm_set1_epi32(0x7f800000);
+  __m128i invalid = _mm_setzero_si128();
+  for (; i + 4 <= count; i += 4) {
+    const __m128i bits = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), bits);
+    invalid = _mm_or_si128(invalid, _mm_cmpeq_epi32(_mm_and_si128(bits, exponent), exponent));
+  }
+  if (_mm_movemask_epi8(invalid)) {
+    return false;
+  }
+#  endif
+  for (; i < count; i++) {
+    const float value = src[i];
+    if (!std::isfinite(value)) {
+      return false;
+    }
+    dst[i] = value;
+  }
+  return true;
+}
+
 /* Caller owns the package lane. A failed attempt retires its process and both mappings
  * before the next one may start. Only an explicit error from the GPU batch is retryable. */
 static std::string attempt(const Module &p,
@@ -514,7 +934,14 @@ static std::string attempt(const Module &p,
   const MeshShape shape = b.mesh ? mesh_shape(*b.mesh) : MeshShape{};
   const uint32_t stride = b.mesh ? shape.output * 4 : (image || b.values ? 16 : 12);
   bool valid;
-  if (b.mesh) {
+  if (b.plan) {
+    valid = !b.layers && !b.mesh && !b.values && !b.selection && b.count &&
+            b.count <= max_points && (!image || uint64_t(b.width) * b.height == b.count) &&
+            b.plan->output_bytes && b.plan->planes.size() <= UINT32_MAX &&
+            b.plan->inputs.size() == b.plan->planes.size() && b.plan->input_bytes <= p->budget &&
+            b.plan->output_bytes <= p->budget - b.plan->input_bytes;
+  }
+  else if (b.mesh) {
     valid = !image && !b.values && b.selection && fits_mesh(p, b.count, *b.mesh);
   }
   else if (image) {
@@ -528,35 +955,51 @@ static std::string attempt(const Module &p,
   if (b.layers) {
     valid = valid && image && !b.mesh && b.single_color == (b.layers->singles == all_singles);
   }
-  if (!valid || (!b.layers && !b.data) || b.source.size() > max_program || b.effect.size() >= 64 ||
-      b.attribute.size() >= 64)
+  if (!valid || (!b.plan && !b.layers && !b.data) || b.source.size() > max_program ||
+      b.effect.size() >= 64 || b.attribute.size() >= 64)
   {
     return reject("BUDGET_EXCEEDED");
   }
-  const DWORD bytes = DWORD(b.count * stride);
+  const uint64_t bytes = b.plan ? b.plan->output_bytes : b.count * stride;
   const LayersShape layout = b.layers ? layers_shape(b.count, b.layers->singles) : LayersShape{};
-  const DWORD payload = b.layers ? DWORD(layout.floats * sizeof(float)) :
-                        b.mesh   ? DWORD(sizeof(MeshSchema) + b.count * shape.input * 4) :
-                                   bytes;
-  const DWORD input_bytes = payload + (image ? 0 : DWORD(b.count));
+  const uint64_t payload = b.plan   ? b.plan->input_bytes :
+                           b.layers ? layout.floats * sizeof(float) :
+                           b.mesh   ? (sizeof(MeshSchema) + b.count * shape.input * 4) :
+                                      bytes;
+  const uint64_t input_bytes = payload + ((image || b.plan) ? 0 : b.count);
   Region input, output;
   out.data.reset(new (std::nothrow) float[bytes / 4]);
   if (!out.data || !input.create(input_bytes) || !output.create(bytes + guard_size)) {
     return reject("HOST_CPU_OOM");
   }
-  if (b.layers) {
+  if (b.plan) {
+    const Plan &plan = *b.plan;
+    memcpy(input.data, plan.planes.data(), plan.planes.size() * sizeof(SocketPlane));
+    for (size_t i = 0; i < plan.planes.size(); i++) {
+      const SocketPlane &plane = plan.planes[i];
+      if (plane.access != 1) {
+        continue;
+      }
+      if (!plan.inputs[i] || !valid_range(plane.offset, plane.count, plane.stride, input_bytes)) {
+        return reject("BAD_INPUT_LAYOUT");
+      }
+      auto *dst = static_cast<float *>(input.data) + plane.offset / 4;
+      if (!copy_finite(dst, plan.inputs[i], plane.count * plane.stride / 4)) {
+        return reject("NON_FINITE_INPUT");
+      }
+    }
+  }
+  else if (b.layers) {
     static_assert(sizeof(b.layers->planes) == layer_count * sizeof(const float *));
     for (uint32_t i = 0; i < layer_count; i++) {
       const uint64_t end_float = i + 1 == layer_count ? layout.floats : layout.offsets[i + 1];
       if (!b.layers->planes[i]) {
         return reject("BAD_INPUT_LAYOUT");
       }
-      memcpy(static_cast<float *>(input.data) + layout.offsets[i],
-             b.layers->planes[i],
-             (end_float - layout.offsets[i]) * sizeof(float));
-    }
-    for (uint64_t i = 0; i < layout.floats; i++) {
-      if (!std::isfinite(static_cast<const float *>(input.data)[i])) {
+      if (!copy_finite(static_cast<float *>(input.data) + layout.offsets[i],
+                       b.layers->planes[i],
+                       end_float - layout.offsets[i]))
+      {
         return reject("NON_FINITE_INPUT");
       }
     }
@@ -572,7 +1015,7 @@ static std::string attempt(const Module &p,
   if (b.values) {
     memcpy(static_cast<char *>(input.data) + b.count * 12, b.values, b.count * 4);
   }
-  if (!image) {
+  if (!image && !b.plan) {
     memcpy(static_cast<char *>(input.data) + payload, b.selection, b.count);
   }
   memset(static_cast<uint8_t *>(output.data) + bytes, 0xa5, guard_size);
@@ -617,7 +1060,8 @@ static std::string attempt(const Module &p,
       return fail(err.empty() ? "BAD_HELLO" : err);
     }
   }
-  task.header.opcode = b.layers ? (gpu ? LayersBatchGPU : LayersBatch) :
+  task.header.opcode = b.plan   ? (gpu ? SocketBatchGPU : SocketBatch) :
+                       b.layers ? (gpu ? LayersBatchGPU : LayersBatch) :
                        b.mesh   ? MeshBatch :
                        image    ? (gpu ? ColorBatchGPU : ColorBatch) :
                                   Execute;
@@ -629,7 +1073,8 @@ static std::string attempt(const Module &p,
     return fail("MAPPING_FAILED");
   }
   task.count = b.count;
-  task.column = b.layers ? b.layers->singles :
+  task.column = b.plan   ? uint32_t(b.plan->planes.size()) :
+                b.layers ? b.layers->singles :
                 b.mesh   ? shape.output :
                            uint32_t(image ? b.single_color : b.values != nullptr);
   task.source_size = uint32_t(b.source.size());
@@ -653,26 +1098,26 @@ static std::string attempt(const Module &p,
     }
     return fail(err);
   }
-  const uint32_t format = b.layers ? LayersRGBA | (b.layers->singles << 8) :
+  const uint32_t format = b.plan   ? SocketPlanes :
+                          b.layers ? LayersRGBA | (b.layers->singles << 8) :
                           b.mesh   ? MeshColumns :
                           image    ? (b.single_color ? SingleRGBA : ImageRGBA) :
                                      PointColumns;
   if (!valid_range(reply.offset, reply.count, reply.stride, bytes) || reply.offset ||
-      reply.bytes != bytes || reply.count != b.count || reply.stride != stride ||
-      reply.format != format || reply.access != 2)
+      reply.bytes != bytes || reply.count != (b.plan ? bytes / 4 : b.count) ||
+      reply.stride != (b.plan ? 4 : stride) || reply.format != format || reply.access != 2)
   {
     return fail("BAD_OUTPUT_LAYOUT");
   }
-  memcpy(out.data.get(), output.data, bytes);
+  const bool finite = copy_finite(
+      out.data.get(), static_cast<const float *>(output.data), bytes / 4);
   for (size_t i = 0; i < guard_size; i++) {
     if (static_cast<const uint8_t *>(output.data)[bytes + i] != 0xa5) {
       return fail("OUTPUT_OVERRUN");
     }
   }
-  for (size_t i = 0; i < bytes / 4; i++) {
-    if (!std::isfinite(out.data[i])) {
-      return fail("NON_FINITE");
-    }
+  if (!finite) {
+    return fail("NON_FINITE");
   }
   if (!current(p, epoch)) {
     return fail("CANCELLED");
@@ -769,10 +1214,10 @@ void Evaluation::fail(const void *call)
 
 static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTree *> &visited)
 {
-  if (!visited.insert(&tree).second) {
+  tree.ensure_topology_cache();
+  if (!tree.group_nodes().is_empty() && !visited.insert(&tree).second) {
     return;
   }
-  tree.ensure_topology_cache();
   const auto bridge = tree.type == NTREE_COMPOSIT ? "CompositorNodeQXExternal"_ustr :
                                                    "GeometryNodeQXExternal"_ustr;
   /* Blender routes muted nodes through their internal links without executing the worker.

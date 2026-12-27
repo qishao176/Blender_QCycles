@@ -10,7 +10,9 @@
 namespace qx_wire {
 constexpr uint32_t magic = 0x31584e51;
 constexpr uint32_t version = 1;
-constexpr uint32_t max_points = 10000000;
+/* The native mesh API indexes elements with a signed int. Image axes are
+ * additionally checked against the compositor's native allocation limits. */
+constexpr uint32_t max_points = 0x7fffffff;
 constexpr uint32_t max_program = 65536;
 constexpr uint32_t guard_size = 64; /* Host-owned trailer, outside advertised output. */
 enum : uint32_t {
@@ -20,7 +22,9 @@ enum : uint32_t {
   ColorBatchGPU = 4,
   MeshBatch = 5,
   LayersBatch = 6,
-  LayersBatchGPU = 7
+  LayersBatchGPU = 7,
+  SocketBatch = 8,
+  SocketBatchGPU = 9
 };
 enum : uint32_t {
   Ok = 0,
@@ -43,7 +47,8 @@ enum : uint32_t {
   ImageRGBA = 2,
   SingleRGBA = 3,
   MeshColumns = 4,
-  LayersRGBA = 5
+  LayersRGBA = 5,
+  SocketPlanes = 6
 };
 /* LayersBatch[GPU] reuses the ColorBatch dimensions and single factor.
  * Each bit of Task.column describes one single element instead of a full plane.
@@ -112,6 +117,20 @@ inline MeshShape mesh_shape(const MeshSchema &schema)
   }
   return shape;
 }
+
+/* Socket schema v1. Task.column descriptors start the read-only section.
+ * Offsets are bytes in the section selected by access. The host fixes both
+ * layouts. Data is packed f32, vectors and colors interleaved within each plane.
+ * access=1 input, 2 requested output, 0 unused output (offset=count=0).
+ * Reply.count is the total output float count, stride=4, format=SocketPlanes. */
+enum : uint32_t { Scalar = 1, Vec3 = 3, RGBA = 4, Positions = 5 };
+enum : uint32_t { Single = 0, ImagePlane = 1, MeshVertices = 2 };
+struct SocketPlane {
+  char id[40];
+  uint32_t type, shape, access, stride;
+  uint64_t offset, count;
+};
+static_assert(sizeof(SocketPlane) == 72 && offsetof(SocketPlane, offset) == 56);
 
 struct Header {
   uint32_t signature, protocol, opcode, reserved;
