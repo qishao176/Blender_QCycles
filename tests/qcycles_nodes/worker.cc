@@ -6,6 +6,10 @@
 #include <string>
 #include <windows.h>
 
+#ifdef QX_WRANGLE
+#  include "../../tools/qcycles_nodes/wrangle.hh"
+#endif
+
 using namespace qx_wire;
 
 #ifdef QX_FAULTS
@@ -82,6 +86,15 @@ static void inject(const std::string &effect, Reply &r, const float *input)
   else if (effect == "format") {
     r.format = 0;
   }
+  else if (effect == "wrong_version") {
+    ++r.header.protocol;
+  }
+  else if (effect == "truncated") {
+    r = {};
+  }
+  else if (effect == "oversize") {
+    r.bytes = UINT64_MAX;
+  }
   else if (effect == "malformed") {
     r.header.signature = 0;
   }
@@ -105,25 +118,57 @@ static void process(const Task &t, Reply &r)
   HANDLE in = HANDLE(uintptr_t(t.input)), out = HANDLE(uintptr_t(t.output));
   const auto *src = static_cast<const float *>(
       MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + t.count));
-  auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes));
+  auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes + guard_size));
+#ifdef QX_FAULTS
+  if (std::string(t.effect) == "map_fail") {
+    /* Request a view larger than the section. The OS must reject it. */
+    void *bad = MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + t.count + 65536);
+    if (bad) {
+      UnmapViewOfFile(bad);
+    }
+    r.status = bad ? ComputationFailed : MappingFailed;
+  }
+#endif
   CloseHandle(in);
   CloseHandle(out);
   if (!src || !dst) {
     r.status = CpuOom;
   }
   else {
+#ifdef QX_FAULTS
     const std::string effect(t.effect);
+#endif
     const auto *selected = reinterpret_cast<const uint8_t *>(src) + r.bytes;
     memcpy(dst, src, r.bytes);
+#ifdef QX_WRANGLE
+    wrangle::execute(t, r, src, dst, selected);
+#else
+    const bool filter = strcmp(t.effect, "attribute_filter") == 0;
     for (size_t i = 0; i < t.count; i++) {
-      if (selected[i]) {
+      if (!selected[i]) {
+        continue;
+      }
+      if (filter) {
+        if (!t.column) {
+          r.status = Unsupported;
+          break;
+        }
+        const size_t index = 3 * t.count + i;
+        dst[index] = src[index] >= t.offset[0] ? 1.0f : 0.0f;
+      }
+      else {
         for (int j = 0; j < 3; j++) {
           dst[3 * i + j] += t.offset[j];
         }
       }
     }
+#endif
 #ifdef QX_FAULTS
+    const size_t payload_size = r.bytes;
     inject(effect, r, src);
+    if (effect == "overrun") {
+      reinterpret_cast<uint8_t *>(dst)[payload_size] = 0;
+    }
     if (effect == "nan") {
       memset(dst, 0xff, sizeof(float));
     }

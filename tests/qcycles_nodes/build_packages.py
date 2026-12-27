@@ -40,7 +40,7 @@ platforms = ["windows-x64"]
     spec = dict(id=ident, version=version, protocol=1, platform="windows-x64",
                 worker="worker.exe", dependencies={}, timeout_ms=1200,
                 budget_mb=1 if ident == "qx_fault" else 256,
-                nodes=[dict(id=name, label=name.replace("_", " ").title(), template="point")
+                nodes=[dict(id=name, label=name.replace("_", " ").title(), template="point_text" if ident == "qx_wrangle" else "point")
                        for name in names])
     exe = out / (ident + ".exe")
     subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/MT", "/W4",
@@ -55,6 +55,8 @@ platforms = ["windows-x64"]
         zip_file.write(exe, "worker.exe")
 
 
-build("qx_demo", ["point_offset", "second_offset"], [])
+build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
 build("qx_fault", "recover cpu_oom gpu_oom readonly bad_read bad_write hang crash late replay "
-      "offset size count stride overflow access format malformed status nan".split(), ["/DQX_FAULTS"])
+      "offset size count stride overflow access format malformed status nan wrong_version truncated oversize overrun map_fail".split(), ["/DQX_FAULTS"])
+
+build("qx_wrangle", ["point_wrangle"], ["/DQX_WRANGLE"])

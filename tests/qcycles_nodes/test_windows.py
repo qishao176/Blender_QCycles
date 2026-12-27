@@ -90,6 +90,11 @@ def request(tree, ob):
 
 def v0():
     assert not api.packages()
+    prefs = bpy.context.preferences
+    previous = prefs.active_section
+    prefs.active_section = "QCYCLES_NODES"
+    assert prefs.active_section == "QCYCLES_NODES"
+    prefs.active_section = previous
     install("qx_demo")
     install("qx_fault")
     assert not api.status(A)["pid"] and not api.status(B)["pid"]
@@ -112,6 +117,12 @@ def v0():
     assert xyz == (3, 2, 3)
     pid = api.status(A)["pid"]
     assert pid and not api.status(B)["pid"]
+    filtered = ext(tree, A, "attribute_filter", 1)
+    filtered.inputs["Attribute"].default_value = "weight"
+    chain(tree, a, filtered, out)
+    assert [v.value for v in evaluated(ob).attributes["weight"].data] == [1, 0, 0]
+    assert ob.data.attributes["weight"].data[0].value == 2
+    tree.nodes.remove(filtered)
     second = ext(tree, A, "second_offset", 3)
     b = ext(tree, B, "recover", 4)
     chain(tree, a, second, b, out)
@@ -120,13 +131,20 @@ def v0():
     assert api.status(A)["pid"] == pid and api.status(B)["pid"] not in (pid, 0)
     assert not kernel.GetModuleHandleW("worker.exe")
     log("isolation", api.status(A), api.status(B), "host", os.getpid())
+    assert api.status(B)["pid"] != pid
+    # A real overwrite must unload the running package and re-register lazily.
+    install("qx_fault")
+    assert not api.status(B)["pid"]
+    assert request(tree, ob) == good
+    assert api.status(B)["pid"] and api.status(A)["pid"] == pid
     start_handles = handles()
-    cases = {"cpu_oom": "CPU_OOM", "gpu_oom": "GPU_OOM", "crash": "WORKER_EXIT 91",
+    cases = {"map_fail": "MAPPING_FAILED", "overrun": "OUTPUT_OVERRUN",
+             "cpu_oom": "CPU_OOM", "gpu_oom": "GPU_OOM", "crash": "WORKER_EXIT 91",
              "readonly": "WORKER_EXIT 3221225477", "bad_read": "WORKER_EXIT 3221225477",
              "bad_write": "WORKER_EXIT 3221225477", "nan": "NON_FINITE", "status": "BAD_STATUS",
              "hang": "TIMEOUT", "cancel": "CANCELLED"}
-    cases.update(dict.fromkeys("late replay malformed".split(), "BAD_HEADER_OR_GENERATION"))
-    cases.update(dict.fromkeys("offset size count stride overflow access format".split(), "BAD_OUTPUT_LAYOUT"))
+    cases.update(dict.fromkeys("late replay malformed wrong_version truncated".split(), "BAD_HEADER_OR_GENERATION"))
+    cases.update(dict.fromkeys("offset size count stride overflow access format oversize".split(), "BAD_OUTPUT_LAYOUT"))
     for effect, expected in cases.items():
         old = api.status(B)
         b["qx_effect"] = "hang" if effect == "cancel" else effect
@@ -209,4 +227,340 @@ def v0():
     log("V0 PASS")
 
 
-v0()
+def wrangle():
+    install("qx_wrangle")
+    key = "qx_wrangle@0.1.0"
+    ob, tree, inp, out = make()
+    node = ext(tree, key, "point_wrangle", 3)
+    node.inputs["Attribute"].default_value = "weight"
+    text = bpy.data.texts.new("program")
+    text.use_fake_user = False
+    node.source = text
+    assert text.users == 1
+    chain(tree, inp, node, out)
+    program = "@P.x += @weight * @offset.x;\n@weight = @ptnum + 5;"
+    text.from_string(program)
+    log("program", coords(ob), api.status(key))
+    assert coords(ob) == (7, 2, 3)
+    assert [v.value for v in evaluated(ob).attributes["weight"].data] == [5, 6, 7]
+    assert api.status(key)["compilations"] == 1
+    node.inputs["Offset"].default_value.x = 2
+    assert coords(ob) == (5, 2, 3) and api.status(key)["compilations"] == 1
+    text.from_string("@P.x += 10;")
+    log("from_string", coords(ob), api.status(key))
+    assert coords(ob) == (11, 12, 13)
+    text.write("\n@P.x += 3;")
+    log("write", coords(ob), api.status(key))
+    assert coords(ob) == (14, 15, 16)
+    text.from_string(program)
+    assert coords(ob) == (5, 2, 3) and api.status(key)["compilations"] == 3
+    second = ext(tree, key, "point_wrangle", 1)
+    second.source = text
+    second.inputs["Attribute"].default_value = "weight"
+    chain(tree, node, second, out)
+    log("two instances", coords(ob), api.status(key))
+    assert text.users == 2 and coords(ob) == (10, 8, 10)
+    assert api.status(key)["compilations"] == 3
+    second.source = None
+    assert text.users == 1
+    tree.nodes.remove(second)
+    chain(tree, node, out)
+    text.clear()
+    log("clear", coords(ob), api.status(key))
+    assert coords(ob) == (1, 2, 3) and "INVALID_PROGRAM" in api.status(key)["message"]
+    for invalid in ("@unknown = 2;", "@P.x = 1 / 0;", "__import__('os');", "@P.x+=1;" * 65):
+        text.from_string(invalid)
+        assert coords(ob) == (1, 2, 3) and not api.status(key)["pid"]
+    text.from_string("@P.x += @ptnum; @result = @P.x * 3;")
+    node.inputs["Attribute"].default_value = "result"
+    assert coords(ob) == (1, 3, 5)
+    assert [v.value for v in evaluated(ob).attributes["result"].data] == [3, 9, 15]
+    assert not ob.data.attributes.get("result")
+    path = str(profile.parent / "wrangle.blend")
+    ob_name, node_name = ob.name, node.name
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True)
+    ob = bpy.data.objects[ob_name]
+    node = ob.modifiers[0].node_group.nodes[node_name]
+    assert node.source.users == 1 and coords(ob) == (1, 3, 5)
+    node.source.from_string("@P.x -= 1;")
+    assert coords(ob) == (0, 1, 2)
+    log("Wrangle PASS", api.status(key))
+
+
+def user_entry():
+    key = "qx_wrangle@0.1.0"
+
+    def bound():
+        obj = bpy.data.objects["wrangle_ui"]
+        return obj, obj.modifiers[0].node_group.nodes["User"]
+
+    ob, tree, inp, out = make()
+    ob.name = "wrangle_ui"
+    bpy.context.view_layer.objects.active = ob
+    area = next(a for a in bpy.context.screen.areas if a.type == "VIEW_3D")
+    previous = area.type
+    area.type = 'NODE_EDITOR'
+    area.ui_type = 'GeometryNodeTree'
+    space = area.spaces.active
+    space.pin = True
+    space.node_tree = tree
+    with bpy.context.temp_override(area=area):
+        assert bpy.ops.node.qcycles_add(package=key, effect="point_wrangle") == {'FINISHED'}
+    node = tree.nodes.active
+    node.name = "User"
+    chain(tree, inp, node, out)
+    text = bpy.data.texts.new("editor")
+    text.from_string("@P.x += 1;")
+    node.source = text
+    assert coords(ob) == (2, 3, 4)
+    area.type = 'TEXT_EDITOR'
+    area.spaces.active.text = text
+    text.cursor_set(0, character=len(text.as_string()))
+    region = next(reg for reg in area.regions if reg.type == "WINDOW")
+    with bpy.context.temp_override(area=area, region=region):
+        assert bpy.ops.text.insert(text="\n@P.x += 2;") == {'FINISHED'}
+    log("editor", text.as_string(), coords(ob))
+    assert coords(ob) == (4, 5, 6)
+    area.type = previous
+    bpy.ops.ed.undo_push(message="Initial state")
+    bpy.ops.ed.undo_push(message="Text A")
+    other = bpy.data.texts.new("replacement")
+    other.from_string("@P.x += 5;")
+    node.source = other
+    assert coords(ob) == (6, 7, 8)
+    bpy.ops.ed.undo_push(message="Text B")
+    assert bpy.ops.ed.undo() == {'FINISHED'}
+    ob, node = bound()
+    assert node.source.name == "editor" and coords(ob) == (4, 5, 6)
+    assert bpy.ops.ed.redo() == {'FINISHED'}
+    ob, node = bound()
+    assert node.source.name == "replacement" and coords(ob) == (6, 7, 8)
+    log("undo/redo PASS")
+
+def denied():
+    install("qx_wrangle")
+    key = "qx_wrangle@0.1.0"
+    ob, tree, inp, out = make()
+    node = ext(tree, key, "point_wrangle", 1)
+    node.source = bpy.data.texts.new("untrusted")
+    node.source.from_string("@P.x += 1;")
+    chain(tree, inp, node, out)
+    assert coords(ob) == (1, 2, 3) and not api.status(key)["pid"]
+    log("untrusted PASS")
+
+
+def validation():
+    root = profile.parent / "descriptor"
+    root.mkdir()
+    init = root / "__init__.py"
+    init.touch()
+    # Preflight only. No invalid test binary may be launched.
+    (root / "worker.exe").touch()
+    spec = dict(id="invalid", version="0.1.0", protocol=1, platform="windows-x64",
+                worker="worker.exe", dependencies={}, timeout_ms=500,
+                budget_mb=2, nodes=[dict(id="test", label="Test", template="point")])
+    for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
+                    dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=9999),
+                    dict(extra="unrecognized"), dict(nodes=[dict(spec["nodes"][0], template="bad")])):
+        (root / "nodes.json").write_text(json.dumps(spec | changes))
+        try:
+            api.register_node_module("invalid", str(init))
+        except (ValueError, OSError):
+            pass
+        else:
+            raise AssertionError(changes)
+        assert not api.packages()
+    log("descriptor PASS")
+
+
+
+def frames():
+    install("qx_wrangle")
+    key = "qx_wrangle@0.1.0"
+    ob, tree, inp, out = make()
+    node = ext(tree, key, "point_wrangle", 1)
+    node.source = bpy.data.texts.new("animated")
+    node.source.from_string("@P.x += @offset.x;")
+    chain(tree, inp, node, out)
+    scene = bpy.context.scene
+    scene.frame_start, scene.frame_end = 1, 3
+    scene.render.resolution_percentage = 100
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.render.image_settings.file_format = 'PNG'
+    for frame, value in enumerate((-1, 0, 1), 1):
+        socket = node.inputs["Offset"]
+        socket.default_value.x = value
+        socket.keyframe_insert("default_value", frame=frame)
+    scene.frame_set(1)
+    assert coords(ob) == (0, 1, 2)
+    observed = []
+
+    class Probe(bpy.types.RenderEngine):
+        bl_idname = "QX_RENDER_TEST"
+        bl_label = "QCycles frame order probe"
+
+        def render(self, depsgraph):
+            obj = depsgraph.objects["qx_object"]
+            value = obj.data.vertices[0].co.x
+            observed.append((depsgraph.scene_eval.frame_current, value, api.status(key)["message"]))
+            result = self.begin_result(0, 0, 16, 16)
+            result.layers[0].passes["Combined"].rect = [(value / 4, 0.0, 0.0, 1.0)] * 256
+            self.end_result(result)
+
+    previous = scene.render.engine
+    bpy.utils.register_class(Probe)
+    try:
+        scene.render.engine = Probe.bl_idname
+        scene.render.filepath = str(profile.parent / "valid_")
+        assert bpy.ops.render.render(animation=True) == {'FINISHED'}
+        log("render", observed)
+        assert observed == [(i, i - 1, "point_wrangle OK") for i in range(1, 4)]
+        paths = list(profile.parent.glob("valid_*.png"))
+        assert len(paths) == 3 and len({p.read_bytes() for p in paths}) == 3
+        observed.clear()
+        scene.render.filepath = str(profile.parent / "fail_")
+        node.source.from_string("@P.x += 1 / @offset.x;")
+        try:
+            result = bpy.ops.render.render(animation=True)
+            assert result == {'CANCELLED'}
+        except RuntimeError as error:
+            assert "QCycles solve failed on frame 2" in str(error), error
+        log("failed render", observed)
+        assert [item[0] for item in observed] == [1]
+        assert [p.name for p in profile.parent.glob("fail_*.png")] == ["fail_0001.png"]
+        log("animation PASS")
+    finally:
+        scene.render.engine = previous
+        bpy.utils.unregister_class(Probe)
+    scene.frame_set(1)
+    bpy.context.view_layer.objects.active = ob
+    mod = ob.modifiers[0]
+    bake_node = tree.nodes.new("GeometryNodeBake")
+    if not bake_node.bake_items:
+        bake_node.bake_items.new('GEOMETRY', "Geometry")
+    chain(tree, node, bake_node, out)
+    bpy.context.view_layer.update()
+    bake = next(b for b in mod.bakes if b.node == bake_node)
+    bake.bake_mode = 'ANIMATION'
+    mod.bake_target = 'PACKED'
+    args = dict(session_uid=ob.session_uid, modifier_name=mod.name, bake_id=bake.bake_id)
+    try:
+        result = bpy.ops.object.geometry_node_bake_single(**args)
+        assert result == {'CANCELLED'}
+    except RuntimeError as error:
+        assert "QCycles solve failed on bake frame 2" in str(error), error
+    node.source.from_string("@P.x += @offset.x;")
+    assert bpy.ops.object.geometry_node_bake_single(**args) == {'FINISHED'}
+    node.source.from_string("@P.x += 100;")
+    for f in (3, 1, 2):
+        scene.frame_set(f)
+        log("baked", f, coords(ob))
+        assert coords(ob)[0] == f - 1
+    try:
+        result = bpy.ops.object.geometry_node_bake_single(**args)
+        assert result == {'CANCELLED'}
+    except RuntimeError as error:
+        assert "new packed Bake" in str(error)
+    path = str(profile.parent / "packed.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True)
+    for f in (2, 3, 1):
+        bpy.context.scene.frame_set(f)
+        assert coords(bpy.data.objects["qx_object"])[0] == f - 1
+    assert bpy.ops.preferences.addon_disable(module="bl_ext.user_default.qx_wrangle") == {'FINISHED'}
+    bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True)
+    bpy.context.scene.frame_set(3)
+    assert coords(bpy.data.objects["qx_object"])[0] == 2
+    assert not api.status(key)["pid"]
+    log("packed Bake PASS")
+    if "--workbench" in __import__("sys").argv:
+        scene = bpy.context.scene
+        scene.render.engine = 'BLENDER_WORKBENCH'
+        scene.render.filepath = str(profile.parent / "workbench_")
+        assert bpy.ops.render.render(animation=True) == {'FINISHED'}
+        assert len(list(profile.parent.glob("workbench_*.png"))) == 3
+        log("Workbench animation PASS")
+
+
+
+def stress():
+    install("qx_demo")
+    install("qx_fault")
+    ob, tree, inp, out = make()
+    a = ext(tree, A, "point_offset", 1)
+    b = ext(tree, B, "recover", 2)
+    chain(tree, inp, a, b, out)
+    assert coords(ob)[0] == 4
+    pid = api.status(A)["pid"]
+    first = handles()
+    snapshot = evaluated(ob).copy()
+    for step in range(1000):
+        b["qx_effect"] = "crash"
+        assert request(tree, ob) == (1, 2, 3)
+        assert api.status(B)["message"] == "crash WORKER_EXIT 91"
+        assert api.status(A)["pid"] == pid and not api.status(B)["pid"]
+        b["qx_effect"] = "recover"
+        assert request(tree, ob) == (4, 5, 6)
+        assert snapshot.vertices[0].co.x == 4
+        if step % 100 == 99:
+            log("restart", step + 1, handles())
+    assert handles() <= first + 8
+    log("1000 restarts PASS", first, handles())
+
+
+def bench():
+    install("qx_demo")
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint32), ("faults", ctypes.c_uint32),
+                    ("peak", ctypes.c_size_t), ("current", ctypes.c_size_t),
+                    ("other", ctypes.c_size_t * 6)]
+
+    def memory(pid):
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel.OpenProcess(0x0410, False, pid))
+        assert handle
+        try:
+            stats = Counters()
+            assert ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(stats), ctypes.sizeof(stats))
+            return round(stats.peak / 1048576, 2)
+        finally:
+            kernel.CloseHandle(handle)
+
+    for count in (100000, 1000000):
+        ob, tree, inp, out = make(count)
+        for label in ("native", "external"):
+            node = (tree.nodes.new("GeometryNodeSetPosition") if label == "native"
+                    else ext(tree, A, "point_offset", 0))
+            chain(tree, inp, node, out)
+            samples = []
+            for i in range(32):
+                node.inputs["Offset"].default_value.x = i
+                start = time.perf_counter()
+                assert coords(ob) == (1 + i, 2 + i, 3 + i)
+                samples.append(1000 * (time.perf_counter() - start))
+            ordered = sorted(samples[2:])
+            info = api.status(A)
+            log("bench", count, label, "cold/p50/p95/max_ms",
+                *(round(value, 3) for value in (samples[0], statistics.median(ordered),
+                                               ordered[28], ordered[-1])),
+                "peak_host_MiB", memory(os.getpid()),
+                "peak_worker_MiB", memory(info["pid"]) if label == "external" else 0,
+                "bytes", info["bytes"] if label == "external" else 0)
+            tree.nodes.remove(node)
+    log("bench PASS")
+
+if "--stress" in __import__("sys").argv:
+    stress()
+elif "--bench" in __import__("sys").argv:
+    bench()
+elif "--frame" in __import__("sys").argv:
+    frames()
+elif "--denied" in __import__("sys").argv:
+    denied()
+else:
+    validation()
+    v0()
+    wrangle()
+    user_entry()

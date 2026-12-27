@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run after installation and build_packages.py. Never modify the user's profile.
+param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench)
+$ErrorActionPreference = "Stop"
+$root = (Resolve-Path "$PSScriptRoot/../..").Path
+if (!$Blender) { $Blender = "$root/build/install/blender.exe" }
+$out = "$root/build/qx"
+$modes = @("denied", "test", "frame", "bench")
+if ($Stress) { $modes += "stress" }
+foreach ($mode in $modes) {
+    $dir = "$out/run-" + [guid]::NewGuid().ToString("N")
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $env:BLENDER_USER_RESOURCES = $dir
+    $env:BLENDER_USER_CONFIG = "$dir/config"
+    $env:BLENDER_USER_EXTENSIONS = "$dir/extensions"
+    $env:BLENDER_USER_SCRIPTS = "$dir/scripts"
+    $env:BLENDER_USER_DATAFILES = "$dir/datafiles"
+    $env:TEMP = $dir
+    $env:TMP = $dir
+    $env:TMPDIR = $dir
+    $env:PYTHONDONTWRITEBYTECODE = "1"
+    $trust = if ($mode -eq "denied") { "--disable-autoexec" } else { "--enable-autoexec" }
+    $options = @("--$mode")
+    if ($Workbench) { $options += "--workbench" }
+    & $Blender -b --factory-startup -t $Threads $trust --python-exit-code 1 --python "$PSScriptRoot/test_windows.py" -- @options *> "$out/$mode.log"
+    if ($LASTEXITCODE) {
+        Get-Content "$out/$mode.log" -Tail 17
+        throw "$mode failed"
+    }
+    Select-String -Path "$out/$mode.log" -Pattern "QX .*PASS|QX 100k|QX handles" | ForEach-Object { $_.Line }
+}
