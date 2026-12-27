@@ -277,6 +277,12 @@ Status status(const std::string &key)
   }
   return {};
 }
+void host_error(const Module &module, const std::string &effect, const char *reason)
+{
+  std::lock_guard lock(module->diagnostics);
+  module->info.message = effect + " " + reason;
+}
+
 std::string binding(const bNode &node, const char *key)
 {
   const IDProperty *value = IDP_GetPropertyFromGroup_null(node.prop, key);

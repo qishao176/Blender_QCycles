@@ -36,6 +36,7 @@ bool install(std::string key,
 void remove(const std::string &key);
 void cancel(const std::string &key);
 Status status(const std::string &key);
+void host_error(const Module &module, const std::string &effect, const char *reason);
 std::string binding(const bNode &node, const char *key);
 Module lookup(const std::string &key,
               const std::string &effect,

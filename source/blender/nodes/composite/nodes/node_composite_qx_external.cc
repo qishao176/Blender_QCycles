@@ -3,11 +3,14 @@
 #include <cmath>
 #include <cstring>
 
-#include "MEM_guardedalloc.h"
+#include "BLI_implicit_sharing.hh"
+#include "BLI_implicit_sharing_ptr.hh"
+#include "BLI_math_half.hh"
 
 #include "BKE_global.hh"
 #include "BKE_report.hh"
 #include "COM_node_operation.hh"
+#include "GPU_capabilities.hh"
 #include "GPU_state.hh"
 #include "GPU_texture.hh"
 #include "NOD_qx.hh"
@@ -65,6 +68,119 @@ static void draw(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
   if (!module(*static_cast<const bNode *>(ptr->data))) {
     layout.label("Missing extension", ICON_ERROR);
   }
+}
+
+/* A private, non-pooled candidate keeps failed allocations out of the Result and pool.
+ * The GPU API returns void for both transfers. Do not publish on an incomplete round trip. */
+using TextureOwner = std::unique_ptr<gpu::Texture, decltype(&GPU_texture_free)>;
+
+struct SharedTexture final : ImplicitSharingMixin {
+  TextureOwner texture{nullptr, GPU_texture_free};
+
+  void delete_data_only() override
+  {
+    texture.reset();
+  }
+  void delete_self() override
+  {
+    delete this;
+  }
+};
+
+static bool test_failure(const int stage)
+{
+#ifdef WITH_QX_GPU_FAULT_TESTS
+  return G.background && G.debug_value == stage;
+#else
+  UNUSED_VARS(stage);
+  return false;
+#endif
+}
+
+static const char *read_image(gpu::Texture *texture,
+                              const int2 size,
+                              const size_t count,
+                              std::unique_ptr<float[]> &scratch)
+{
+  if (!texture || GPU_texture_dimensions(texture) != 2 || GPU_texture_is_array(texture) ||
+      GPU_texture_is_cube(texture) || GPU_texture_width(texture) != size.x ||
+      GPU_texture_height(texture) != size.y ||
+      !(GPU_texture_usage(texture) & GPU_TEXTURE_USAGE_HOST_READ) ||
+      !ELEM(GPU_texture_format(texture),
+            gpu::TextureFormat::SFLOAT_32_32_32_32,
+            gpu::TextureFormat::SFLOAT_16_16_16_16) ||
+      GPU_texture_read_size_get(texture, GPU_DATA_FLOAT, 0) != count * sizeof(float))
+  {
+    return "HOST_GPU_INPUT_LAYOUT";
+  }
+  if (!test_failure(2701)) {
+    scratch.reset(new (std::nothrow) float[count]);
+  }
+  if (!scratch) {
+    return "HOST_GPU_READBACK_CPU_OOM";
+  }
+  memset(scratch.get(), 0xff, count * sizeof(float));
+  GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
+  if (!test_failure(2702)) {
+    GPU_texture_read(texture, GPU_DATA_FLOAT, 0, scratch.get());
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (!std::isfinite(scratch[i])) {
+      return "HOST_GPU_READBACK_INVALID";
+    }
+  }
+  return nullptr;
+}
+
+static const char *upload_image(const gpu::TextureFormat format,
+                                const int2 size,
+                                const size_t count,
+                                const float *pixels,
+                                float *scratch,
+                                TextureOwner &texture)
+{
+  if (!test_failure(2703) && GPU_is_safe_texture_size(size.x, size.y)) {
+    texture.reset(GPU_texture_create_2d(
+        __func__, size.x, size.y, 1, format, GPU_TEXTURE_USAGE_GENERAL, nullptr));
+  }
+  if (!texture || GPU_texture_width(texture.get()) != size.x ||
+      GPU_texture_height(texture.get()) != size.y || GPU_texture_format(texture.get()) != format)
+  {
+    return "HOST_GPU_OUTPUT_ALLOCATION_FAILED";
+  }
+  const bool half = format == gpu::TextureFormat::SFLOAT_16_16_16_16;
+  const eGPUDataFormat transfer = half ? GPU_DATA_HALF_FLOAT : GPU_DATA_FLOAT;
+  const size_t bytes = count * (half ? sizeof(uint16_t) : sizeof(float));
+  if ((!half && format != gpu::TextureFormat::SFLOAT_32_32_32_32) ||
+      GPU_texture_read_size_get(texture.get(), transfer, 0) != bytes)
+  {
+    return "HOST_GPU_OUTPUT_LAYOUT";
+  }
+  std::unique_ptr<uint16_t[]> converted;
+  const void *data = pixels;
+  if (half) {
+    converted.reset(new (std::nothrow) uint16_t[count]);
+    if (!converted) {
+      return "HOST_GPU_UPLOAD_CPU_OOM";
+    }
+    math::float_to_half_make_finite_array(pixels, converted.get(), count);
+    data = converted.get();
+  }
+  const void *upload = data;
+  if (test_failure(2704)) {
+    /* Deliberately upload a different finite pixel, without modifying the candidate. */
+    memcpy(scratch, data, bytes);
+    reinterpret_cast<unsigned char *>(scratch)[1] ^= 0x80;
+    upload = scratch;
+  }
+  GPU_texture_update(texture.get(), transfer, upload);
+  GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
+  /* Reuse input staging. An unread channel is NaN and cannot match finite output. */
+  memset(scratch, 0xff, bytes);
+  if (!test_failure(2705)) {
+    GPU_texture_read(texture.get(), transfer, 0, scratch);
+  }
+  return memcmp(scratch, data, bytes) == 0 ? nullptr : "HOST_GPU_UPLOAD_VERIFY_FAILED";
 }
 
 class ExternalOperation : public NodeOperation {
@@ -130,23 +246,20 @@ class ExternalOperation : public NodeOperation {
     if (size.x > max_size || size.y > max_size) {
       return fail("Image exceeds compositor allocation limits");
     }
-    float *readback = nullptr;
+    auto host_fail = [&](const char *reason) {
+      qx::host_error(package, batch.effect, reason);
+      fail(reason);
+    };
+    std::unique_ptr<float[]> readback;
     if (batch.single_color) {
       batch.data = reinterpret_cast<const float *>(&input.get_single_value<Color>());
     }
     else if (context().use_gpu()) {
       batch.gpu_staging = true;
-      if (!input.gpu_texture() || GPU_texture_width(input.gpu_texture()) != size.x ||
-          GPU_texture_height(input.gpu_texture()) != size.y)
-      {
-        return fail("Unexpected texture shape");
+      if (const char *reason = read_image(input.gpu_texture(), size, batch.count * 4, readback)) {
+        return host_fail(reason);
       }
-      GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
-      readback = static_cast<float *>(GPU_texture_read(input.gpu_texture(), GPU_DATA_FLOAT, 0));
-      if (!readback) {
-        return fail("GPU_READBACK_FAILED");
-      }
-      batch.data = readback;
+      batch.data = readback.get();
     }
     else {
       if (uint64_t(input.cpu_data().size()) != batch.count) {
@@ -157,9 +270,6 @@ class ExternalOperation : public NodeOperation {
 
     qx::Candidate result;
     const std::string error = qx::run(package, batch, result);
-    if (readback) {
-      MEM_delete(readback);
-    }
     if (!error.empty()) {
       return fail(error);
     }
@@ -171,15 +281,33 @@ class ExternalOperation : public NodeOperation {
       output.set_single_value(Color(float4(result.data.get())));
       return;
     }
-    context().has_external_image = true;
-    output.allocate_texture(input.domain());
-    output.get_realization_options() = input.get_realization_options();
     if (context().use_gpu()) {
-      GPU_texture_update(output.gpu_texture(), GPU_DATA_FLOAT, result.data.get());
+      TextureOwner texture(nullptr, GPU_texture_free);
+      if (const char *reason = upload_image(output.get_gpu_texture_format(),
+                                            size,
+                                            batch.count * 4,
+                                            result.data.get(),
+                                            readback.get(),
+                                            texture))
+      {
+        return host_fail(reason);
+      }
+      if (!qx::current(package, result.epoch) || context().is_canceled()) {
+        return fail("CANCELLED");
+      }
+      auto *owner = new (std::nothrow) SharedTexture();
+      if (!owner) {
+        return host_fail("HOST_GPU_OWNER_CPU_OOM");
+      }
+      owner->texture = std::move(texture);
+      output.share_data(owner->texture.get(), ImplicitSharingPtr<>(owner));
+      output.domain() = input.domain();
     }
     else {
+      output.allocate_texture(input.domain());
       memcpy(output.cpu_data_for_write().data(), result.data.get(), batch.count * sizeof(Color));
     }
+    context().has_external_image = true;
   }
 };
 
