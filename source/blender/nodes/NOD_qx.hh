@@ -38,7 +38,8 @@ bool install(std::string key,
              std::string dependency,
              std::vector<Effect> effects,
              int timeout_ms,
-             int budget_mb);
+             int budget_mb,
+             int max_children = 0);
 void remove(const std::string &key);
 void cancel(const std::string &key);
 Status status(const std::string &key);

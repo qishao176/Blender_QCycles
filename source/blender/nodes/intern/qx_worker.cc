@@ -85,21 +85,35 @@ struct Child {
   Region request, response;
   uint64_t generation = 0;
   uint32_t pid = 0;
+  HANDLE exit_wait = nullptr;
+
+  /* An idle worker can disappear between requests. Its helpers must not survive
+   * until Blender evaluates this package again. Never touch the package lane here. */
+  static void CALLBACK on_exit(void *job_handle, BOOLEAN)
+  {
+    TerminateJobObject(job_handle, 1);
+  }
+
   ~Child()
   {
+    if (exit_wait) {
+      UnregisterWaitEx(exit_wait, INVALID_HANDLE_VALUE);
+    }
     job.reset();
     if (process.h) {
       WaitForSingleObject(process.h, 250);
     }
   }
-  bool launch(const std::string &path, const std::string &dependency)
+  bool launch(const std::string &path, const std::string &dependency, int max_children)
   {
     job.reset(CreateJobObjectW(nullptr, nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
                                               JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+                                              JOB_OBJECT_LIMIT_JOB_MEMORY |
                                               JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1 + max_children;
+    limits.JobMemoryLimit = 512u << 20;
     limits.ProcessMemoryLimit = 512u << 20;
     ready.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     done.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
@@ -168,7 +182,15 @@ struct Child {
     process.reset(pi.hProcess);
     Handle thread;
     thread.reset(pi.hThread);
-    if (!AssignProcessToJobObject(job.h, process.h) || ResumeThread(thread.h) == DWORD(-1)) {
+    if (!AssignProcessToJobObject(job.h, process.h) ||
+        (max_children && !RegisterWaitForSingleObject(&exit_wait,
+                                                       process.h,
+                                                       on_exit,
+                                                       job.h,
+                                                       INFINITE,
+                                                       WT_EXECUTEONLYONCE)) ||
+        ResumeThread(thread.h) == DWORD(-1))
+    {
       TerminateProcess(process.h, 1);
       return false;
     }
@@ -189,7 +211,7 @@ struct Child {
 struct Package {
   std::string key, exe, dependency;
   std::vector<Effect> effects;
-  int timeout;
+  int timeout, max_children;
   uint64_t budget;
   std::atomic<uint64_t> epoch{1};
   std::atomic<bool> retired{false};
@@ -216,14 +238,15 @@ bool install(std::string key,
              std::string dependency,
              std::vector<Effect> effects,
              int timeout_ms,
-             int budget_mb)
+             int budget_mb,
+             int max_children)
 {
 #ifndef _WIN32
   return false;
 #else
   if (key.empty() || key.size() >= 64 || wide(executable).empty() || timeout_ms < 100 ||
       timeout_ms > 5000 || budget_mb < 1 || budget_mb > 512 || effects.empty() ||
-      effects.size() > 64)
+      effects.size() > 64 || max_children < 0 || max_children > 8)
   {
     return false;
   }
@@ -238,6 +261,7 @@ bool install(std::string key,
   p->dependency = std::move(dependency);
   p->effects = std::move(effects);
   p->timeout = timeout_ms;
+  p->max_children = max_children;
   p->budget = uint64_t(budget_mb) << 20;
   std::lock_guard lock(registry_lock);
   return registry.emplace(key, p).second;
@@ -563,9 +587,13 @@ static std::string attempt(const Module &p,
     p->info.fallback = fallback;
     p->info.message = b.effect + " RUNNING";
   }
+  /* The worker may have exited between batches. Its job is never reused. */
+  if (p->child && WaitForSingleObject(p->child->process.h, 0) == WAIT_OBJECT_0) {
+    p->child.reset();
+  }
   if (!p->child) {
     p->child = std::make_unique<Child>();
-    if (!p->child->launch(p->exe, p->dependency)) {
+    if (!p->child->launch(p->exe, p->dependency, p->max_children)) {
       return fail("LAUNCH_FAILED");
     }
     p->child->generation = ++generations;
