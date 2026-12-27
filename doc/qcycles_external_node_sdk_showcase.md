@@ -367,7 +367,7 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 
 **包内依赖**　把获准分发的库放在 `runtime/`，例如在 `pack.py` 的 `with zipfile.ZipFile` 之前增加 `files.append("runtime/solver.dll")`，需要的二级依赖和许可文件一并列出。保持 `dependencies` 为空对象。Worker 用自身 EXE 的绝对目录解析文件。Windows 可在 Worker 内用 `GetModuleFileNameW` 取路径，`LoadLibraryExW` 指定绝对文件和受限搜索目录，检查架构、导出符号和版本。要向用户报告缺库细节，可按请求延迟加载，失败回传 `ComputationFailed` 与 `Missing solver runtime`，并加入 `diagnostic:Missing solver runtime` 译文。若程序在入口前就因静态依赖缺失退出，只能观察到启动或退出错误。
 
-**共享依赖**　如需用户单独安装，声明 `"dependencies":{"solver":"2.1.0"}`。例如启动 Blender 前在 PowerShell 设置 `$env:QCYCLES_NODE_DEPS = 'D:\NodeDeps'`，并准备 `D:\NodeDeps\solver\2.1.0\solver.dll`。宿主只预检目录，Worker 从 argv[5] 获取根，拼接固定相对路径并检查文件。不要把依赖写进 Blender 的 PATH，也不要从工程选择要执行的 DLL。
+**共享依赖**　如需用户单独安装，声明 `"dependencies":{"solver":"2.1.0"}`。例如先准备 `NodeDeps\solver\2.1.0\solver.dll`，在包含 NodeDeps 的目录中运行 PowerShell 命令 `$env:QCYCLES_NODE_DEPS = (Resolve-Path .\NodeDeps).Path`，再从该窗口启动 Blender。宿主只预检目录，Worker 从 argv[5] 获取根，拼接固定相对路径并检查文件。不要把依赖写进 Blender 的 PATH，也不要从工程选择要执行的 DLL。
 
 **计算设备**　合成节点只做 GPU 时声明 `"compute":"gpu"`，实现操作码 9。只有具备等价 CPU 实现时才用 `prefer_gpu` 并同时实现 8 和 9。`gpu_compositor` 只控制 Blender 使用 GPU 时是否允许主存暂存。Worker 自己选择设备、分配显存、上传、执行、同步、读回并处理错误。几何 schema 没有 compute 字段，Worker 内部可自行使用设备，仍按操作码 8 的主存协议交付结果。显存不足回传 `GpuOom`。不得假设设备和宿主相同。
 
