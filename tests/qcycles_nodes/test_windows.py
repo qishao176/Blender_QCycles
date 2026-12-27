@@ -168,6 +168,7 @@ def v0():
         b["qx_effect"] = "recover"
         assert request(tree, ob) == good
         assert api.status(B)["generation"] > old["generation"]
+    mesh_faults(pid)
     log("handles", start_handles, handles())
     assert handles() <= start_handles + 8
     for reserved in ("keep", "position", "selected", ".select_vert", ".a_internal", ".corner_vert"):
@@ -233,6 +234,72 @@ def v0():
         assert result == {'FINISHED'} and not (profile / "user_default" / ident).exists()
     assert not api.packages()
     log("V0 PASS")
+
+
+def mesh_faults(other_pid):
+    ob, tree, inp, out = make()
+    upstream = ext(tree, A, "point_offset", 1)
+    node = ext(tree, B, "mesh_recover", 0)
+    node.source = bpy.data.texts.new("Mesh transaction probe")
+    node.source.write("@weight += 1;")
+    node.inputs["Bindings"].default_value = "rf@weight,v@flow,f@weight,rv@P"
+    sel = tree.nodes.new("GeometryNodeInputNamedAttribute")
+    sel.data_type = "BOOLEAN"
+    sel.inputs["Name"].default_value = "selected"
+    tree.links.new(sel.outputs["Attribute"], node.inputs["Selection"])
+    tree.links.new(inp.outputs[0], node.inputs["Reference"])
+    chain(tree, inp, upstream, node, out)
+
+    def good():
+        node["qx_effect"] = "mesh_recover"
+        # The peer deliberately wrote 7 to *all* rows, regardless of the host mask.
+        assert request(tree, ob) == (7, 3, 4)
+        mesh = evaluated(ob)
+        assert [v.value for v in mesh.attributes["weight"].data] == [7, 0, 0]
+        assert [tuple(v.vector) for v in mesh.attributes["flow"].data] == [(7, 7, 7), (0, 0, 0), (0, 0, 0)]
+        assert api.status(B)["bytes"] == 584 + 3 * (4 * (11 + 7) + 1)
+        return mesh
+
+    snapshot = good().copy()
+    cases = {"domain": "BAD_HEADER_OR_GENERATION", "late": "BAD_HEADER_OR_GENERATION",
+             "overrun": "OUTPUT_OVERRUN", "nan": "NON_FINITE", "cpu_oom": "CPU_OOM",
+             "readonly": "WORKER_EXIT 3221225477", "crash": "WORKER_EXIT 91"}
+    cases.update(dict.fromkeys("stride offset access size count format overflow".split(), "BAD_OUTPUT_LAYOUT"))
+    for effect, reason in cases.items():
+        old = api.status(B)
+        node["qx_effect"] = "mesh_" + effect
+        assert request(tree, ob) == (1, 2, 3)
+        status = api.status(B)
+        assert reason in status["message"] and not status["pid"], status
+        assert not evaluated(ob).attributes.get("flow") and not ob.data.attributes.get("flow")
+        assert evaluated(ob).attributes["weight"].data[0].value == 2
+        assert snapshot.vertices[0].co.x == 7 and snapshot.attributes["flow"].data[0].vector.z == 7
+        assert api.status(A)["pid"] == other_pid
+        good()
+        assert api.status(B)["generation"] > old["generation"]
+    bpy.data.meshes.remove(snapshot)
+    # Changing only an effect ID cannot reinterpret a saved template.
+    before = api.status(B)
+    node["qx_effect"] = "recover"
+    assert request(tree, ob) == (1, 2, 3)
+    assert api.status(B)["requests"] == before["requests"]
+    good()
+    bpy.data.objects.remove(ob, do_unlink=True)
+    large, tree, inp, out = make(10000)
+    node = ext(tree, B, "mesh_recover", 0)
+    node.source = bpy.data.texts.new("Over budget")
+    node.source.write("@P += 1;")
+    node.inputs["Bindings"].default_value = ",".join(f"v@col{i}" for i in range(8))
+    chain(tree, inp, node, out)
+    before = api.status(B)
+    assert coords(large) == (1, 2, 3)
+    status = api.status(B)
+    assert "BUDGET_EXCEEDED" in status["message"] and status["requests"] == before["requests"]
+    assert status["pid"] == before["pid"] and api.status(A)["pid"] == other_pid
+    node.inputs["Bindings"].default_value = ""
+    assert coords(large) == (7, 7, 7)
+    bpy.data.objects.remove(large, do_unlink=True)
+    log("MeshBatch faults PASS", len(cases), "layout, mask, rollback, recovery and budget")
 
 
 def wrangle():
@@ -314,9 +381,10 @@ def user_entry():
     space.pin = True
     space.node_tree = tree
     with bpy.context.temp_override(area=area):
-        assert bpy.ops.node.qcycles_add(package=key, effect="point_wrangle") == {'FINISHED'}
+        assert bpy.ops.node.qcycles_add(package=key, effect="mesh_wrangle") == {'FINISHED'}
     node = tree.nodes.active
     node.name = "User"
+    node.inputs["Bindings"].default_value = "f@weight,v@flow"
     chain(tree, inp, node, out)
     text = bpy.data.texts.new("editor")
     text.from_string("@P.x += 1;")
@@ -336,14 +404,17 @@ def user_entry():
     other = bpy.data.texts.new("replacement")
     other.from_string("@P.x += 5;")
     node.source = other
+    node.inputs["Bindings"].default_value = "v@flow"
     assert coords(ob) == (6, 7, 8)
     bpy.ops.ed.undo_push(message="Text B")
     assert bpy.ops.ed.undo() == {'FINISHED'}
     ob, node = bound()
     assert node.source.name == "editor" and coords(ob) == (4, 5, 6)
+    assert node.qx_mesh_domain == 1 and node.inputs["Bindings"].default_value == "f@weight,v@flow"
     assert bpy.ops.ed.redo() == {'FINISHED'}
     ob, node = bound()
     assert node.source.name == "replacement" and coords(ob) == (6, 7, 8)
+    assert node.qx_mesh_domain == 1 and node.inputs["Bindings"].default_value == "v@flow"
     log("undo/redo PASS")
 
 def denied():
@@ -393,13 +464,26 @@ def validation():
 
 
 
-def frames():
+def frames(mesh_batch=False):
     install("qx_wrangle")
     key = "qx_wrangle@0.1.0"
     ob, tree, inp, out = make()
-    node = ext(tree, key, "point_wrangle", 1)
+    effect = "mesh_wrangle" if mesh_batch else "point_wrangle"
+    node = ext(tree, key, effect, 1)
+    program = "@P.x += @offset.x;"
+    if mesh_batch:
+        node.inputs["Bindings"].default_value = "f@weight,v@flow"
+        program += " @weight = @P.x; @flow = @P;"
     node.source = bpy.data.texts.new("animated")
-    node.source.from_string("@P.x += @offset.x;")
+    node.source.from_string(program)
+
+    def check_bake(obj, frame):
+        assert coords(obj)[0] == frame - 1
+        if mesh_batch:
+            mesh = evaluated(obj)
+            assert mesh.attributes["weight"].data[0].value == frame - 1
+            assert tuple(mesh.attributes["flow"].data[0].vector) == (frame - 1, 0, 0)
+
     chain(tree, inp, node, out)
     scene = bpy.context.scene
     scene.frame_start, scene.frame_end = 1, 3
@@ -433,7 +517,7 @@ def frames():
         scene.render.filepath = str(profile.parent / "valid_")
         assert bpy.ops.render.render(animation=True) == {'FINISHED'}
         log("render", observed)
-        assert observed == [(i, i - 1, "point_wrangle OK") for i in range(1, 4)]
+        assert observed == [(i, i - 1, effect + " OK") for i in range(1, 4)]
         paths = list(profile.parent.glob("valid_*.png"))
         assert len(paths) == 3 and len({p.read_bytes() for p in paths}) == 3
         observed.clear()
@@ -468,13 +552,13 @@ def frames():
         assert result == {'CANCELLED'}
     except RuntimeError as error:
         assert "QCycles solve failed on bake frame 2" in str(error), error
-    node.source.from_string("@P.x += @offset.x;")
+    node.source.from_string(program)
     assert bpy.ops.object.geometry_node_bake_single(**args) == {'FINISHED'}
     node.source.from_string("@P.x += 100;")
     for f in (3, 1, 2):
         scene.frame_set(f)
         log("baked", f, coords(ob))
-        assert coords(ob)[0] == f - 1
+        check_bake(ob, f)
     try:
         result = bpy.ops.object.geometry_node_bake_single(**args)
         assert result == {'CANCELLED'}
@@ -485,11 +569,11 @@ def frames():
     bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True)
     for f in (2, 3, 1):
         bpy.context.scene.frame_set(f)
-        assert coords(bpy.data.objects["qx_object"])[0] == f - 1
+        check_bake(bpy.data.objects["qx_object"], f)
     assert bpy.ops.preferences.addon_disable(module="bl_ext.user_default.qx_wrangle") == {'FINISHED'}
     bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True)
     bpy.context.scene.frame_set(3)
-    assert coords(bpy.data.objects["qx_object"])[0] == 2
+    check_bake(bpy.data.objects["qx_object"], 3)
     assert not api.status(key)["pid"]
     log("packed Bake PASS")
     if "--workbench" in __import__("sys").argv:
@@ -529,6 +613,10 @@ def stress():
 
 def bench():
     install("qx_demo")
+    install("qx_wrangle")
+    wrangle_key = "qx_wrangle@0.1.0"
+    source = bpy.data.texts.new("Mesh benchmark")
+    source.from_string("@flow = @ref_P + @offset; @P = @flow; @weight += @ptnum;")
 
     class Counters(ctypes.Structure):
         _fields_ = [("size", ctypes.c_uint32), ("faults", ctypes.c_uint32),
@@ -548,9 +636,15 @@ def bench():
 
     for count in (100000, 1000000):
         ob, tree, inp, out = make(count)
-        for label in ("native", "external"):
-            node = (tree.nodes.new("GeometryNodeSetPosition") if label == "native"
-                    else ext(tree, A, "point_offset", 0))
+        for label in ("native", "external", "wrangle"):
+            if label == "wrangle":
+                node = ext(tree, wrangle_key, "mesh_wrangle", 0)
+                node.source = source
+                node.inputs["Bindings"].default_value = "f@weight,v@flow,rv@P"
+                tree.links.new(inp.outputs[0], node.inputs["Reference"])
+            else:
+                node = (tree.nodes.new("GeometryNodeSetPosition") if label == "native"
+                        else ext(tree, A, "point_offset", 0))
             chain(tree, inp, node, out)
             samples = []
             for i in range(32):
@@ -559,15 +653,39 @@ def bench():
                 assert coords(ob) == (1 + i, 2 + i, 3 + i)
                 samples.append(1000 * (time.perf_counter() - start))
             ordered = sorted(samples[2:])
-            info = api.status(A)
+            info = api.status(wrangle_key if label == "wrangle" else A)
+            if label == "wrangle":
+                mesh = evaluated(ob)
+                assert mesh.attributes["weight"].data[-1].value == count - 1
+                assert tuple(mesh.attributes["flow"].data[0].vector) == (32, 0, 0)
+                assert info["compilations"] == 1 and info["bytes"] == 584 + count * 69
             log("bench", count, label, "cold/p50/p95/max_ms",
                 *(round(value, 3) for value in (samples[0], statistics.median(ordered),
                                                ordered[28], ordered[-1])),
                 "peak_host_MiB", memory(os.getpid()),
-                "peak_worker_MiB", memory(info["pid"]) if label == "external" else 0,
-                "bytes", info["bytes"] if label == "external" else 0)
+                "peak_worker_MiB", memory(info["pid"]) if label != "native" else 0,
+                "bytes", info["bytes"] if label != "native" else 0)
             tree.nodes.remove(node)
-    log("bench PASS")
+    # Two disjoint ranges fail, one near the end of range zero and another
+    # at the beginning of range one. The first error in mesh order must win.
+    ob, tree, inp, out = make(100000)
+    node = ext(tree, wrangle_key, "mesh_wrangle", 1)
+    node.inputs["Bindings"].default_value = "f@weight,v@flow"
+    node.source = source
+    chain(tree, inp, node, out)
+    for _ in range(3):
+        source.from_string("@flow = @ptnum; @weight = @ptnum;\n@P = 1 / ((@ptnum-24999)*(@ptnum-25000));")
+        assert request(tree, ob) == (1, 2, 3)
+        assert not evaluated(ob).attributes.get("flow")
+        status = api.status(wrangle_key)
+        assert "line 2, point 24999" in status["message"] and not status["pid"], status
+        source.from_string("@P += @offset; @flow = @ptnum; @weight = @ptnum;")
+        assert coords(ob) == (2, 3, 4)
+        mesh = evaluated(ob)
+        for i in (0, 24999, 25000, 49999, 50000, 74999, 75000, 99999):
+            assert mesh.attributes["weight"].data[i].value == i
+            assert tuple(mesh.attributes["flow"].data[i].vector) == (i, i, i)
+    log("bench PASS", "deterministic mesh errors and writes")
 
 def compositor(device, memory_only=False):
     install("qx_image")
@@ -793,7 +911,11 @@ def compositor(device, memory_only=False):
     log(device, "compositor PASS")
 
 
-if "--gpu-memory" in __import__("sys").argv:
+if "--uhd" in __import__("sys").argv:
+    import runpy
+    device = "GPU" if "--gpu" in __import__("sys").argv else "CPU"
+    runpy.run_path(str(Path(__file__).with_name("test_uhd.py")))["run"](device, install, profile.parent)
+elif "--gpu-memory" in __import__("sys").argv:
     compositor("GPU", memory_only=True)
 elif "--image" in __import__("sys").argv:
     compositor("CPU")
@@ -803,6 +925,8 @@ elif "--stress" in __import__("sys").argv:
     stress()
 elif "--bench" in __import__("sys").argv:
     bench()
+elif "--mesh-frame" in __import__("sys").argv:
+    frames(mesh_batch=True)
 elif "--frame" in __import__("sys").argv:
     frames()
 elif "--denied" in __import__("sys").argv:

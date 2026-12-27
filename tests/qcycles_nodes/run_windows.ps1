@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run after installation and build_packages.py. Never modify the user's profile.
 param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench, [switch]$ImageOnly, [switch]$GPU,
-      [switch]$HostGPUFaults, [switch]$CudaHeap)
+      [switch]$HostGPUFaults, [switch]$CudaHeap, [switch]$UHD)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 if (!$Blender) { $Blender = "$root/build/install/blender.exe" }
 $out = "$root/build/qx"
-$modes = @("denied", "test", "frame", "bench", "image")
+$modes = @("denied", "test", "frame", "mesh-frame", "bench", "image")
 if ($ImageOnly) { $modes = @("image") }
 if ($GPU) { $modes += "gpu" }
 if ($Stress) { $modes += "stress" }
+if ($UHD) {
+    $modes = @("uhd")
+    if ($GPU) { $modes += "uhd-gpu" }
+}
 if ($HostGPUFaults -or $CudaHeap) { $modes = @("gpu-memory") }
 foreach ($mode in $modes) {
     $dir = "$out/run-" + [guid]::NewGuid().ToString("N")
@@ -25,6 +29,7 @@ foreach ($mode in $modes) {
     $env:PYTHONDONTWRITEBYTECODE = "1"
     $trust = if ($mode -eq "denied") { "--disable-autoexec" } else { "--enable-autoexec" }
     $options = @("--$mode")
+    if ($mode -eq "uhd-gpu") { $options = @("--uhd", "--gpu") }
     if ($HostGPUFaults) { $options += "--host-faults" }
     if ($CudaHeap) { $options += "--cuda-heap" }
     if ($Workbench) { $options += "--workbench" }
