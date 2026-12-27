@@ -1,22 +1,58 @@
-# QCycles 节点 SDK 约定 1.10-draft
+# QCycles 节点 SDK 约定 1.11-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 扩展入口
 
-使用标准 Blender 扩展 ZIP 和最小 register/unregister。先检查 bpy.qcycles_nodes 的注册能力和协议主版本，缺失报 UNSUPPORTED_HOST，不得导入计算代码、注册 UI、修改偏好或启动进程。描述只含有边界的数据。声明包 ID、版本、平台架构、协议、相对 Worker 路径、依赖列表和节点列表。每个节点指定稳定局部 ID、显示名和已知模板。可选 ID 绑定由模板定义，原生操控器仅接受已支持的声明，未知必需能力拒绝整个包。禁止重复 ID、路径逃逸、任意 Python 表达式和跨包调用。
+使用标准 Blender 扩展 ZIP 和最小 register/unregister。先检查 bpy.qcycles_nodes 的注册能力和协议主版本，缺失报 UNSUPPORTED_HOST，不得导入计算代码、注册 UI、修改偏好或启动进程。描述只含有边界的数据。声明包 ID、版本、平台架构、协议、相对 Worker 路径、依赖列表和节点列表。每个节点指定稳定局部 ID、显示名和版本化声明，旧包可继续指定模板。可选 ID 绑定由宿主适配器定义，原生操控器仅接受已支持的声明，未知必需能力拒绝整个包。禁止重复 ID、路径逃逸、任意 Python 表达式和跨包调用。
 
-包启用期间由可信 bpy 入口登记，退出期间注销。只信任用户启用的安装路径。依赖在用户指定目录按 ID 和明确版本预检，模块只在子进程加载。平台或运行时不合报错，不用非等价实现替代。普通 Blender Python 插件不享受 Worker 隔离。安装和启用不能改变工程的脚本执行权限。所有几何与合成桥接模板在派发前要求宿主允许脚本执行，即使算法不读取 Text 也一样。
+包启用期间由可信 bpy 入口登记，退出期间注销。只信任用户启用的安装路径。依赖在用户指定目录按 ID 和明确版本预检，模块只在子进程加载。平台或运行时不合报错，不用非等价实现替代。普通 Blender Python 插件不享受 Worker 隔离。安装和启用不能改变工程的脚本执行权限。所有几何与合成桥接节点在派发前要求宿主允许脚本执行，即使算法不读取 Text 也一样。
 
 ## 原生静音
 
-按 M 或设 `node.mute = True` 时，几何只旁路 Geometry，合成只旁路 Image。Reference、Overlay、Mask、Depth、控制量及其他辅助输入都不能替代主输入。Detail 额外的 Value、Vector 输出不自动映射到控制量。主输入未连接时使用原生节点树的未连接语义，不承诺透传节点上的常量。保存和重开保留静音标记、原有链接、参数和 ID。缺包节点允许用户主动静音，取消静音后恢复正常的注册、信任和求值检查。
+按 M 或设 `node.mute = True` 时，声明节点按输出的 mute 规则旁路。旧模板中几何只旁路 Geometry，合成只旁路 Image。Reference、Overlay、Mask、Depth、控制量及其他辅助输入都不能替代主输入。Detail 额外的 Value、Vector 输出不自动映射到控制量。主输入未连接时使用原生节点树的未连接语义，不承诺透传节点上的常量。保存和重开保留静音标记、原有链接、参数和 ID。缺包节点允许用户主动静音，取消静音后恢复正常的注册、信任和求值检查。
 
 静音不向该节点派发请求。同包的其他节点仍可运行。已启动的进程可继续空闲，静音不终止在途请求。预检查跳过已静音的桥接节点及静音组实例。存在其他未静音桥接路径时继续保守执行原有保护，不能用静音掩盖错误或绕过保护。
 
 ## 声明与端口形状
 
-扩展入口先检查协议主版本，再检查所需模板是否包含于 bpy.qcycles_nodes.TEMPLATES。包提供 nodes.json 数据，主机按 template 确定允许的原生树和固定端口。menu_label 可选，缺省读取 blender_manifest.toml 的 name，不可用时用包 ID。submenu 为零至四个相对菜单名组成的列表。标题和各级名称为 1 至 63 字节可打印 UTF-8，禁止首尾空白、斜线、反斜线、单点或双点。未知字段或无效路径使整个包注册失败。空列表表示在包菜单内直接显示该节点。
+扩展入口先检查协议主版本及所需能力。包提供 nodes.json 数据。menu_label 可选，缺省读取 blender_manifest.toml 的 name，不可用时用包 ID。submenu 为零至四个相对菜单名组成的列表。标题和各级名称为 1 至 63 字节可打印 UTF-8，禁止首尾空白、斜线、反斜线、单点或双点。未知字段或无效路径使整个包注册失败。空列表表示在包菜单内直接显示该节点。
+
+### 原生插槽声明 v1
+
+入口检查 `"socket_schema_v1" in api.FEATURES`。每个节点恰选一种 `schema` 或旧 `template`。新声明包含 version（整数 1）、tree、非空 inputs 和 outputs，顺序即原生声明顺序。每个端口必须有 id、name、type、structure。id 匹配 `[a-z][a-z0-9_]{0,39}`，在该节点内跨方向唯一。name 服从标题约束。单值参数就是可连接和动画化的原生输入。非几何输入可设有限 default，分别为一个数、3 个数或 4 个数，缺省各分量为零。
+
+| tree | type | 输入 | 输出 |
+| --- | --- | --- | --- |
+| GeometryNodeTree | NodeSocketGeometry | SINGLE | SINGLE，必填 from 指向一个几何输入 ID |
+| GeometryNodeTree | NodeSocketFloat、NodeSocketVector | SINGLE 或 FIELD | SINGLE |
+| CompositorNodeTree | NodeSocketFloat、NodeSocketVector、NodeSocketColor | SINGLE 或 DYNAMIC | SINGLE 或 DYNAMIC |
+
+- 输出可用 mute 指向同类型输入。当前仅支持一个共同来源，多个输出可共用。没有声明的连接不参与旁路。几何的 from 和 mute 分别指定组件继承与静音来源。
+- 几何适配只处理非空直接 Mesh 的位置，多个输入按点索引等长。FIELD 只按第一份 Mesh 的 Point 域求值，要求至少一份几何输入。位置更新不隐式 realize，不改其他组件、命名属性、材质或 UV。需要多域命名列或 Text 的 Wrangle 继续使用 MeshBatch。几何 SINGLE 描述的是一个 GeometrySet，线上只取位置视图。
+- 合成要求 compute 和 gpu_compositor，设备规则与下文相同。DYNAMIC 输入是原生单值或经过操作域对齐的二维平面。DYNAMIC 输出在全单值时返回单值，有图像时与操作域一致。SINGLE 只收发单值。Mask 使用 Float，向量保留三分量，Color 为场景线性预乘 RGBA。禁止将数值平面按颜色管理处理。
+- 目前不支持 List、Grid、其他原生类型、外部 Field 输出、独立输出域或任意绘制。可先查 `api.SOCKET_SCHEMA`，不匹配在注册阶段报 UNSUPPORTED，整包不启用。单值与数组、1×1 图像和单值严格区分。
+- 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何用原生连线和 pin_gizmo，见开发指引。Worker 只接收参数值。
+- `qx_schema` 是宿主保存的声明快照，脚本不应改写。匹配时核对精确包版本、效果、快照、实际 ID、顺序和类型。缺包时只重建原生端口。更新不自动迁移动画索引或链接，不能把旧 ID 改作新用途。
+
+### SocketBatch 传输
+
+操作码 8 请求 CPU，9 请求 GPU。沿用原有握手与回退条件。Task.column 是描述数，Task.count 为点数或像素数，无域时为 1。几何两个尺寸字段均为 0，合成按 ColorBatch 填写。只读映射从字节 0 开始依序放置全部输入、输出描述，紧接输入负载。输出映射从 0 开始只放请求的负载，末尾由宿主保留哨兵。
+
+每个 SocketPlane 共 72 字节，依次为 40 字节以零结尾的 ID，四个 uint32（type、shape、access、stride）和两个 uint64（offset、count）。type 为 1 标量、3 向量、4 颜色、5 位置。stride 分别为 4、12、16、12 字节，当前仅上述类型的 float32 分量。shape 为 0 单值、1 图像、2 网格点。单值只传一个元素。access 为 1 只读输入、2 请求的输出、0 未使用输出。未使用输出 count 和 offset 均为 0。其余 offset 为所在映射内的字节位置，按表顺序紧密排列。Worker 在访问前验证布局，按列批量读取。宿主从不接受 Worker 指定的布局。
+
+成功回复 format=6，access=2，offset=0，stride=4，bytes 等于请求的全部输出字节，count=bytes/4。任一未写、非有限、长度不符、越界、代次失配或不可恢复的设备错误均使本批失效。宿主在复制时校验同一份字节，独立准备所有要发布的结果。status.bytes 包含表和双向有效负载，不含控制消息、保护区及 GPU 拷贝。
+
+### 容量与策略
+
+- 使用超过旧版容量的声明须检查 `resource_policy_v1`。budget_mb 是每批桥接暂存上限，允许 1 至 2147483647 MiB 整数。计入共享映射、候选副本、声明表、保护区及所需读回和上传临时空间。SocketBatch 保守估算为双向有效字节两倍加 64，GPU 另计向量读回填充与可复用上传缓冲。旧操作码仍按各自公式。所有批次共享宿主暂存额度，持有至消费完成。额度不会预分配。
+- `QCYCLES_NODE_STAGING_MB` 设置宿主总暂存 MiB，缺省为物理内存一半。单批还须小于等于当时可用物理内存与可提交量较小者的一半。此检查无法防止其他进程并发耗尽资源。Blender 自身几何、域对齐、已提交结果、插件进程和显存另计。
+- `QCYCLES_NODE_MANIFEST_KIB` 设置单包清单 KiB，缺省 1024，按实际文件大小预检。取消固定 64 节点限制。`QCYCLES_NODE_MAX_CHILDREN` 可进一步降低辅助进程数，0 表示只准主 Worker。上述环境策略在启动前配置。
+- 数组长度受原生有符号索引和溢出检查保护。Wire v1 Task 源码区固定 65536 字节，MeshSchema 固定八列，扩容需协商新布局。Wrangle v1 的索引和计数使用 float32，超过 2^24 的执行域拒绝，避免不同元素编号相同。512 条指令、64 条语句、16 个局部量、32 层表达式为参考解释器自身的寄存器、栈与计算量策略，其他 Worker 不受约束。DirectCompute 示例只实现一维调度，超过每组 256 线程乘以设备 API 的组数上限则返回 UNSUPPORTED。
+
+### 旧版模板兼容
+
+旧包检查 bpy.qcycles_nodes.TEMPLATES。以下组合只适用于原有 template 字段。
 
 | 模板 | 原生树 | 输入类型与结构 | 输出 |
 | --- | --- | --- | --- |
@@ -120,11 +156,11 @@ ColorBatch 为操作码 3，ColorBatchGPU 为 4。请求中 Header.reserved 是�
 
 - 操作码 6 为 LayersBatch，7 为 LayersBatchGPU。尺寸、Factor、输出步幅与颜色模板一致，X/Y 保留为零。Task.column 的低六位分别表示以上六个平面是否为 Single，其他位必须为零。全单值时宽、高和 count 均为 1。1×1 纹理位为零。输出格式 `5 | (column << 8)`，严格回显形状。
 - 所有平面顺序紧排，无头部、无对齐填充。每个平面以 float32 存储，通道数依次为 4、4、1、1、3、1。单值平面仅存一个元素，其余存 N 个元素，N 为宽乘高。Worker 按位判断广播，复算 offsets，不接受外部偏移。输入和输出拒绝非有限值。回复映射只含 N 个 RGBA。预检失败不终止健康 Worker。CPU 结果共享经过校验的宿主私有副本。GPU 暂存先释放不再使用的输入，缺少四通道缓冲时再为上传校验分配空间。两种路径都不共享 Worker 可写的结果映射。
-- 设 F 为输入浮点数之和。status.bytes 为 4F + 16N。宿主预检为 8F + 32N + 64 字节，另在 Vector 为纹理时保留 4N 字节。在原生输入处理前检查各输入数据尺寸、预计变换后画布及预算，域对齐后按实际结果复核。该限制覆盖桥接暂存。上游节点及 Blender 的原生类型转换、域对齐所用内存另计。六个全尺寸平面共需 148N + 64 字节，512 MiB 可接受 1920×1080，会在派发前拒绝 3840×2160。只有 Image 为纹理时需要 64N + 144 字节。不可套用单路 UHD 结果推算六路 UHD 吞吐。
+- 设 F 为输入浮点数之和。status.bytes 为 4F + 16N。宿主预检为 8F + 32N + 64 字节，另在 Vector 为纹理时保留 4N 字节。在原生输入处理前检查各输入数据尺寸、预计变换后画布及预算，域对齐后按实际结果复核。该限制覆盖桥接暂存。上游节点及 Blender 的原生类型转换、域对齐所用内存另计。六个全尺寸平面共需 148N + 64 字节，512 MiB 可接受 1920×1080，会在派发前拒绝 3840×2160。当前 qx_layers 示例声明 2048 MiB，在宿主额度足够时可以传输六路完整 UHD。只有 Image 为纹理时需要 64N + 144 字节。不可套用单路 UHD 结果推算六路 UHD 吞吐。
 
 ## 宿主交互与路径
 
-translate 复用节点编辑器背景图和图像编辑器 Viewer 的原生 Translate 控件。只对声明一致、当前有效的节点开放。X/Y 已链接、被动画或驱动控制时禁止写回，带 NLA 的树保守禁用控件。依旧允许由连线或动画驱动算法。拖动校验树会话 ID、节点标识符和两个属性，不自动插帧，使用原生撤销。扩展不得提供绘制、拖动或反向 RPC 回调。
+translate 复用节点编辑器背景图和图像编辑器 Viewer 的原生 Translate 控件。只对声明一致、当前有效且未静音的节点开放。节点编辑器中须启用背景图、操控器和活动节点开关。X/Y 已链接、被动画或驱动控制时禁止写回，带 NLA 的树保守禁用控件。依旧允许由连线或动画驱动算法。拖动校验树会话 ID、节点标识符和两个属性，不自动插帧，使用原生撤销。扩展不得提供绘制、拖动或反向 RPC 回调。
 
 Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64。Factor 为有限 Single，夹到 0 至 1 后按有效结点区间求值。闭合时 1 等同于 0。输出 X/Y/Z 为曲线局部坐标，不自动转换像素、弧长、物体变换或修改器。无效权重、缺失和多条曲线在求值时报错。曲线纯引用，不复制控制点到节点存储或交给插件。
 
@@ -138,7 +174,7 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 - 本机依赖根来自 `QCYCLES_NODE_DEPS`，例如声明 `{"solver":"2.1.0"}` 会预检根目录下的 `solver/2.1.0`。库文件及实际二进制兼容性由 Worker 复核。主进程不加载依赖，不改变搜索路径。
 - 进程入口按顺序接受十进制任务映射、回复映射、任务事件、完成事件句柄，最后可附依赖根目录。包内私有缓存完全归 Worker 管理。设备工作结束、读写视图释放后才能发送完成事件。禁止跨请求保留映射。严禁把插件缓存路径作为用户工程给出的启动参数。
 - `source/blender/nodes/QX_wire.hh` 为布局依据。小端 Header 32 字节，Task 65808 字节，Reply 400 字节。HELLO 与执行请求都必须回显 Header 和固定 64 字节包键。Task 的 input 和 output 是独立的映射句柄。Point 操作码 2 先复制 xyz 数组，再复制可选浮点列，输入末尾为逐点选择字节。Reply 的 stride 为每点总负载 12 或 16 字节，数据按列连续排列。offset 必须为零，format 为 1，access 为 2。输出末尾 64 字节越界检测区不计入 bytes，插件不得写入。
-- 包默认单通道同步。每个主 Worker 启动时新建独立 Windows Job。单进程及整个 Job 的系统提交内存上限均取自注册时的 `worker_memory_mb`。批量暂存预算为 1 到 512 MiB。批次行数受预算与一千万行上限双重限制。暂存预算不涵盖 Blender 自有几何分配、所有包总内存或显存。
+- 包默认单通道同步。每个主 Worker 启动时新建独立 Windows Job。单进程及整个 Job 的系统提交内存上限均取自注册时的 `worker_memory_mb`。批量暂存预算按包声明及全局策略核准。暂存预算不涵盖 Blender 自有几何分配、所有包总内存或显存。
 - `bpy.qcycles_nodes.packages()` 返回已启用声明副本。`new(tree, key, effect)` 创建桥接节点。`status(key)` 提供 PID、进程代次、请求计数、上一次负载字节、编译数、形状、宽高、GPU 暂存标记和消息。`cancel(key)` 取消该包当前代次，不能撤销已经发布的数据。
 
 ## 请求时间与取消
@@ -151,12 +187,12 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 
 - `nodes.json` 顶层可选 `worker_memory_mb`，单位 MiB。省略时为 512。允许 1 到 2147483647 的整数，以有符号 32 位参数表示。布尔值、零、负数、浮点、字符串、空值及溢出均拒绝注册。没有无限制哨兵。使用该字段时先检查 `worker_memory_v1` 能力。Wire 仍为协议 1。
 - Windows x64 将 MiB 转为字节后同时设置 JobMemoryLimit 和 ProcessMemoryLimit。该值限制主 Worker 与所有后代合计的系统提交量，不预分配、不保证分配成功、不限制 GPU 显存。过小可能使进程无法启动，过大可能使系统先于 Job 耗尽内存。多个包的额度独立，宿主不为它们预留整机容量。
-- `budget_mb` 仍是宿主每批暂存预算（1 至 512 MiB）。提高解算上限不会扩大可传输的几何或图像尺寸。超出暂存预算在派发前报 BUDGET_EXCEEDED。包内分配失败应回传 CPU_OOM。来不及回传的进程异常按 WORKER_EXIT 处理，宿主不能仅凭退出推断 OOM。
+- `budget_mb` 是独立的宿主每批暂存预算，详见上文容量与策略。提高解算上限不会扩大可传输的几何或图像尺寸。超出暂存预算在派发前报 BUDGET_EXCEEDED。包内分配失败应回传 CPU_OOM。来不及回传的进程异常按 WORKER_EXIT 处理，宿主不能仅凭退出推断 OOM。
 - 注册后可通过 `bpy.qcycles_nodes.packages()` 查看两项值。改动限额须重新注册包，旧进程组退出后新限额才生效。禁止从工程数据或运行时请求调高限额。
 
 ## 包内辅助进程
 
-- `nodes.json` 顶层可选 `max_children`，为 0 至 8 的整数，缺省 0。布尔值、浮点数和越界值均拒绝注册。声明时先检查 `worker_children_v1` 能力。Wire 仍为协议 1，HELLO、取消代次及共享映射均只面向主 Worker。状态中的 PID 是最近一次调度记录的主 Worker PID，不是实时进程清单。
+- `nodes.json` 顶层可选 `max_children`，为 0 至 2147483646 的整数，缺省 0，另受宿主策略约束。布尔值、浮点数和越界值均拒绝注册。声明时先检查 `worker_children_v1` 能力。Wire 仍为协议 1，HELLO、取消代次及共享映射均只面向主 Worker。状态中的 PID 是最近一次调度记录的主 Worker PID，不是实时进程清单。
 - 宿主在主 Worker 恢复执行前将其纳入 Job。并发进程总数上限为 1 + max_children，计入所有层级的后代。禁止脱离 Job、借其他包启动、访问其他包的服务或把辅助进程注册为第二个主 Worker。所有进程合计使用同一份 Job 内存额度。映射预算、系统提交量和 GPU 显存是不同指标。
 - 主 Worker 应立即清除四个启动句柄的继承标志。辅助进程默认不继承句柄。需要私有管道时使用显式允许列表，仅传必需的管道端点。禁止转交宿主握手、请求和结果句柄或 Blender 指针。辅助进程只能使用包内协议及私有数据，交付 Blender 的候选结果由主 Worker 验证、写入并提交。
 - 任务等待包含辅助进程的启动、数据传输和计算，禁止通过子任务延长截止期。辅助进程异常、回复无效或资源不足时丢弃相关结果，返回明确错误。主 Worker 无响应时依靠独立取消或包主动声明的超时。执行中取消、任务失败或禁用时回收本包进程组。主 Worker 空闲退出也触发回收。后续任务使用新的代次。新任务不会恢复未提交的旧数据。辅助进程的单独退出由主 Worker 监测，宿主不能代替它判断算法是否成功。

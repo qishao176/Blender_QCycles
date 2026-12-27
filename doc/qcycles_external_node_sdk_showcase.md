@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.10
+# QCycles 节点 SDK 开发指引与验收 1.11
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
@@ -11,6 +11,36 @@
 需要调用包内独立程序时，在下方声明顶层增加 `"max_children": 1`，注册前检查 `"worker_children_v1" in getattr(api, "FEATURES", ())`。旧包不填即可。可参照测试包 `qx_helpers` 的创建、句柄隔离与错误回传。该包仅作故障注入，禁止用于生产。生产包应等待自己的辅助进程完成请求并校验所有返回数据。详见[包内辅助进程](qcycles_external_node_sdk_contract.md#包内辅助进程)。
 
 长时间计算可以省略 `timeout_ms` 或填 0。先检查 `"optional_timeout_v1" in getattr(api, "FEATURES", ())`。如需让本包在超时后停止，可写 `"timeout_ms": 60000`。更换宿主不会删除旧 ZIP 中的显式时间限制。测试挂起请使用有限测试任务或能独立运行的取消通道，避免在同步 UI 上无限等待。详见[请求时间与取消](qcycles_external_node_sdk_contract.md#请求时间与取消)。
+
+### 用声明添加自己的插槽
+
+新包优先参照 `build_packages.py` 的 `schema_nodes()` 与 `worker.cc` 的 `process_sockets()`。在 register 中先检查 `socket_schema_v1`，再将以下示例放入 nodes 数组。Worker 按自己的包名、效果 ID 和版本验证协议。只更换 JSON 不能让一个已有的 Worker 自动理解新算法。
+
+~~~json
+{
+  "id": "offset", "label": "Offset",
+  "schema": {
+    "version": 1, "tree": "GeometryNodeTree",
+    "inputs": [
+      {"id":"mesh","name":"Mesh","type":"NodeSocketGeometry","structure":"SINGLE"},
+      {"id":"offset","name":"Offset","type":"NodeSocketVector","structure":"SINGLE","default":[0,0,0]}
+    ],
+    "outputs": [
+      {"id":"moved","name":"Moved","type":"NodeSocketGeometry","structure":"SINGLE","from":"mesh","mute":"mesh"}
+    ]
+  }
+}
+~~~
+
+这个例子在包端实现位置偏移。输入是位置列和一个三分量常量，输出从 mesh 继承其余组件。首部 216 字节，负载为 24N + 12 字节。稳定 ID 与显示文字分离。新建时可用 `bpy.qcycles_nodes.new(tree, "qx_schema@0.1.0", "offset")`。修改向量第一分量用 `node.inputs["Offset"].default_value[0]`，普通向量在 RNA 中不一定提供 .x。可组合形状、缺包和按需输出见[声明契约](qcycles_external_node_sdk_contract.md#原生插槽声明-v1)。
+
+#### 在原生界面控制 Gizmo
+
+1. 安装 qx_schema.zip。在几何编辑器中添加 Blend Points，接入同点序的两份网格。将一个原生 Value 同时连接到 Strength 和 Linear Gizmo 的 Value。用 Join Geometry 合并 Moved 与 Linear Gizmo 的 Transform，再接组输出。选中 Value 或固定其输出插槽的操控器。在 3D 视图的操控器弹出面板中打开总开关和活动修改器。保持对应节点编辑器打开。拖动箭头时 Blender 修改 Value，再由常规节点树重新求值。
+2. 合成编辑器中添加 Blend Planes。将图像接到 Foreground，将 Mix、Flow 分别接到原生 Displace 的 Image、Displacement。结果连接 Viewer 和组输出。设 Strength 为 0，选中 Blend Planes 并打开背景图、操控器和活动节点开关。拖动十字更新 Horizontal、Vertical。Flow 在图像域上是逐像素向量，即使全图数值相同也不等于 Translate 所需的两个单值。
+3. 关闭任一相应开关即可隐藏。合成使用活动节点可见性，几何使用原生选择和插槽固定。只有可编辑、未链接、未受动画控制的轴可写。Worker 无权写 RNA 或绘制界面。
+
+### 保持旧包兼容
 
 下面的 nodes.json 片段是一个完整的合成包声明。对应的扩展清单必须使用 qx_image，包内需提供 worker.exe。每个包只有一个受宿主管理的菜单根，节点可选择相对路径。插件不向 Shift A 直接插入操作符。
 
@@ -88,13 +118,14 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -LayersHD -GPU
 
 ### 安装与中文界面
 
-打包脚本将供用户安装的三个 ZIP 复制到 `build/qx/install/`。无需解压。上一级 `build/qx/` 还包含构建中间文件、开发样例 `qx_demo.zip` 和主动制造故障的 `qx_fault.zip`、`qx_layers_fault.zip`。故障包只用于隔离测试。
+打包脚本将供用户安装的四个 ZIP 复制到 `build/qx/install/`。无需解压。上一级 `build/qx/` 还包含构建中间文件、开发样例 `qx_demo.zip` 和主动制造故障的 `qx_fault.zip`、`qx_layers_fault.zip`、`qx_schema_fault.zip`。故障包只用于隔离测试。
 
 | 安装包 | 编辑器 | Shift A 简体中文路径 | 英文路径 |
 | --- | --- | --- | --- |
 | `qx_wrangle.zip` | 几何节点 | QCycles 属性运算（Wrangle）→ 网格点属性运算 | QCycles Wrangle → Mesh Point Wrangle |
 | `qx_image.zip` | 合成器 | QCycles 颜色 → 增益 | QCycles Color → Gain |
 | `qx_layers.zip` | 合成器 | QCycles 图层 → 深度混合 | QCycles Layers → Depth Mix |
+| `qx_schema.zip` | 几何及合成 | 插槽示例 → 混合网格点 / 混合图层 | Socket Examples → Blend Points / Blend Planes |
 
 1. 确认扩展来源可信后，将单个 ZIP 从文件管理器拖入 Blender 窗口。原生安装对话框中选择用户存储库，勾选「启用插件」并确认。按 Esc 可取消。也可从「偏好设置 → 节点扩展 → 从磁盘安装」选择 ZIP。启用插件会在 Blender 进程内运行注册用 Python。
 2. 在「偏好设置 → 节点扩展」查看已启用包、节点路径、设备策略、依赖和进程状态。「管理插件」进入原生插件页。空工程中刚启用的包应显示 PID 0，首次求值才启动 Worker。
@@ -315,3 +346,39 @@ Windows x64 Release。运行 `python tests/qcycles_nodes/test_drop.py` 以及 `t
 | 省略超时、显式 0、旧包正值与错误声明 | 受控任务超过 5 秒后正常完成。第二次在 0.2 秒发出取消，3 秒内回滚，下一任务可重新执行。故障包保留 1200 毫秒超时。非法值拒绝注册 |
 
 M 用于在下一次求值中旁路节点。它不能从被阻塞的主线程中断当前求值。上表不承诺任意挂起自动恢复、所有快捷键或所有交互路径已验证。
+
+## 1.11 原生声明、故障和 Gizmo 实测
+
+Windows x64 Release，四线程，工厂配置。先按上文构建包，再在仓库根目录运行下列命令。使用独立的扩展存储库。窗口事件使用 Blender 自带的模拟事件接口。
+
+~~~powershell
+$exe = "./build/prod/install/blender.exe"
+./tests/qcycles_nodes/run_windows.ps1 -Blender $exe -Schema -GPU -CompositorBackend opengl
+./tests/qcycles_nodes/run_windows.ps1 -Blender $exe -LayersUHD -GPU -CompositorBackend opengl
+./tests/qcycles_nodes/run_windows.ps1 -Blender $exe -Workbench -GPU -CompositorBackend opengl
+python -B tests/qcycles_nodes/test_drop.py $exe --gizmo
+~~~
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| 注册与策略 | 69 个节点、辅助进程声明 9、2048 MiB 暂存可注册且不启动进程。普通示例包仅保留五个节点。1 MiB 宿主策略拒绝五万点批次，请求数不变，恢复额度后同 PID 成功 |
+| 原生形状 | 多网格、点域 Field、动画强度、标量加几何双输出、未改动属性与材质、同包几何和合成共用 PID 均通过。只用几何时少传一个 float。两张彩色图像、遮罩、向量、多个单值、三输出组合和单值路径在 CPU 与 GPU 合成通过 |
+| 保存与失效 | 静音不派发。缺包重开保留端口顺序、连线、动画与默认值，恢复后重新求值。声明篡改不覆盖旧 EXR。未支持的类型或结构、重复 ID、非有限默认值均拒绝 |
+| 多输出事务 | CPU 与 OpenGL 各 14 种注入，包括末列 NaN、只读区写入、越界、畸形布局、过时代次、退出、受限 CPU 分配和模拟 GPU OOM。每次检查旧 EXR、对照包 PID、出错包重启代次和下一次像素 |
+| 宿主和设备 | 专用构建运行 2701 至 2708。2708 在标量与颜色纹理就绪后模拟向量分配失败。多输出路径验证旧 EXR 和恢复。原有测试另核对 File Output 目录。CUDA Worker 在 8 MiB 设备堆中实际经历 4 KiB 成功、16 MiB 失败、4 KiB 恢复。未耗尽整卡，不外推到驱动或其他设备后端 |
+| 原生交互 | ZIP 拖入对话框、中文标题、Linear 选中与固定、3D 总开关与活动修改器、实际拖动改变网格。合成背景拖动、撤销重做、总开关与活动节点开关、关闭背景、失活、静音、链接、动画以及解除后再次拖动均通过。未验证 Dial、Transform 的拖动或图像编辑器中的交互 |
+
+### 成本分解
+
+以下为同一次正常构建中 32 次改动 Offset 的后 30 次中位数，单位 ms。无包与已启用包的原生图都不含外部节点。首次安装含读 ZIP、原生启用和注册共约 213 ms。原生图没有派发请求。两组差异在本次测量波动内，缺少与完全未打补丁的相同构建直接对照。
+
+| 点数 | 原生无包 | 原生已启用包 | 旧 Point | 声明 Offset | 多列 Wrangle |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100000 | 0.655 | 0.656 | 2.689 | 2.483 | 8.885 |
+| 1000000 | 4.632 | 4.562 | 27.417 | 24.453 | 83.598 |
+
+百万点旧与新位移双向分别为 25000000 和 24000228 字节。旧版另传选择集，新例固定全部点。Worker 峰值工作集分别为 26.77 与 25.82 MiB。两组 p95 为 28.55 与 26.95 ms。首次版本逐个浮点串行检查并单独复制，新例曾测得 41.35 ms。将复制和有限值检查合为一次遍历后保留完整校验。不同采样批次不能用来保证固定提速比例。
+
+临时计时构建另测百万点声明路径。输入准备约 0.013 ms，映射及候选创建 0.048 ms，输入复制校验和输出预填 8.62 ms，句柄准备约 0.013 ms，等待回复 8.11 ms（内含 Worker 循环及首次触页约 7.49 ms），结果复制和校验 2.01 ms，原生候选与提交约 1.99 ms。分项有嵌套，未单独计量注册表查找、调度和页面回收。临时计时不进入交付版本。
+
+六个全尺寸平面每帧实际传输 597196800 字节，预算估算 1227571264 字节。2048 MiB 示例通过 3840×2160 两帧完整 32 位 RGBA EXR 逐像素回读。正常构建 CPU 合成 829 / 823 ms，OpenGL 暂存 2034 / 1458 ms，均为 CPU Worker。另一次分段测量的第二帧 GPU 输入准备约 447 ms，输出上传和回读校验约 81 ms，Worker 循环约 462 ms。首帧含初始化。未测试六路 DCI、跨进程 GPU 共享或持续实时吞吐。
