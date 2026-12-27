@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.3
+# QCycles 节点 SDK 开发指引与验收 1.4
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
@@ -50,7 +50,7 @@
 
 ## 首个用户包
 
-自研 Wrangle 语法子集，公开文法、错误和与原版差异。用真实 Text ID 测试 Text Editor、bpy write/clear/from_string、替换、改名、共享、重开、撤销、禁用 Auto Run、编译缓存命中和代码变更。Point 位置与命名列读写，选择集、空值与坏类型，线程数变化时结果一致。未来用立方体区分 8 Point、6 Face、24 Corner 和一次 Detail。后续按需验证原生 Linear、Dial、Transform 对可编辑参数的反向绑定及撤销，拒绝只读或不安全写回。
+自研 Wrangle 语法子集，公开文法、错误和与原版差异。用真实 Text ID 测试 Text Editor、bpy write/clear/from_string、替换、改名、共享、重开、撤销、禁用 Auto Run、编译缓存命中和代码变更。Point 位置与命名列读写，选择集、空值与坏类型，线程数变化时结果一致。用立方体区分 8 Point、6 Face、24 Corner 和一次 Detail。第二输入按同域、同索引读取，测试参考列只读、列顺序变化、编译缓存命中与整条修改器回滚。后续按需验证原生 Linear、Dial、Transform 对可编辑参数的反向绑定及撤销，拒绝只读或不安全写回。
 
 ## 性能与发布
 
@@ -65,9 +65,39 @@
 ```powershell
 python tests/qcycles_nodes/build_packages.py
 pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -Workbench -Stress -GPU
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -UHD -GPU
 ```
 
-生成文件位于 `build/qx`。几何包为 qx_wrangle.zip，合成测试包为 qx_image.zip。qx_fault.zip 会主动制造故障，仅供隔离测试。qx_demo.zip 为几何开发样例。通过 Preferences → Node Extensions 安装或进入 Add-ons 管理。确认工程可信并允许执行，再到 Geometry Nodes 添加菜单选择 Shift A → QCycles Wrangle → Point Wrangle。连接网格，绑定原生 Text，示例见开发契约。为输出显式连接原生 Bake 节点并选择 Packed 即可保存标准几何。宿主不负责保存插件内部缓存。
+生成文件位于 `build/qx`。几何包为 qx_wrangle.zip，合成测试包为 qx_image.zip。qx_fault.zip 会主动制造故障，仅供隔离测试。qx_demo.zip 为几何开发样例。通过 Preferences → Node Extensions 安装或进入 Add-ons 管理。确认工程可信并允许执行，再到 Geometry Nodes 添加菜单选择 Shift A → QCycles Wrangle → Mesh Point Wrangle。旧工程保留原先的 Point Wrangle，创建旧模板时菜单显示 Point Wrangle (Legacy)。
+
+### 从立方体开始
+
+连接 Group Input → Mesh Point Wrangle → Group Output，选择或新建一个 Text，设置 Offset 为 (0, 0, 0.1)，Bindings 填 `f@weight,v@flow`。在 Text Editor 输入以下源码。Spreadsheet 的点域应出现两列，位置随原始点号沿 Z 移动。
+
+~~~c
+f@weight = @ptnum + 1;
+v@flow = @offset * @weight;
+@P += @flow;
+~~~
+
+再连接同点数的第二个 Mesh 到 Reference。只传网格本身，不传实例。Bindings 改为 `f@weight,v@flow,rv@P`，改用下面的源码。每个点朝参考网格相同索引的位置移动四分之一。两个网格的坐标空间与对应关系由节点图保证。
+
+~~~c
+@weight = 0.25;
+@flow = @ref_P - @P;
+@P += @flow * @weight;
+~~~
+
+| 菜单 | 效果 ID | Bindings | 对应 Text |
+| --- | --- | --- | --- |
+| Mesh Point Wrangle | mesh_wrangle | f@weight | `@weight = @ptnum;` |
+| Face Wrangle | face_wrangle | f@area_id | `@area_id = @primnum;` |
+| Corner Wrangle | corner_wrangle | v@direction | `@direction = set(@vtxnum, 0, 1);` |
+| Detail Wrangle | detail_wrangle | 无 | `@value = @numpt; @vector = set(@numpt, @numprim, @numvtx);` |
+
+四种节点都用 `bpy.qcycles_nodes.new(tree, "qx_wrangle@0.1.0", effect)` 创建，`node.source` 绑定 Text。Detail 的 Vector 在默认立方体上为 (8, 6, 24)。可将它连到原生 Store Named Attribute，目标域由该节点选择。需要烘焙时连接原生 Bake 并选择 Packed。插件自己的编译缓存由 Worker 维护。
+
+### 合成器入口
 
 合成器中选择 Shift A → QCycles Color → Gain，连接 Render Layers 的 Image 到 Gain，再连到 Group Output。Factor 为 2 时 RGB 加倍，Alpha 保持不变。另一节点位于 QCycles Color → Channels → RGB → Invert RGB，按预乘 Alpha 做反相插值。测试前确认工程可信。两个节点都在 CPU Worker 计算。GPU Gain 在独立 Worker 创建 D3D11 硬件设备，执行 DirectCompute，支持声明的 CPU 等价回退。CPU 合成器也可用 GPU Gain。单独复测可使用 -ImageOnly -GPU。
 
@@ -107,28 +137,44 @@ python -B tools/qcycles_nodes/export_sdk.py HEAD --output build/qx/blender-sdk.p
 
 - 在 CPU 和 GPU 合成器内均运行了 32×16 GPU Gain，硬件计算结果与 CPU 样例一致，状态显示 GPU 且无回退。分别覆盖禁用暂存、GPU_OOM 和 UNSUPPORTED 触发的 CPU 重算、严格 GPU 故障、错误布局、错代次、越界、崩溃及超时。重试必须只有一次，异常路径不能重试。
 - 曲线测试覆盖本地 XYZ、有理权重、直接修改、控制点动画、Factor 动画、闭合、引用计数、共享 Curve 的库写入和追加、无效输入及恢复。Pixel Marker 的原生插槽、位置像素、描述不匹配、缺包重开与恢复通过。未进行界面拖动或控件撤销实测。
-- Wrangle 已验证局部变量、向量赋值、广播、函数、表达式优先级、选择集、参数变化复用编译结果、14 类无效程序及恢复。运行时定位到源码行与点号，错误输出不发布。
+- Wrangle 已验证局部变量、向量赋值、广播、函数、表达式优先级、选择集、参数变化复用编译结果、14 类无效程序及恢复。运行时定位到源码行与原始索引，错误输出不发布。
+- 新模板在立方体上核对点、面、面角、单次 Detail 及其串联。覆盖混合标量和向量、八列上限、第二输入变动、参考位置、掩码保留、顺序和类型切换、缺列与长度不符、顶点组及 custom_normal 保护。最后一个面角节点失败时，前面的点和面修改也被撤回。禁用包、重开、重存再启用后保留四种布局、Text、Reference 和输出连线。用此前版本保存的工程分别加载旧包与升级后的包，旧四插槽和计算结果保持一致。
+- MeshBatch 另测 14 种故障，包含错误域、代次、偏移、步幅、权限、长度、数量、格式、整数溢出、末尾越界、最后一个浮点为 NaN、只读输入写入、受控 CPU 分配失败和突发退出。每次检查已复制结果、输入、前序包 PID 和新代次恢复。正常回复故意改动全部未选元素，宿主仍只写选中行。错误模板和 1 MiB 预算超限均在派发前拒绝。
+- 10 万点跨四段同时在 24999 和 25000 号点除零。连续三次均报告第 2 行、第 24999 号点，回滚后恢复，检查分段边界处标量和向量一致。
 
 - 通过记录布局调用核对菜单根、两级子菜单和编辑器隔离。错误路径、顶层注入、未知模板和跨树添加均被拒绝。后台调用两个编辑器的添加操作。未进行鼠标点选或界面截图测试。
 - 实测单值和 1×1 纹理分流、32×16 透明度和负值、1920×1080 及 3840×2160 输入。输出到 32×16 场景并逐元素检查有限性。单像素纹理只占一个像素。CPU 和 GPU 暂存各注入 11 类合成故障，错误帧及独立 File Output 均未生成，另一包 PID 稳定，恢复后 EXR 像素一致。Deep 直写组合被拒绝。禁用合成包后重开验证参数和连线。
-- 512 MiB 暂存预算下 UHD 3840×2160 输入每次映射有效负载 265420800 字节。DCI 4096×2160 在派发前被拒绝，原 PID 保持。一次 CPU 测试约 323 ms，含上传校验的 GPU 暂存约 519 ms。计时包括图像生成、场景合成、画布转换、小尺寸 EXR 写盘和回读，不能作为纯 IPC、4K 最终输出或持续实时吞吐指标。
+- 512 MiB 暂存预算下 UHD 3840×2160 输入每次映射有效负载 265420800 字节。DCI 4096×2160 在派发前被拒绝，原 PID 保持。一次 CPU 测试约 327 ms，含上传校验的 GPU 暂存约 525 ms。计时包括图像生成、场景合成、画布转换、小尺寸 EXR 写盘和回读，不能作为纯 IPC、4K 最终输出或持续实时吞吐指标。
 
 - 完整 ZIP 安装、原版本覆盖更新、启用、禁用、卸载、协议与依赖预检、禁用脚本执行、同包复用与异包隔离、宿主未映射样例 worker.exe。未接入 SDK 的本机 Blender 5.2.2 和 5.3.1 构建运行 `tests/qcycles_nodes/reject.py` 确认注册入口拒绝。
 - Node Editor 添加操作、Text Editor 插入、RNA 三种编辑入口、重绑和真实用户数、全局 Undo/Redo、多实例缓存复用、缺包保存重开与恢复。网格选择、Point 浮点列、Face 错域拒绝、材质和 UV 保留，原生 Set Position 回归。
 - 25 类注入逐次检查修改器回滚、输入和其他包继续可用、新代次恢复。包括受 Job 限额约束的实际 VirtualAlloc 失败、模拟 GPU OOM、实际越界映射请求失败、写只读输入及保护页读写访问违规、崩溃、超时、取消、错代次、错请求、协议版本、截断、过大、错误 offset、stride、size、count、format、access、整数乘法溢出、未知状态、非有限值及尾部越界。另测一 MiB 包预算拒绝。没有耗尽系统内存或显存。
-- Blender 动画输出测试使用自定义测试渲染引擎读取真实渲染依赖图。三帧分别读到位置 0、1、2，写出不同 PNG。第二帧除零时只有第一帧被调用和写盘。Packed Bake 第二帧失败后恢复重算，重开可乱序读取，拒绝覆盖原有结果。
+- Blender 动画输出测试使用自定义测试渲染引擎读取真实渲染依赖图。三帧分别读到位置 0、1、2，写出不同 PNG。第二帧除零时只有第一帧被调用和写盘。Packed Bake 第二帧失败后恢复重算，重开可乱序读取，拒绝覆盖原有结果。旧 Point 和新 Mesh Point 分别执行。新模板还验证打包的 weight 与 flow 随帧变化，禁用插件重开后内容正确。
 - 禁用 Wrangle 后重开，原生 Packed Bake 可继续出几何，无需插件进程。使用内置 Workbench 成功从这份缓存输出三帧 PNG。循环 1000 次受控进程退出与恢复，另一包 PID 不变，已复制结果保持不变，宿主句柄数 533 → 533。普通故障包的模拟 GPU OOM 只覆盖回传与恢复，真实设备堆单独测试。
+
+### UHD 全尺寸输出
+
+单独运行 -UHD -GPU，使 CPU 和 GPU 合成器各处理三帧 3840×2160。直接将带空间编码和交替透明度的浮点图像经 Gain 送往输出，三个增益为 2、0.5、0.25。每帧有效传输 265420800 字节，同一组内 PID 和代次不变。通过 Render Result 保存全尺寸 32 位 RGBA ZIP 压缩 EXR，回读全部 8294400 个像素并逐通道精确核对，六帧均通过。
+
+| 合成器 | 三帧合成耗时 ms | 三帧 EXR 写盘耗时 ms | 三帧 EXR 回读耗时 ms |
+| --- | --- | --- | --- |
+| CPU | 348.69 / 324.88 / 335.88 | 108.59 / 110.04 / 110.06 | 42.50 / 41.64 / 43.69 |
+| GPU 暂存 | 1104.28 / 573.14 / 576.92 | 107.73 / 113.00 / 123.06 | 43.02 / 45.13 / 50.30 |
+
+两组均使用 CPU Gain Worker。GPU 组覆盖宿主读回、上传和校验。首帧含启动成本。测试图案压缩率高，没有渲染三维场景，样本不足以推断真实镜头的持续吞吐、GPU 解算速率或 DCI 支持。
 
 ### 性能采样
 
-Ryzen 7 5700X，四线程后台，32 次改变 Offset 参数，前两次不计入分位数。每组的首次耗时包括依赖图变化，并非纯启动时间。表中峰值为同一进程截至该组的工作集高水位，不能作为插件净内存。IPC 字节为输入及输出数组的总长度，不含控制记录与宿主候选副本。
+Ryzen 7 5700X，四线程后台，32 次改变 Offset 参数，前两次不计入分位数。每组的首次耗时包括依赖图变化，并非纯启动时间。表中峰值为同一进程截至该组的工作集高水位，不能作为插件净内存。IPC 字节为输入及输出映射的有效长度，含 MeshSchema，不含控制记录与宿主候选副本。外部位移和原生 Set Position 完成相同操作。多列 Wrangle 另读第二输入的位置、写 weight 和 flow，使用同一几何连接两个输入。
 
 | 点数 | 算法 | 首次 ms | P50 ms | P95 ms | 宿主峰值 MiB | Worker 峰值 MiB | 每次负载 B |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 100000 | 原生 | 1.515 | 0.618 | 0.808 | 136.55 | 0 | 0 |
-| 100000 | 外部 | 27.343 | 3.527 | 3.867 | 138.27 | 5.36 | 2500000 |
-| 1000000 | 原生 | 6.855 | 3.367 | 4.020 | 188.95 | 0 | 0 |
-| 1000000 | 外部 | 34.515 | 31.342 | 33.519 | 202.30 | 26.81 | 25000000 |
+| 100000 | 原生 | 1.571 | 0.565 | 0.732 | 137.78 | 0 | 0 |
+| 100000 | 外部位移 | 27.523 | 3.462 | 4.106 | 139.50 | 5.30 | 2500000 |
+| 100000 | 多列 Wrangle | 35.357 | 10.387 | 11.127 | 149.15 | 10.00 | 6900584 |
+| 1000000 | 原生 | 7.659 | 4.639 | 5.370 | 190.30 | 0 | 0 |
+| 1000000 | 外部位移 | 37.523 | 33.170 | 35.955 | 203.66 | 26.76 | 25000000 |
+| 1000000 | 多列 Wrangle | 102.838 | 100.465 | 105.813 | 299.03 | 69.20 | 69000584 |
 
 示例算法很轻，普通位移仍优先选择原生节点。跨进程成本对百万点实时操作明显，需要分别测量更重算法和实际场景。同步等待可阻塞 UI，当前监管由发起方按截止时间等待进程和事件，尚无独立后台调度服务。进程隔离不等于沙箱。
 

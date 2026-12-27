@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 约定 1.3-draft
+# QCycles 节点 SDK 约定 1.4-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
@@ -15,6 +15,8 @@
 | 模板 | 原生树 | 输入类型与结构 | 输出 |
 | --- | --- | --- | --- |
 | point、point_text | GeometryNodeTree | Geometry 单值、Selection 布尔 Field、Offset 向量单值、Attribute 字符串单值 | Geometry 单值 |
+| mesh_point_text、mesh_face_text、mesh_corner_text | GeometryNodeTree | Geometry 单值、Selection 布尔 Field、Offset 向量单值、Bindings 字符串单值、Reference 几何单值 | Geometry 单值 |
+| mesh_detail_text | GeometryNodeTree | Geometry 单值、Offset 向量单值 | Geometry、Value 浮点、Vector 三维向量，均为单值 |
 | color | CompositorNodeTree | Image 颜色 Dynamic、Factor 浮点 Single、可选 X/Y 像素浮点 Single | Image 颜色 Dynamic，保持输入实际形状 |
 
 宿主决定有效链接和隐式类型转换。Field 由宿主按域求值。传输中的连续列不是 Blender List。当前模板不接受任意数组、Grid、自定义 socket 或用户指定的结构覆盖。不得把 1×1 纹理降为单值，或把浮点数组误解为多通道图像。
@@ -27,9 +29,32 @@
 
 ## Point 模板
 
-原生几何输入和输出。Point 位置为三个 float32，Selection 是按原始索引对齐的布尔掩码。可带固定类型的命名 float32 列和单值向量参数。位置仅通过专用通道修改。调用原生 allow_procedural_attribute_access 和 attribute_name_is_anonymous，拒绝匿名、受保护及内建名称。普通隐藏名如 .custom 可用。Point 模板另要求已有列的域、类型完全匹配，不静默替换异型数据。经原生属性访问器读写并向几何日志登记 Read 和 Write。未选元素保持原值，新建列未选部分初始化为零。空几何显式定义，不允许把失败解释为成功的空输出。所有更改在独立候选上完成，校验后提交。不得修改其他输入、属性和组件，不隐式 realize 或替换拓扑。
+原生几何输入和输出。Point 位置为三个 float32，Selection 是按原始索引对齐的布尔掩码。可带固定类型的命名 float32 列和单值向量参数。位置仅通过专用通道修改。调用原生 allow_procedural_attribute_access 和 attribute_name_is_anonymous，拒绝匿名、受保护及内建名称，另行拒绝顶点组及 custom_normal。旧 point 模板允许普通隐藏名如 .custom。Point 模板另要求已有列的域、类型完全匹配，不静默替换异型数据。经原生属性访问器读写并向几何日志登记 Read 和 Write。未选元素保持原值，新建列未选部分初始化为零。空几何显式定义，不允许把失败解释为成功的空输出。所有更改在独立候选上完成，校验后提交。不得修改其他输入、属性和组件，不隐式 realize 或替换拓扑。
 
-Wrangle 读取宿主绑定的 Text 快照，在 Worker 内编译。每个元素只写自身，引用其他元素时只能读冻结快照。禁止无序 scatter、访问主机文件或执行宿主脚本。数值参数变化不应触发重新编译。V1 首包仅 Point，未来 Primitive 限 Mesh Face，Vertex 映射 Corner，Detail 每次任务执行一次，考虑普通输出或 Bundle。不引入伪 Detail 属性域。多输入通过显式输入编号绑定，参考输入只读。未来若支持动态绑定，先由宿主发起一次受限准备并审核静态访问表。
+## MeshBatch 模板
+
+仅显式声明 mesh_*_text 的节点使用操作码 5。旧 Execute 和颜色批次布局不变。保存的 qx_mesh_domain 取值 0 保留旧模板，1 至 4 分别为 Point、Face、Corner、Detail。新模板保留原四个插槽的标识与顺序，停用 Attribute，依次追加 Bindings、Reference。Detail 还停用 Selection、Bindings、Reference。程序仍引用原生 Text ID。启用包时须先检查全部模板。域与注册声明不符时停止，禁止按其他模板重新解释链接或数据。
+
+| 域 | 权限和形状 | 保留符号 |
+| --- | --- | --- |
+| Point | Mesh 点，每点一个可写位置，允许零列 | @P、只读 @ptnum |
+| Face | Mesh 面，对应 Primitive，至少一列可写 | 只读 @primnum |
+| Corner | Mesh 面角，对应 Vertex，至少一列可写 | 只读 @vtxnum |
+| Detail | 每次调用一行，透传几何，输出 Value 和 Vector，初值均为零 | @value、@vector、只读 @numpt、@numprim、@numvtx |
+
+非 Detail 模板只处理直接 Mesh 组件，空域直接透传。Selection 由宿主按原生域求值，索引来自未压缩的原始域。面和面角没有 @P，禁止通过多个面或面角写同一顶点。Detail 没有属性域。三个计数来自直接 Mesh 的点、面、面角，缺少 Mesh 时均为零。为保证 float32 整数精确性，任一计数超过 2^24 时拒绝 Detail。
+
+Bindings 是最多 1024 字节的逗号分隔列表，各项可有首尾 ASCII 空格。最多八列，读写列 f@name 和 v@name 分别为原生 Float 与 Float3。读取和写入同一列的操作按语句顺序执行。缺失的可写列初始化为零，已存在的必须精确匹配域和类型。所有声明的可写列都会发布，包括程序未使用的列。套用 Point 模板相同的属性保护规则，禁止覆盖异型列或删除原属性。
+
+rf@name 与 rv@name 只读取第二个几何输入 Reference 的现有列，在程序中使用 @ref_name。Point 另允许 rv@P 读取 @ref_P。Reference 须在当前域具有相同元素数，每行按原始索引对应。宿主不比较拓扑、不匹配 ID、不转换空间，调用者负责对应关系。只有显式绑定的列会传输。列名匹配 ASCII [A-Za-z_][A-Za-z0-9_]{0,62}。保留 ref_ 前缀、P、offset、ptnum、primnum、vtxnum、numpt、numprim、numvtx、value、vector，专用 rv@P 除外。同侧禁止重名，两个输入间允许同名。
+
+### MeshBatch 映射
+
+- Header.reserved 为域编号。Task.count 为行数 N，Task.reserved 为输入每行浮点总数 I，Task.column 为输出每行浮点总数 O。Task.offset 为向量参数，attribute 留空。源码由 source 和 source_size 给出。
+- 输入开头是 584 字节 MeshSchema。两个 uint32 分别为域和绑定数，随后固定八个 MeshColumn。每列是 64 字节零结尾名称、uint32 宽度 1 或 3、uint32 参考标志 0 或 1。未使用的槽位填零。Worker 重新核对实际域、列数、宽度和总宽。
+- 后接 N × I 个 float32 和 N 个选择字节。Point 先放 N 个 xyz，其后按声明顺序存整列，向量列内部逐行 xyz 交错。Face 和 Corner 省略位置。输出仅含位置和可写列，顺序不变，无列头、参考列或掩码。Detail 限 N=1、I=O=4、零列，输入为三个计数和一个零，选择字节为 1。输出顺序为 Value、Vector.xyz。
+- 回复回显 Header 和包键。format=4，access=2，offset=0，count=N，stride=4×O，bytes=N×stride。这里的 stride 是每行总字节数，实际按列存储。宿主校验回复、64 字节尾部保护区及私有副本的全部浮点值。只按宿主的原始选择集写候选，任一列失败、超时或代次失效均放弃整批。
+- 暂存预检为 584 + 64 + N × (8 × (I + O) + 2) 字节，含输入快照、输入映射、两份掩码、输出映射、私有副本及哨兵。status.bytes 只统计两个映射的有效负载 584 + N × (4 × (I + O) + 1)。Blender 几何写时复制、Field 求值和 Worker 私有内存另计。
 
 ## Color 模板
 
@@ -65,19 +90,20 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 - 本机依赖根来自 `QCYCLES_NODE_DEPS`，例如声明 `{"solver":"2.1.0"}` 会预检根目录下的 `solver/2.1.0`。库文件及实际二进制兼容性由 Worker 复核。主进程不加载依赖，不改变搜索路径。
 - 进程入口按顺序接受十进制任务映射、回复映射、任务事件、完成事件句柄，最后可附依赖根目录。包内私有缓存完全归 Worker 管理。设备工作结束、读写视图释放后才能发送完成事件。禁止跨请求保留映射。严禁把插件缓存路径作为用户工程给出的启动参数。
 - `source/blender/nodes/QX_wire.hh` 为布局依据。小端 Header 32 字节，Task 65808 字节，Reply 400 字节。HELLO 与执行请求都必须回显 Header 和固定 64 字节包键。Task 的 input 和 output 是独立的映射句柄。Point 操作码 2 先复制 xyz 数组，再复制可选浮点列，输入末尾为逐点选择字节。Reply 的 stride 为每点总负载 12 或 16 字节，数据按列连续排列。offset 必须为零，format 为 1，access 为 2。输出末尾 64 字节越界检测区不计入 bytes，插件不得写入。
-- 包默认单通道同步。每次启动独立 Job，单进程，512 MiB 进程提交限制。描述允许 100 到 5000 毫秒、1 到 512 MiB 批量暂存预算。实际点数受预算与一千万点上限双重限制。宿主在等待事件时检查截止时间和取消代次，超时结束该包，后续请求重新握手。此上限不覆盖操作系统启动延迟、Blender 自有几何分配、所有包总内存或显存。
+- 包默认单通道同步。每次启动独立 Job，单进程，512 MiB 进程提交限制。描述允许 100 到 5000 毫秒、1 到 512 MiB 批量暂存预算。批次行数受预算与一千万行上限双重限制。宿主在等待事件时检查截止时间和取消代次，超时结束该包，后续请求重新握手。此上限不覆盖操作系统启动延迟、Blender 自有几何分配、所有包总内存或显存。
 - `bpy.qcycles_nodes.packages()` 返回已启用声明副本。`new(tree, key, effect)` 创建桥接节点。`status(key)` 提供 PID、进程代次、请求计数、上一次负载字节、编译数、形状、宽高、GPU 暂存标记和消息。`cancel(key)` 取消该包当前代次，不能撤销已经发布的数据。
 
-## Point Wrangle 子集
+## Wrangle 语言子集
 
-这是独立实现的 VEX 风格表达式语言，不含 SideFX 编译器或运行时，未承诺原版兼容。使用 Mesh Point 和原生 Text ID。每个选中点按语句顺序写回自身，原始点编号在选择后仍然有效。
+这是独立实现的 VEX 风格表达式语言，不含 SideFX 编译器或运行时，未承诺原版兼容。程序使用原生 Text ID，在 Worker 内编译。每个选中元素按语句顺序写回自身，原始编号在选择后仍然有效。
 
-- 读写 @P 或 v@P，以及 Attribute 绑定的一个命名 Point 浮点列，例如 @weight 或 f@weight。该子集要求列名仅含 ASCII 字母、数字或下划线，保留 P、ptnum、offset。只读 @ptnum 和 @offset。向量支持 .x、.y、.z。
+- 新模板使用上表对应域的符号。列可按宽度使用 f@ 或 v@ 前缀，或由 @ 自动匹配。所有模板均可读取 @offset。
+- 旧 point_wrangle 读写 @P 或 v@P，以及 Attribute 绑定的一个命名 Point 浮点列，例如 @weight 或 f@weight。该子集要求列名仅含 ASCII 字母、数字或下划线，保留 P、ptnum、offset。只读 @ptnum 和 @offset。向量支持 .x、.y、.z。
 - float 和 vector 局部变量、标量广播、括号、常见四则运算优先级、赋值与四种复合赋值、分号、行注释与块注释。函数包括 set、dot、length、sin、cos、sqrt、abs、floor、ceil、min、max、clamp、lerp。
-- 64 KiB 源码，最多 64 条语句、16 个局部变量、32 层表达式、512 条内部指令。最多缓存 8 个程序，按完整源码和绑定列名匹配。参数变化无需重编。错误报告源行号，运行时错误还报告点编号。诊断按固定回复长度过滤可打印 ASCII。
-- 不支持循环、跨点写入、任意宿主代码、拓扑修改和多输入。除零、负数开方、非有限值或类型错误令整批失败。首版顺序批处理，未来并行时每个点仍只有一个写入者。
+- 64 KiB 源码，最多 64 条语句、16 个局部变量、32 层表达式、512 条内部指令。最多缓存 8 个程序，按完整源码和规范化的有序布局匹配，包括域、旧模板标志、列名、类型宽度和参考标志。参数、属性值与行数变化无需重编。错误报告源行号，运行时错误还报告域与原始编号。诊断按固定回复长度过滤可打印 ASCII。
+- 不支持循环、跨元素写入、任意宿主代码、拓扑修改、跨行采样或第三个输入。除零、负数开方、非有限计算结果或类型错误令整批失败。参考包在 65536 行起切分为四个不重叠区间，主执行线程负责一个区间，其他三个使用包内线程。所有线程汇合后按索引顺序报告最早失败行。
 
-将 Attribute 设为 weight，Offset 设为 (1, 0, 0)，在 Text 中输入下面的程序并绑定到节点。
+旧 Point Wrangle 将 Attribute 设为 weight，Offset 设为 (1, 0, 0)，在 Text 中输入下面的程序并绑定到节点。
 
 ~~~c
 float scale = clamp(1 + @ptnum * 2, 1, 4);

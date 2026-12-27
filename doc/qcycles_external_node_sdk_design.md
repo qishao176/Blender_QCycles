@@ -1,4 +1,4 @@
-# QCycles 外部节点 SDK 设计 RFC 1.3
+# QCycles 外部节点 SDK 设计 RFC 1.4
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。
 
@@ -8,7 +8,7 @@
 
 QCycles-nodes 继承公开分支历史。移植时使用 tools/qcycles_nodes/export_sdk.py 从已提交版本生成面向 Blender 5.3.1 的独立补丁。上游保留原生画布及错误传递，剔除分支专用手动合成、特殊输出和超扫描适配。未知改动停止导出。原版变更须独立编译并在其自身环境回归。
 
-首期包括 Geometry Nodes 与合成器的静态模板。优先级依次为工程不损坏、故障有界、可维护、真实任务性能和接口广度。V0 用内部 Point Offset、属性操作和独立故障包验证宿主。V1 首个用户包是自研 VEX 风格 Point Wrangle，公布语法子集和差异。原版 VEX 需要另行取得授权并确认可用接口与用户运行时，不随包分发 SideFX 组件。
+首期包括 Geometry Nodes 与合成器的静态模板。优先级依次为工程不损坏、故障有界、可维护、真实任务性能和接口广度。V0 用内部 Point Offset、属性操作和独立故障包验证宿主。V1 首个用户包是自研 VEX 风格 Mesh Wrangle，公布语法子集和差异。原版 VEX 需要另行取得授权并确认可用接口与用户运行时，不随包分发 SideFX 组件。
 
 | 层 | 责任 |
 |---|---|
@@ -31,11 +31,13 @@ Shift A 的原生项目在前，扩展区位于其后。宿主为当前编辑器
 
 ## 3. 最小宿主接入
 
-- 一个 GeometryNodeQXExternal 使用 geo_node_type_base、NOD_REGISTER_NODE、declare 和 geometry_node_execute。安装任意数量的包都不增加 bNodeType 或每包 RNA。V0 固定 Point 端口模板，稳定标识和顺序随模板版本保存。缺包不撤销类型，不把 poll 当成缺包处理。未来增加模板时必须保留旧声明。
+- 一个 GeometryNodeQXExternal 使用 geo_node_type_base、NOD_REGISTER_NODE、declare 和 geometry_node_execute。安装任意数量的包都不增加 bNodeType 或每包 RNA。保留 V0 Point 的四个输入和原始线协议。多列模板在 bNode.custom1 持久化域标志，通过原生声明追加固定端口。缺包仍按工程内标志生成相同布局，重新启用时核对描述与保存域。禁止使用包代码生成 socket。
 - 合成器以 CompositorNodeQXExternal 注册一个 NodeOperation。Image 端口使用 Dynamic，Factor 为 Single。区分单值、1×1 纹理和一般图像，保留 COM::Result 的域和采样选项。每个颜色节点独立声明合成设备的暂存政策和 Worker 后端。允许 GPU 合成时，宿主将纹理读至受限内存，Worker 在自己的设备上完成计算。宿主校验候选、上传私有纹理并读回核对，最后共享给 Result。没有跨进程 GPU 指针。交付给固定尺寸渲染画布时对异尺寸结果调用原生域转换。
-- 端口数据类型和结构类型是独立契约。遵守 Blender 的 Single、Field、List、Grid、Dynamic 及结构推断。单个三维向量、列表、在 Point 域求值的 Field 和二维像素不互换。当前模板只覆盖契约表所列组合。新形状必须先具备明确的原生声明、链接检查、执行和保存回归，插件不得用描述绕过。
+- 端口数据类型和结构类型是独立契约。遵守 Blender 的 Single、Field、List、Grid、Dynamic 及结构推断。单个三维向量、列表、在指定域求值的 Field 和二维像素不互换。当前模板只覆盖契约表所列组合。新形状必须先具备明确的原生声明、链接检查、执行和保存回归，插件不得用描述绕过。
 - 原生 socket 默认值承载可连接参数。节点保存包、效果、版本、必要的绑定和标签，固定模板由桥接类型定义，运行时对象不得进入 .blend。node_socket.cc 的 refresh_node_sockets_and_panels 会移除未声明端口，RNA 动画路径还使用索引。禁止缺包时返回空声明、无迁移改变顺序或复用旧 ID。
-- Wrangle 使用 bNode 的 Text ID 引用和 RNA selector。允许 Text Editor 与 bpy.data.texts 编辑。编辑、write、clear、from_string、换绑、撤销、重开、库重载必须失效。宿主生成有上限的不可变 UTF-8 快照，程序信任与模块信任独立。编译缓存使用源码内容、语言版本、绑定类型和后端，不绑定数值参数。
+- Wrangle 使用 bNode 的 Text ID 引用和 RNA selector。允许 Text Editor 与 bpy.data.texts 编辑。编辑、write、clear、from_string、换绑、撤销、重开、库重载必须失效。宿主生成有上限的不可变 UTF-8 快照，程序信任与模块信任独立。同一个 Worker 版本和后端内，编译缓存按源码内容、协议模板、域、有序列名、宽度和读写方向匹配。数值参数、选择和属性内容变化不触发重新编译。
+- Mesh Wrangle 使用显式 Bindings，最多八列，支持 float 和 float3。宿主只解析绑定表，Worker 解析 Text。第二个 Geometry 输入只提供同域、同长度、同索引的只读快照。Point 可写位置，Face 与 Corner 只写本域属性。Detail 执行一次，通过原生 Single 输出标量和向量。没有额外属性域、任意寻址或隐式拓扑匹配。
+- 每个元素只有一个写入者。大批次可在包内分段，所有线程结束后才能回复。失败诊断按原始索引择取，发布时仍以宿主保存的 Selection 为准。拒绝顶点组、内建和特殊属性、已有类型或域冲突。不同列不会分别发布。
 - CompositorNodeQXCurvePosition 属于宿主输入节点，直接以 bNode.id 引用 Blender 原生 Curve，节点图登记几何依赖。曲线仍由 Blender 编辑、动画、计数与序列化。节点只读取求值快照，输出三个 Single 浮点值，不启动 Worker。它可直接连接 Translate 或其他参数，单独使用无须安装扩展。
 - 合成器可声明原生 translate 操控器。只允许宿主从当前编辑器的有效节点向可写 X/Y 参数反向绑定。宿主校验身份、动画、链接、只读和失效，包只读取参数。多层合成节点组封装与可拖动视图控件分开处理。
 - 原生 3D 操控器是可选能力。将来只允许 Linear、Dial、Transform 映射到明确可编辑的 RNA/socket，尊重驱动、链接、只读库和撤销。未支持的必需声明拒绝，不能借此建立 UI 回调。V0 可仅使用已有原生节点连线。
