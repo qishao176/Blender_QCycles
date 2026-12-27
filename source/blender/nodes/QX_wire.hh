@@ -13,7 +13,15 @@ constexpr uint32_t version = 1;
 constexpr uint32_t max_points = 10000000;
 constexpr uint32_t max_program = 65536;
 constexpr uint32_t guard_size = 64; /* Host-owned trailer, outside advertised output. */
-enum : uint32_t { Hello = 1, Execute = 2, ColorBatch = 3, ColorBatchGPU = 4, MeshBatch = 5 };
+enum : uint32_t {
+  Hello = 1,
+  Execute = 2,
+  ColorBatch = 3,
+  ColorBatchGPU = 4,
+  MeshBatch = 5,
+  LayersBatch = 6,
+  LayersBatchGPU = 7
+};
 enum : uint32_t {
   Ok = 0,
   CpuOom,
@@ -30,7 +38,39 @@ enum : uint32_t {
  * column = 0 for image or 1 for single color.
  * Input and output are tightly packed linear premultiplied float RGBA.
  * Reply.format must match the shape, including for a one-pixel texture. */
-enum : uint32_t { PointColumns = 1, ImageRGBA = 2, SingleRGBA = 3, MeshColumns = 4 };
+enum : uint32_t {
+  PointColumns = 1,
+  ImageRGBA = 2,
+  SingleRGBA = 3,
+  MeshColumns = 4,
+  LayersRGBA = 5
+};
+/* LayersBatch[GPU] reuses the ColorBatch dimensions and single factor.
+ * Each bit of Task.column describes one single element instead of a full plane.
+ * Planes are densely packed in the order below. Offsets are in floats, never bytes.
+ * Reply.format echoes LayersRGBA | (Task.column << 8), including for 1x1 textures. */
+constexpr uint32_t layer_channels[] = {
+    4, 4, 1, 1, 3, 1}; /* Image, Overlay, Mask, Value, Vector, Depth. */
+constexpr uint32_t layer_count = 6;
+constexpr uint32_t all_singles = (1u << layer_count) - 1;
+struct LayersShape {
+  uint64_t offsets[layer_count] = {};
+  uint64_t floats = 0;
+};
+inline LayersShape layers_shape(const uint64_t count, const uint32_t singles)
+{
+  LayersShape shape;
+  if (!count || count > max_points || singles > all_singles ||
+      (singles == all_singles && count != 1))
+  {
+    return shape;
+  }
+  for (uint32_t i = 0; i < layer_count; i++) {
+    shape.offsets[i] = shape.floats;
+    shape.floats += layer_channels[i] * ((singles & (1u << i)) ? 1 : count);
+  }
+  return shape;
+}
 /* MeshBatch: Header.reserved echoes the domain. Task.reserved and Task.column
  * are input and output float counts per element. Input starts with MeshSchema,
  * then contiguous columns (xyz interleaved within vectors), then selection bytes.

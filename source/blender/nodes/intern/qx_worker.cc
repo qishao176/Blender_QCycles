@@ -409,16 +409,21 @@ static std::string exchange_task(
 }
 #endif
 
-bool fits_image(const Module &module, uint64_t width, uint64_t height)
+bool fits_image(const Module &module, uint64_t width, uint64_t height, const Layers *layers)
 {
-  /* Two mappings, private copy and optional GPU readback. Check before multiplying. */
-  const uint64_t limit = std::min<uint64_t>(max_points, (module->budget - guard_size) / 64);
-  if (!width || !height || width > limit / height) {
-    std::lock_guard guard(module->diagnostics);
-    module->info.message = "BUDGET_EXCEEDED";
-    return false;
+  /* Reserve input readback + mapping, output mapping + private candidate. On GPU,
+   * Float3 occupies four channels until packed. Never multiply unbounded dimensions. */
+  if (width && height && width <= max_points / height) {
+    const uint64_t count = width * height;
+    const uint64_t floats = layers ? layers_shape(count, layers->singles).floats : count * 4;
+    const uint64_t padding = layers && !(layers->singles & (1u << 4)) ? count * 4 : 0;
+    if (floats && floats * 8 + count * 32 + padding + guard_size <= module->budget) {
+      return true;
+    }
   }
-  return true;
+  std::lock_guard guard(module->diagnostics);
+  module->info.message = "BUDGET_EXCEEDED";
+  return false;
 }
 
 bool fits_mesh(const Module &module, uint64_t count, const MeshSchema &schema)
@@ -468,6 +473,11 @@ static std::string attempt(const Module &p,
     p->info.message = b.effect + " " + reason;
     return reason;
   };
+  /* A host-side rejection before handoff leaves the package and its caches intact. */
+  auto reject = [&](const char *reason) {
+    host_error(p, b.effect, reason);
+    return std::string(reason);
+  };
   const bool image = b.width != 0;
   const MeshShape shape = b.mesh ? mesh_shape(*b.mesh) : MeshShape{};
   const uint32_t stride = b.mesh ? shape.output * 4 : (image || b.values ? 16 : 12);
@@ -476,26 +486,50 @@ static std::string attempt(const Module &p,
     valid = !image && !b.values && b.selection && fits_mesh(p, b.count, *b.mesh);
   }
   else if (image) {
-    valid = fits_image(p, b.width, b.height) && uint64_t(b.width) * b.height == b.count &&
-            (!b.single_color || b.count == 1) && !b.values && !b.selection;
+    valid = fits_image(p, b.width, b.height, b.layers) &&
+            uint64_t(b.width) * b.height == b.count && (!b.single_color || b.count == 1) &&
+            !b.values && !b.selection;
   }
   else {
     valid = fits(p, b.count, b.values != nullptr) && b.selection;
   }
-  if (!valid || !b.data || b.source.size() > max_program ||
-      b.effect.size() >= 64 || b.attribute.size() >= 64)
+  if (b.layers) {
+    valid = valid && image && !b.mesh && b.single_color == (b.layers->singles == all_singles);
+  }
+  if (!valid || (!b.layers && !b.data) || b.source.size() > max_program || b.effect.size() >= 64 ||
+      b.attribute.size() >= 64)
   {
-    return fail("BUDGET_EXCEEDED");
+    return reject("BUDGET_EXCEEDED");
   }
   const DWORD bytes = DWORD(b.count * stride);
-  const DWORD payload = b.mesh ? DWORD(sizeof(MeshSchema) + b.count * shape.input * 4) : bytes;
+  const LayersShape layout = b.layers ? layers_shape(b.count, b.layers->singles) : LayersShape{};
+  const DWORD payload = b.layers ? DWORD(layout.floats * sizeof(float)) :
+                        b.mesh   ? DWORD(sizeof(MeshSchema) + b.count * shape.input * 4) :
+                                   bytes;
   const DWORD input_bytes = payload + (image ? 0 : DWORD(b.count));
   Region input, output;
   out.data.reset(new (std::nothrow) float[bytes / 4]);
   if (!out.data || !input.create(input_bytes) || !output.create(bytes + guard_size)) {
-    return fail("HOST_CPU_OOM");
+    return reject("HOST_CPU_OOM");
   }
-  if (b.mesh) {
+  if (b.layers) {
+    static_assert(sizeof(b.layers->planes) == layer_count * sizeof(const float *));
+    for (uint32_t i = 0; i < layer_count; i++) {
+      const uint64_t end_float = i + 1 == layer_count ? layout.floats : layout.offsets[i + 1];
+      if (!b.layers->planes[i]) {
+        return reject("BAD_INPUT_LAYOUT");
+      }
+      memcpy(static_cast<float *>(input.data) + layout.offsets[i],
+             b.layers->planes[i],
+             (end_float - layout.offsets[i]) * sizeof(float));
+    }
+    for (uint64_t i = 0; i < layout.floats; i++) {
+      if (!std::isfinite(static_cast<const float *>(input.data)[i])) {
+        return reject("NON_FINITE_INPUT");
+      }
+    }
+  }
+  else if (b.mesh) {
     memcpy(input.data, b.mesh, sizeof(MeshSchema));
     memcpy(
         static_cast<char *>(input.data) + sizeof(MeshSchema), b.data, b.count * shape.input * 4);
@@ -547,7 +581,10 @@ static std::string attempt(const Module &p,
       return fail(err.empty() ? "BAD_HELLO" : err);
     }
   }
-  task.header.opcode = b.mesh ? MeshBatch : image ? (gpu ? ColorBatchGPU : ColorBatch) : Execute;
+  task.header.opcode = b.layers ? (gpu ? LayersBatchGPU : LayersBatch) :
+                       b.mesh   ? MeshBatch :
+                       image    ? (gpu ? ColorBatchGPU : ColorBatch) :
+                                  Execute;
   task.header.reserved = b.mesh ? b.mesh->domain : b.width;
   task.reserved = b.mesh ? shape.input : b.height;
   task.input = p->child->grant(input, FILE_MAP_READ);
@@ -556,7 +593,9 @@ static std::string attempt(const Module &p,
     return fail("MAPPING_FAILED");
   }
   task.count = b.count;
-  task.column = b.mesh ? shape.output : uint32_t(image ? b.single_color : b.values != nullptr);
+  task.column = b.layers ? b.layers->singles :
+                b.mesh   ? shape.output :
+                           uint32_t(image ? b.single_color : b.values != nullptr);
   task.source_size = uint32_t(b.source.size());
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
@@ -578,9 +617,10 @@ static std::string attempt(const Module &p,
     }
     return fail(err);
   }
-  const uint32_t format = b.mesh ? MeshColumns :
-                          image  ? (b.single_color ? SingleRGBA : ImageRGBA) :
-                                   PointColumns;
+  const uint32_t format = b.layers ? LayersRGBA | (b.layers->singles << 8) :
+                          b.mesh   ? MeshColumns :
+                          image    ? (b.single_color ? SingleRGBA : ImageRGBA) :
+                                     PointColumns;
   if (!valid_range(reply.offset, reply.count, reply.stride, bytes) || reply.offset ||
       reply.bytes != bytes || reply.count != b.count || reply.stride != stride ||
       reply.format != format || reply.access != 2)

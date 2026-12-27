@@ -17,6 +17,7 @@ _TEMPLATES = {
     # Wire template index, native tree, permanent node type.
     "point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
     "point_text": (1, "GeometryNodeTree", "GeometryNodeQXExternal"),
+    "layers": (7, "CompositorNodeTree", "CompositorNodeQXExternal"),
     "color": (2, "CompositorNodeTree", "CompositorNodeQXExternal"),
     "mesh_point_text": (3, "GeometryNodeTree", "GeometryNodeQXExternal"),
     "mesh_face_text": (4, "GeometryNodeTree", "GeometryNodeQXExternal"),
@@ -118,13 +119,14 @@ def register_node_module(owner, filename):
         path = node.setdefault("submenu", [])
         _check(isinstance(path, list) and len(path) <= 4 and all(map(_label, path)), "relative submenu")
         kind, node["tree"], _ = _TEMPLATES[node["template"]]
-        if kind == 2:
+        if kind in {2, 7}:
             _check(isinstance(node.get("compute"), str) and node["compute"] in _COMPUTE,
-                   "color requires compute cpu, gpu or prefer_gpu")
-            _check(node.get("gpu_compositor") in ("stage", "reject"), "color requires gpu_compositor stage or reject")
-            _check(node.get("gizmo", "none") in ("none", "translate"), "unsupported gizmo")
+                   "compositor requires compute cpu, gpu or prefer_gpu")
+            _check(node.get("gpu_compositor") in ("stage", "reject"), "compositor requires gpu_compositor stage or reject")
+            allowed_gizmos = ("none", "translate") if kind == 2 else ("none",)
+            _check(node.get("gizmo", "none") in allowed_gizmos, "unsupported gizmo")
         else:
-            _check(not {"compute", "gpu_compositor", "gizmo"}.intersection(node), "color-only declaration")
+            _check(not {"compute", "gpu_compositor", "gizmo"}.intersection(node), "compositor-only declaration")
         effects[node["id"]] = (kind, _COMPUTE.get(node.get("compute"), 0),
                               node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate")
     key = ident + "@" + data["version"]
@@ -179,7 +181,9 @@ def new(tree, key, effect):
         node["qx_package"] = key
         node["qx_effect"] = effect
         kind = _TEMPLATES[spec["template"]][0]
-        if kind >= 3:
+        if kind == 7:
+            node.qx_layers = True
+        elif kind >= 3:
             node.qx_mesh_domain = kind - 2
         if spec.get("gizmo") == "translate":
             node.qx_translate = True
