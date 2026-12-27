@@ -3160,6 +3160,11 @@ void DepsgraphRelationBuilder::build_nodetree(bNodeTree *ntree)
         build_object(node_scene->camera);
       }
     }
+    else if (id_type == ID_CU_LEGACY) {
+      build_object_data_geometry_datablock(id);
+      ComponentKey geometry_key(id, NodeType::GEOMETRY);
+      add_relation(geometry_key, ntree_output_key, "Curve Geometry -> Node");
+    }
     else if (id_type == ID_TXT) {
       /* Ignore script nodes. */
     }

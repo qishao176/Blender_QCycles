@@ -2113,6 +2113,9 @@ void DepsgraphNodeBuilder::build_nodetree(bNodeTree *ntree)
         build_object(-1, node_scene->camera, DEG_ID_LINKED_INDIRECTLY, true);
       }
     }
+    else if (id_type == ID_CU_LEGACY) {
+      build_object_data_geometry_datablock(id);
+    }
     else if (id_type == ID_TXT) {
       /* Ignore script nodes. */
     }

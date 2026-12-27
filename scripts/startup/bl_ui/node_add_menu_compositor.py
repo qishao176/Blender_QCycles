@@ -67,6 +67,7 @@ class NODE_MT_compositor_node_input_scene_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeInputActiveCamera")
         self.node_operator(layout, "GeometryNodeBoneInfo")
         self.node_operator(layout, "GeometryNodeCameraInfo")
+        self.node_operator(layout, "CompositorNodeQXCurvePosition")
         self.node_operator(layout, "GeometryNodeIsViewport")
         self.node_operator(layout, "GeometryNodeObjectInfo")
         if context.space_data.node_tree_sub_type == 'SCENE':
