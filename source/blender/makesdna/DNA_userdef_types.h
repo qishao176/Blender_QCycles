@@ -73,6 +73,7 @@ ENUM_OPERATORS(eUserPref_AssetFlag)
 /** #UserDef.extension_flag */
 enum eUserPref_ExtensionFlag : char {
   USER_EXTENSION_FLAG_ONLINE_ACCESS_HANDLED = 1 << 0,
+  USER_EXTENSION_FLAG_TRUST_NODES = 1 << 1,
 };
 ENUM_OPERATORS(eUserPref_ExtensionFlag)
 

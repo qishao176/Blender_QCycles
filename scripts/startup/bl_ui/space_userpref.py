@@ -2471,22 +2471,46 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
     bl_label = "QCycles Node Extensions"
     bl_context = "qcycles_nodes"
 
-    def draw(self, _context):
+    def draw(self, context):
+        import addon_utils
+        prefs = context.preferences.extensions
+        self.layout.prop(prefs, "use_node_extensions")
+        self.layout.label(text="Applies to all files, independently of Auto Run Python Scripts", icon='INFO')
+        if not prefs.use_node_extensions:
+            self.layout.label(text="Selected packages are paused until node extensions are trusted", icon='LOCKED')
         row = self.layout.row()
         row.operator("extensions.package_install_files", text="Install from Disk", icon='IMPORT')
         op = row.operator("wm.context_set_enum", text="Manage Add-ons", icon='PREFERENCES')
         op.data_path = "preferences.active_section"
         op.value = "ADDONS"
         self.layout.label(text="Drop an extension ZIP into Blender and confirm installation", icon='INFO')
-        packages = bpy.qcycles_nodes.packages()
+        packages = list(bpy.qcycles_nodes._installed())
         if not packages:
-            self.layout.label(text="Enable a QCycles extension in Add-ons")
-        for package in packages:
+            self.layout.label(text="No node extensions installed")
+        for owner, manifest, package in packages:
+            selected, loaded = addon_utils.check(owner)
             box = self.layout.box()
+            row = box.row(align=True)
+            toggle = row.row()
+            toggle.enabled = prefs.use_node_extensions or selected
+            toggle.operator(
+                "preferences.addon_disable" if selected or loaded else "preferences.addon_enable",
+                icon='CHECKBOX_HLT' if selected or loaded else 'CHECKBOX_DEHLT', text="", emboss=False,
+            ).module = owner
+            title = iface_(package["menu_label"], "QX." + package["key"]) if package else manifest["name"]
+            version = ".".join(map(str, manifest["version"]))
+            row.label(text=f"{title}   {version}", translate=False)
+            if not prefs.use_node_extensions and selected:
+                row.label(icon='LOCKED', text="")
+            box.label(text=manifest["description"], translate=False)
+            box.label(text=f"{manifest['author']}   ·   {owner}", translate=False)
+            if not package:
+                if prefs.use_node_extensions and (selected or loaded):
+                    box.label(text="No nodes registered", icon='ERROR')
+                continue
             key = package["key"]
-            context = "QX." + key
+            translation_context = "QX." + key
             info = bpy.qcycles_nodes.status(key)
-            box.label(text=iface_(package["menu_label"], context), icon='PLUGIN', translate=False)
             box.label(text=key + "   PID " + str(info["pid"]), translate=False)
             box.label(text=iface_("Worker group limit {} MiB   Staging {} MiB").format(
                 package["worker_memory_mb"], package["budget_mb"]), translate=False)
@@ -2494,10 +2518,10 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
             active = ""
             for node in package["nodes"]:
                 editor = iface_("Geometry Nodes") if node["tree"] == "GeometryNodeTree" else iface_("Compositor")
-                title = iface_(node["label"], context)
+                title = iface_(node["label"], translation_context)
                 if node["id"] == effect:
                     active = title
-                path = " / ".join([*(iface_(item, context) for item in node["submenu"]), title])
+                path = " / ".join([*(iface_(item, translation_context) for item in node["submenu"]), title])
                 box.label(text=f"{editor}   {path}", translate=False)
                 if node["tree"] == "CompositorNodeTree":
                     gizmo = node.get("gizmo", "none")

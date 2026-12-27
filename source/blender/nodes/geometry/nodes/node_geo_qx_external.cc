@@ -7,7 +7,6 @@
 #include "BKE_attribute.hh"
 #include "BKE_compute_contexts.hh"
 #include "BKE_deform.hh"
-#include "BKE_global.hh"
 #include "BKE_mesh.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
@@ -491,8 +490,8 @@ static void execute(GeoNodeExecParams params)
       }
     }
   }
-  if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
-    return fail("Script execution is disabled. Only reopen files you trust with Trusted Source enabled");
+  if (!qx::trusted()) {
+    return fail("Node extensions are disabled. Enable Trust Node Extensions in Preferences");
   }
   if (!scope) {
     return fail("This node requires a stateless Geometry Nodes modifier");

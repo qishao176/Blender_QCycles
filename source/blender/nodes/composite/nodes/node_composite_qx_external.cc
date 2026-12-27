@@ -471,7 +471,7 @@ class ExternalOperation : public NodeOperation {
     if (node().custom2 & 1) {
       const qx::Effect *effect = nullptr;
       const auto package = module(node(), &effect);
-      if (!package || !(G.f & G_FLAG_SCRIPT_AUTOEXEC) || (context().use_gpu() && !effect->stage)) {
+      if (!package || !qx::trusted() || (context().use_gpu() && !effect->stage)) {
         preflight_error_ = "Extension unavailable during input processing";
         return;
       }
@@ -502,7 +502,7 @@ class ExternalOperation : public NodeOperation {
     else if (node().custom1 == 2) {
       const qx::Effect *effect = nullptr;
       const auto package = module(node(), &effect);
-      if (!package || !(G.f & G_FLAG_SCRIPT_AUTOEXEC) || (context().use_gpu() && !effect->stage)) {
+      if (!package || !qx::trusted() || (context().use_gpu() && !effect->stage)) {
         preflight_error_ = "Extension unavailable during input processing";
         return;
       }
@@ -567,8 +567,8 @@ class ExternalOperation : public NodeOperation {
       }
     };
 
-    if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
-      return fail("Trusted file required");
+    if (!qx::trusted()) {
+      return fail("Node extensions are disabled. Enable Trust Node Extensions in Preferences");
     }
     const qx::Effect *effect = nullptr;
     const auto package = module(node(), &effect);

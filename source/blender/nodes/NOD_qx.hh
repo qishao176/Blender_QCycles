@@ -53,6 +53,8 @@ struct Status {
 };
 struct Package;
 using Module = std::shared_ptr<Package>;
+bool trusted();
+void set_trusted(bool value);
 bool install(std::string key,
              std::string executable,
              std::string dependency,

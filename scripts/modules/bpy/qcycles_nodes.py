@@ -12,7 +12,8 @@ import sys
 PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
-                      "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1"})
+                      "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
+                      "node_trust_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -200,8 +201,61 @@ def _policy(name, default, minimum=1):
     return value
 
 
+def is_trusted():
+    """User preference for node packages, independent of file script permissions."""
+    import bpy
+    return bpy.context.preferences.extensions.use_node_extensions
+
+
+def _is_package(directory):
+    """Identify the SDK descriptor without importing the package."""
+    path = Path(directory) / "nodes.json"
+    try:
+        if not path.is_file():
+            return False
+        size = path.stat().st_size
+        if path.is_symlink() or size > _policy("MANIFEST_KIB", 1024) * 1024:
+            return True  # Do not import a package with an unreadable descriptor.
+        with path.open("rb") as stream:
+            data = json.loads(stream.read(size + 1))
+        return isinstance(data, dict) and {"worker", "protocol", "nodes"} <= data.keys()
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
+def _sync_trust():
+    # Loading preferences replaces UserDef without running individual RNA updates.
+    _bpy._qx_sync_trust()
+    if not is_trusted():
+        _suspend()
+
+
+def _suspend():
+    import addon_utils
+    _stop_previews()
+    for owner in tuple(_modules):
+        if addon_utils.check(owner)[1]:
+            addon_utils.disable(owner, default_set=False, refresh_handled=True)
+        else:
+            unregister_node_module(owner)
+
+
+def _installed():
+    """Use the same non-executable manifest cache as Preferences > Add-ons."""
+    import addon_utils
+    for mod in addon_utils.modules(refresh=False):
+        name = mod.__name__
+        if not addon_utils.check_extension(name):
+            continue
+        if not hasattr(mod, "_qx_nodes"):
+            mod._qx_nodes = _is_package(Path(mod.__file__).parent)
+        if mod._qx_nodes or name in _modules:
+            yield name, addon_utils.module_bl_info(mod), _modules.get(name)
+
+
 def register_node_module(owner, filename):
     """Read nodes.json next to the extension's __init__.py. No executable paths from a .blend."""
+    _check(is_trusted(), "NODE_EXTENSIONS_DISABLED")
     root = Path(filename).resolve(strict=True).parent
     descriptor = (root / "nodes.json").resolve(strict=True)
     _check(descriptor.parent == root and descriptor.stat().st_size <= _policy("MANIFEST_KIB", 1024) * 1024, "invalid manifest")
@@ -370,6 +424,7 @@ def start_preview(obj, modifier, node, *, hz=30):
     """Explicit preview of one top-level modifier node. Never advances scene time."""
     import bpy
     import math
+    _check(is_trusted(), "NODE_EXTENSIONS_DISABLED")
     _check(type(hz) in (int, float) and math.isfinite(hz) and hz > 0, "preview frequency")
     key = node.get("qx_package")
     _check(not bpy.app.is_job_running("RENDER") and not preview_active(key)

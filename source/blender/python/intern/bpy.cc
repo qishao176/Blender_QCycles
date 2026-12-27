@@ -20,6 +20,8 @@
 #include "BLI_string_utils.hh"
 #include "BLI_utildefines.hh"
 
+#include "DNA_userdef_types.h"
+
 #include "BKE_appdir.hh"
 #include "BKE_blender_version.h"
 #include "BKE_bpath.hh"
@@ -679,6 +681,12 @@ static PyObject *bpy_wm_capabilities(PyObject *self)
 #  endif
 #endif
 
+static PyObject *qx_sync_trust(PyObject *, PyObject *)
+{
+  nodes::qx::set_trusted(U.extension_flag & USER_EXTENSION_FLAG_TRUST_NODES);
+  Py_RETURN_NONE;
+}
+
 static PyObject *qx_install(PyObject *, PyObject *args)
 {
   const char *key, *path, *deps;
@@ -816,6 +824,7 @@ static PyObject *qx_status(PyObject *, PyObject *arg)
 }
 
 static PyMethodDef bpy_methods[] = {
+    {"_qx_sync_trust", qx_sync_trust, METH_NOARGS, nullptr},
     {"_qx_install", qx_install, METH_VARARGS, nullptr},
     {"_qx_remove", qx_remove, METH_O, nullptr},
     {"_qx_status", qx_status, METH_O, nullptr},

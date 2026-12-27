@@ -59,6 +59,8 @@ def _initialize_once():
 
     _stale_pending_check_and_remove_once()
 
+    _bpy.qcycles_nodes._sync_trust()
+    _bpy.app.handlers._node_extension_trust.append(_node_extension_trust_update)
     _initialize_extensions_repos_once()
 
     # Enable "core" add-ons first as other add-ons may import them, see: #161928.
@@ -316,6 +318,31 @@ def check_extension(module_name):
     return module_name.startswith(_ext_base_pkg_idname_with_dot)
 
 
+def _node_extension(module_name):
+    if not check_extension(module_name):
+        return False
+    repo, _, ident = module_name[len(_ext_base_pkg_idname_with_dot):].partition(".")
+    if not ident.isidentifier():
+        return False
+    import os
+    directory = _extension_repos_module_to_directory_map().get(repo)
+    return bool(directory and _bpy.qcycles_nodes._is_package(os.path.join(directory, ident)))
+
+
+@_bpy.app.handlers.persistent
+def _node_extension_trust_update(*_):
+    # Keep Preferences.addons as the sole list of the user's choices.
+    trusted = _bpy.qcycles_nodes.is_trusted()
+    if not trusted:
+        _bpy.qcycles_nodes._suspend()
+    for name in tuple(addon.module for addon in _preferences.addons):
+        if check(name)[1] != trusted and _node_extension(name):
+            if trusted:
+                enable(name)
+            else:
+                disable(name, default_set=False, refresh_handled=True)
+
+
 # utility functions
 
 
@@ -374,6 +401,14 @@ def enable(module_name, *, default_set=False, persistent=False, refresh_handled=
             traceback.print_exc()
 
     if (is_extension := module_name.startswith(_ext_base_pkg_idname_with_dot)):
+        if not _bpy.qcycles_nodes.is_trusted() and _node_extension(module_name):
+            if default_set:
+                try:
+                    raise RuntimeError(_bpy.app.translations.pgettext_iface(
+                        "Node extensions are disabled. Enable Trust Node Extensions in Preferences", "QX"))
+                except RuntimeError as ex:
+                    handle_error(ex)
+            return None
         if not refresh_handled:
             extensions_refresh(
                 addon_modules_pending=[module_name],
@@ -549,6 +584,7 @@ def enable(module_name, *, default_set=False, persistent=False, refresh_handled=
         try:
             mod.register()
         except Exception as ex:
+            _bpy.qcycles_nodes.unregister_node_module(module_name)
             print("Exception in module register():", (mod_file or module_name))
             handle_error(ex)
             del sys.modules[module_name]
@@ -612,6 +648,9 @@ def disable(module_name, *, default_set=False, refresh_handled=False, handle_err
             )
         )
 
+    # A failed or incomplete unregister must not leave a Worker behind.
+    _bpy.qcycles_nodes.unregister_node_module(module_name)
+
     # could be in more than once, unlikely but better do this just in case.
     if default_set:
         _addon_remove(module_name)
@@ -629,6 +668,7 @@ def reset_all(*, reload_scripts=False):
     """
     import sys
 
+    _bpy.qcycles_nodes._sync_trust()
     # Ensures stale `addons_fake_modules` isn't used.
     modules._is_first = True
     addons_fake_modules.clear()
@@ -645,6 +685,11 @@ def reset_all(*, reload_scripts=False):
             is_enabled, is_loaded = check(mod_name)
 
             # first check if reload is needed before changing state.
+            if ((is_enabled or is_loaded or (reload_scripts and mod_name in sys.modules)) and
+                    not _bpy.qcycles_nodes.is_trusted() and _node_extension(mod_name)):
+                if is_loaded:
+                    disable(mod_name, refresh_handled=True)
+                continue
             if reload_scripts:
                 import importlib
                 mod = sys.modules.get(mod_name)

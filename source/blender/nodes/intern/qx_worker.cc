@@ -293,6 +293,38 @@ struct ResourceLease {
 static std::map<std::string, Module> registry;
 static std::atomic<uint64_t> generations{0};
 
+/* Evaluation can run off the main thread. Never read UserDef from those threads. */
+static std::atomic<bool> trust_nodes{false};
+
+bool trusted()
+{
+  return trust_nodes.load();
+}
+
+void set_trusted(const bool value)
+{
+  std::map<std::string, Module> retired;
+  {
+    std::lock_guard lock(registry_lock);
+    trust_nodes.store(value);
+    if (value) {
+      return;
+    }
+    retired.swap(registry);
+    for (auto &item : retired) {
+      item.second->retired = true;
+      ++item.second->epoch;
+    }
+  }
+#ifdef _WIN32
+  /* Revoke every lane before waiting for any one Worker or calling Python unregister. */
+  for (auto &item : retired) {
+    std::lock_guard lock(item.second->lane);
+    item.second->child.reset();
+  }
+#endif
+}
+
 static Module find_module(const std::string &key)
 {
   std::lock_guard lock(registry_lock);
@@ -607,7 +639,7 @@ bool install(std::string key,
   p->worker_memory = size_t(worker_memory_mb) << 20;
   p->budget = uint64_t(budget_mb) << 20;
   std::lock_guard lock(registry_lock);
-  return registry.emplace(key, p).second;
+  return trusted() && registry.emplace(key, p).second;
 #endif
 }
 
@@ -822,7 +854,7 @@ bool has_translate_gizmo(const bNode &node, std::string *bindings)
 
 bool current(const Module &module, uint64_t epoch)
 {
-  return !module->retired && module->epoch == epoch;
+  return trusted() && !module->retired && module->epoch == epoch;
 }
 
 #ifdef _WIN32

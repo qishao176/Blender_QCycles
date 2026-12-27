@@ -167948,17 +167948,35 @@ msgstr "程序超过 65535 字节，原文已保留"
 msgid "Node Extensions"
 msgstr "节点扩展"
 
-msgid "Inspect QCycles node registrations and worker diagnostics"
-msgstr "查看 QCycles 扩展注册的节点和计算进程的诊断信息"
+msgid "Trust Node Extensions"
+msgstr "信任节点扩展"
+
+msgid "Allow enabled node packages to run their registration code and process node inputs from any project, independently of Python auto-execution"
+msgstr "允许已启用的节点扩展运行注册代码并处理任意工程的节点输入，与 Python 自动运行设置相互独立"
+
+msgid "Installed but inactive. Enable Trust Node Extensions in Preferences"
+msgstr "安装完成，尚未启用。请在偏好设置中开启“信任节点扩展”"
+
+msgid "No node extensions installed"
+msgstr "尚未安装节点扩展"
+
+msgid "Applies to all files, independently of Auto Run Python Scripts"
+msgstr "对所有文件生效，与“自动运行 Python 脚本”相互独立"
+
+msgid "Selected packages are paused until node extensions are trusted"
+msgstr "已选插件已暂停，开启信任后恢复"
+
+msgid "No nodes registered"
+msgstr "未注册节点"
+
+msgid "Enable or disable installed node packages and inspect Worker diagnostics"
+msgstr "管理已安装的节点扩展，查看节点与计算进程诊断"
 
 msgid "QCycles Node Extensions"
 msgstr "QCycles 节点扩展"
 
 msgid "Node Extension"
 msgstr "节点扩展"
-
-msgid "Enable a QCycles extension in Add-ons"
-msgstr "请在插件中启用 QCycles 节点扩展"
 
 msgid "Drop an extension ZIP into Blender and confirm installation"
 msgstr "将扩展 ZIP 文件拖入 Blender，然后确认安装"
@@ -168089,8 +168107,8 @@ msgid "Image"
 msgstr "图像"
 
 msgctxt "QX"
-msgid "Script execution is disabled. Only reopen files you trust with Trusted Source enabled"
-msgstr "当前文件未允许运行脚本。若确认来源可信，请重新打开文件并勾选“可信任源”"
+msgid "Node extensions are disabled. Enable Trust Node Extensions in Preferences"
+msgstr "节点扩展已关闭。请在偏好设置中开启“信任节点扩展”"
 
 msgctxt "QX"
 msgid "This node requires a stateless Geometry Nodes modifier"
@@ -168107,10 +168125,6 @@ msgstr "渲染时需要重新采样，请先烘焙几何数据"
 msgctxt "QX"
 msgid "Missing or incompatible QCycles node package"
 msgstr "QCycles 节点扩展缺失或版本不兼容"
-
-msgctxt "QX"
-msgid "Trusted file required"
-msgstr "若确认文件来源可信，请重新打开文件并勾选“可信任源”"
 
 msgctxt "QX"
 msgid "Missing or incompatible extension"

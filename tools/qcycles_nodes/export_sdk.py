@@ -28,11 +28,14 @@ doc/qcycles_external_node_sdk_contract.md
 doc/qcycles_external_node_sdk_design.md
 doc/qcycles_external_node_sdk_showcase.md
 locale/po/zh_HANS.po
+scripts/addons_core/bl_pkg/bl_extension_ops.py
+scripts/modules/addon_utils.py
 scripts/modules/bpy/__init__.py
 scripts/modules/bpy/qcycles_nodes.py
 scripts/startup/bl_ui/node_add_menu_compositor.py
 scripts/startup/bl_ui/space_node.py
 scripts/startup/bl_ui/space_userpref.py
+source/blender/blenkernel/BKE_callbacks.hh
 source/blender/blenkernel/intern/node_tree_update.cc
 source/blender/blenkernel/intern/text.cc
 source/blender/compositor/COM_context.hh
@@ -65,6 +68,7 @@ source/blender/nodes/intern/compositor_gizmos.cc
 source/blender/nodes/intern/geometry_nodes_lazy_function.cc
 source/blender/nodes/intern/qx_worker.cc
 source/blender/python/intern/bpy.cc
+source/blender/python/intern/bpy_app_handlers.cc
 source/blender/render/intern/compositor.cc
 source/blender/render/intern/engine.cc
 source/blender/render/intern/pipeline.cc
