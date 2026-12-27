@@ -291,11 +291,15 @@ std::string binding(const bNode &node, const char *key)
 Module lookup(const std::string &key,
               const std::string &effect,
               bool &program,
-              bool compositor)
+              bool compositor,
+              const Effect **descriptor)
 {
   if (auto p = find_module(key)) {
     for (const Effect &e : p->effects) {
       if (e.id == effect && e.compositor == compositor) {
+        if (descriptor) {
+          *descriptor = &e;
+        }
         program = e.program;
         return p;
       }
@@ -303,6 +307,18 @@ Module lookup(const std::string &key,
   }
   return nullptr;
 }
+bool has_translate_gizmo(const bNode &node)
+{
+  if (node.custom1 != 1 || StringRef(node.idname) != "CompositorNodeQXExternal") {
+    return false;
+  }
+  const Effect *descriptor = nullptr;
+  bool program;
+  const auto module = lookup(
+      binding(node, "qx_package"), binding(node, "qx_effect"), program, true, &descriptor);
+  return module && descriptor->translate;
+}
+
 bool current(const Module &module, uint64_t epoch)
 {
   return !module->retired && module->epoch == epoch;
@@ -411,25 +427,18 @@ bool fits(const Module &module, uint64_t count, bool column)
   return true;
 }
 
-std::string run(const Module &p, const Batch &b, Candidate &out)
+#ifdef _WIN32
+/* Caller owns the package lane. A failed attempt retires its process and both mappings
+ * before the next one may start. Only an explicit error from the GPU batch is retryable. */
+static std::string attempt(const Module &p,
+                           const Batch &b,
+                           Candidate &out,
+                           const uint64_t epoch,
+                           const Clock::time_point end,
+                           const bool gpu,
+                           const std::string &fallback,
+                           bool &retryable)
 {
-#ifndef _WIN32
-  return "UNSUPPORTED_PLATFORM";
-#else
-  const auto end = Clock::now() + std::chrono::milliseconds(p->timeout);
-  const uint64_t epoch = p->epoch;
-  std::unique_lock lock(p->lane, std::defer_lock);
-  while (!lock.try_lock_for(std::chrono::milliseconds(10))) {
-    if (!current(p, epoch)) {
-      return "CANCELLED";
-    }
-    if (Clock::now() >= end) {
-      return "QUEUE_TIMEOUT";
-    }
-  }
-  if (!current(p, epoch)) {
-    return "CANCELLED";
-  }
   auto fail = [&](std::string reason) {
     p->child.reset();
     std::lock_guard guard(p->diagnostics);
@@ -475,6 +484,8 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
     p->info.width = b.width;
     p->info.height = b.height;
     p->info.gpu_staging = b.gpu_staging;
+    p->info.backend = gpu ? "GPU" : "CPU";
+    p->info.fallback = fallback;
     p->info.message = b.effect + " RUNNING";
   }
   if (!p->child) {
@@ -495,7 +506,7 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
       return fail(err.empty() ? "BAD_HELLO" : err);
     }
   }
-  task.header.opcode = image ? ColorBatch : Execute;
+  task.header.opcode = image ? (gpu ? ColorBatchGPU : ColorBatch) : Execute;
   task.header.reserved = b.width;
   task.reserved = b.height;
   task.input = p->child->grant(input, FILE_MAP_READ);
@@ -512,6 +523,18 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
   memcpy(task.offset, b.offset, sizeof(task.offset));
   const std::string err = exchange_task(p, task, reply, epoch, end);
   if (!err.empty()) {
+    if (gpu && (err == "GPU_OOM" || err == "UNSUPPORTED")) {
+      if (reply.offset || reply.bytes || reply.count || reply.stride || reply.format || reply.access)
+      {
+        return fail("BAD_GPU_ERROR_LAYOUT");
+      }
+      for (size_t i = 0; i < guard_size; i++) {
+        if (static_cast<const uint8_t *>(output.data)[bytes + i] != 0xa5) {
+          return fail("OUTPUT_OVERRUN");
+        }
+      }
+      retryable = true;
+    }
     return fail(err);
   }
   const uint32_t format = image ? (b.single_color ? SingleRGBA : ImageRGBA) : PointColumns;
@@ -540,6 +563,43 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
   p->info.compilations = reply.compilations;
   p->info.message = b.effect + " OK";
   return {};
+}
+#endif
+
+std::string run(const Module &p, const Batch &b, Candidate &out)
+{
+#ifndef _WIN32
+  return "UNSUPPORTED_PLATFORM";
+#else
+  const auto end = Clock::now() + std::chrono::milliseconds(p->timeout);
+  const uint64_t epoch = p->epoch;
+  std::unique_lock lock(p->lane, std::defer_lock);
+  while (!lock.try_lock_for(std::chrono::milliseconds(10))) {
+    if (!current(p, epoch)) {
+      return "CANCELLED";
+    }
+    if (Clock::now() >= end) {
+      return "QUEUE_TIMEOUT";
+    }
+  }
+  if (!current(p, epoch)) {
+    return "CANCELLED";
+  }
+  bool retryable = false;
+  const std::string error = attempt(
+      p, b, out, epoch, end, b.compute != Compute::CPU, {}, retryable);
+  if (b.compute != Compute::PreferGPU || !retryable) {
+    return error;
+  }
+  /* Never extend the original deadline or capture a new cancellation token on retry. */
+  if (!current(p, epoch)) {
+    return "CANCELLED";
+  }
+  if (Clock::now() >= end) {
+    return "TIMEOUT";
+  }
+  out.data.reset();
+  return attempt(p, b, out, epoch, end, false, error, retryable);
 #endif
 }
 

@@ -690,13 +690,18 @@ static PyObject *qx_install(PyObject *, PyObject *args)
   std::vector<nodes::qx::Effect> effects;
   for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
     const char *id;
-    int kind;
+    int kind, compute, stage, translate;
     PyObject *item = PyList_GET_ITEM(items, i);
-    if (!PyTuple_Check(item) || !PyArg_ParseTuple(item, "si", &id, &kind) || kind < 0 || kind > 2) {
-      PyErr_SetString(PyExc_TypeError, "Expected (effect, template index)");
+    if (!PyTuple_Check(item) ||
+        !PyArg_ParseTuple(item, "siipp", &id, &kind, &compute, &stage, &translate) ||
+        kind < 0 || kind > 2 || compute < 0 || compute > 2 ||
+        (kind != 2 && (compute || stage || translate)))
+    {
+      PyErr_SetString(PyExc_TypeError, "Invalid external node descriptor");
       return nullptr;
     }
-    effects.push_back({id, kind == 1, kind == 2});
+    effects.push_back(
+        {id, kind == 1, kind == 2, nodes::qx::Compute(compute), bool(stage), bool(translate)});
   }
   return PyBool_FromLong(nodes::qx::install(key, path, deps, std::move(effects), timeout, budget));
 }
@@ -728,11 +733,12 @@ static PyObject *qx_status(PyObject *, PyObject *arg)
     return nullptr;
   }
   const auto s = nodes::qx::status(key);
-  return Py_BuildValue("{sK,sK,sK,sK,sK,ss,ss,sI,sI,sO}", "pid", s.pid, "generation", s.generation,
+  return Py_BuildValue("{sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss}", "pid", s.pid, "generation", s.generation,
                        "requests", s.requests, "bytes", s.bytes, "compilations", s.compilations,
                        "message", s.message.c_str(), "shape", s.shape.c_str(),
                        "width", s.width, "height", s.height,
-                       "gpu_staging", s.gpu_staging ? Py_True : Py_False);
+                       "gpu_staging", s.gpu_staging ? Py_True : Py_False,
+                       "backend", s.backend.c_str(), "fallback", s.fallback.c_str());
 }
 
 static PyMethodDef bpy_methods[] = {

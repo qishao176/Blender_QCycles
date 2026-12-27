@@ -12,13 +12,16 @@ struct bNode;
 struct bNodeTree;
 struct Object;
 namespace nodes::qx {
+enum class Compute : int { CPU, GPU, PreferGPU };
 struct Effect {
   std::string id;
   bool program, compositor;
+  Compute compute;
+  bool stage, translate;
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
-  std::string message, shape;
+  std::string message, shape, backend, fallback;
   uint32_t width = 0, height = 0;
   bool gpu_staging = false;
 };
@@ -37,12 +40,15 @@ std::string binding(const bNode &node, const char *key);
 Module lookup(const std::string &key,
               const std::string &effect,
               bool &program,
-              bool compositor = false);
+              bool compositor = false,
+              const Effect **descriptor = nullptr);
+bool has_translate_gizmo(const bNode &node);
 struct Batch {
   uint64_t count;
   const float *data; /* Packed xyz or RGBA. */
   uint32_t width = 0, height = 0;
   bool single_color = false, gpu_staging = false;
+  Compute compute = Compute::CPU;
   const float *values;
   const uint8_t *selection;
   float offset[3];

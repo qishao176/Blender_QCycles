@@ -6,6 +6,7 @@
  * \ingroup nodes
  */
 
+#include "BLI_index_range.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_rotation_c.hh"
@@ -16,9 +17,11 @@
 
 #include "BKE_context.hh"
 #include "BKE_image.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 
+#include "DNA_anim_types.h"
 #include "DNA_listBase.h"
 #include "DNA_node_types.h"
 #include "DNA_screen_types.h"
@@ -38,6 +41,7 @@
 
 #include "NOD_compositor_gizmos.hh" /* Own include. */
 #include "NOD_eval_log.hh"
+#include "NOD_qx.hh"
 
 namespace blender::nodes::gizmos {
 
@@ -1427,14 +1431,21 @@ void viewer_refresh(const bContext *C, wmGizmoGroup *gzgroup)
   BKE_image_release_ibuf(ima, ibuf, lock);
 }
 
+struct TranslateWidgetGroup : NodeBBoxWidgetGroup {
+  /* A refresh or undo can replace the active node during a drag. Do not retain an external
+   * node or socket pointer in the gizmo. */
+  uint32_t tree_uid = 0;
+  int32_t node_id = 0;
+  bool external = false;
+};
+
 static void gizmo_node_translate_prop_offset_get(const wmGizmo *gz,
                                                  wmGizmoProperty *gz_prop,
                                                  void *value_p)
 {
   float *gz_offset = static_cast<float(*)>(value_p);
   BLI_assert(gz_prop->type->array_length == 3);
-  NodeBBoxWidgetGroup *translate_group = static_cast<NodeBBoxWidgetGroup *>(
-      gz->parent_gzgroup->customdata);
+  auto *translate_group = static_cast<TranslateWidgetGroup *>(gz->parent_gzgroup->customdata);
   const float2 offset = translate_group->state.offset;
   const bNode *node = static_cast<const bNode *>(gz_prop->custom_func.user_data);
 
@@ -1455,8 +1466,7 @@ static void gizmo_node_translate_prop_offset_set(const wmGizmo *gz,
 {
   const float *gz_offset = static_cast<const float(*)>(value_p);
   BLI_assert(gz_prop->type->array_length == 3);
-  NodeBBoxWidgetGroup *translate_group = static_cast<NodeBBoxWidgetGroup *>(
-      gz->parent_gzgroup->customdata);
+  auto *translate_group = static_cast<TranslateWidgetGroup *>(gz->parent_gzgroup->customdata);
   const float2 offset = translate_group->state.offset;
   bNode *node = static_cast<bNode *>(gz_prop->custom_func.user_data);
 
@@ -1469,9 +1479,105 @@ static void gizmo_node_translate_prop_offset_set(const wmGizmo *gz,
   gizmo_node_bbox_update(translate_group);
 }
 
+struct ExternalTranslateInput {
+  PointerRNA ptr;
+  PropertyRNA *prop;
+};
+
+static bool external_translate_inputs(const bContext *C,
+                                      bNodeTree &tree,
+                                      bNode &node,
+                                      ExternalTranslateInput (&inputs)[2])
+{
+  /* RNA_property_animated checks the active action and drivers, but not all NLA strips. */
+  if (!qx::has_translate_gizmo(node) || node.is_muted() ||
+      !BKE_id_is_editable(CTX_data_main(C), &tree.id) ||
+      (tree.adt && tree.adt->nla_tracks.first()))
+  {
+    return false;
+  }
+
+  tree.ensure_topology_cache();
+  const bNodeSocket *image = bke::node_find_socket(node, SOCK_IN, "Image"_ustr);
+  if (!image || image->type != SOCK_RGBA || !image->is_available()) {
+    return false;
+  }
+  for (const int i : IndexRange(2)) {
+    bNodeSocket *socket = bke::node_find_socket(node, SOCK_IN, i == 0 ? "X"_ustr : "Y"_ustr);
+    if (!socket || socket->type != SOCK_FLOAT || !socket->default_value ||
+        !socket->is_available() || socket->is_directly_linked())
+    {
+      return false;
+    }
+    ExternalTranslateInput &input = inputs[i];
+    input.ptr = RNA_pointer_create_discrete(&tree.id, RNA_NodeSocket, socket);
+    input.prop = RNA_struct_find_property(&input.ptr, "default_value");
+    if (!input.prop || RNA_property_type(input.prop) != PROP_FLOAT ||
+        RNA_property_array_check(input.prop) || !RNA_property_editable(&input.ptr, input.prop) ||
+        RNA_property_animated(&input.ptr, input.prop))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool external_translate_resolve(const TranslateWidgetGroup &group,
+                                       ExternalTranslateInput (&inputs)[2])
+{
+  const bContext *C = group.update_data.context;
+  const SpaceNode *snode = CTX_wm_space_node(C);
+  if (!snode && CTX_wm_space_image(C)) {
+    snode = find_active_node_editor(C);
+  }
+  bNodeTree *tree = snode ? snode->edittree : nullptr;
+  if (!tree || tree->id.session_uid != group.tree_uid) {
+    return false;
+  }
+  bNode *node = bke::node_get_active(*tree);
+  return node && node->identifier == group.node_id &&
+         external_translate_inputs(C, *tree, *node, inputs);
+}
+
+static void external_translate_get(const wmGizmo * /*gz*/, wmGizmoProperty *prop, void *value)
+{
+  const auto &group = *static_cast<TranslateWidgetGroup *>(prop->custom_func.user_data);
+  float *offset = static_cast<float *>(value);
+  zero_v3(offset);
+  ExternalTranslateInput inputs[2];
+  if (external_translate_resolve(group, inputs)) {
+    for (const int i : IndexRange(2)) {
+      offset[i] = RNA_property_float_get(&inputs[i].ptr, inputs[i].prop) + group.state.offset[i];
+    }
+    if (!is_finite_v2(offset)) {
+      zero_v3(offset);
+    }
+  }
+}
+
+static void external_translate_set(const wmGizmo * /*gz*/,
+                                   wmGizmoProperty *prop,
+                                   const void *value)
+{
+  const auto &group = *static_cast<TranslateWidgetGroup *>(prop->custom_func.user_data);
+  const float2 offset = float2(static_cast<const float *>(value)) - group.state.offset;
+  ExternalTranslateInput inputs[2];
+  if (!is_finite_v2(offset) || !external_translate_resolve(group, inputs)) {
+    return;
+  }
+
+  /* Validate both axes before modifying either. Notify only after writing the pair. */
+  for (const int i : IndexRange(2)) {
+    RNA_property_float_set(&inputs[i].ptr, inputs[i].prop, offset[i]);
+  }
+  for (ExternalTranslateInput &input : inputs) {
+    RNA_property_update(group.update_data.context, &input.ptr, input.prop);
+  }
+}
+
 void translate_setup(const bContext * /*C*/, wmGizmoGroup *gzgroup)
 {
-  NodeBBoxWidgetGroup *translate_group = MEM_new<NodeBBoxWidgetGroup>(__func__);
+  TranslateWidgetGroup *translate_group = MEM_new<TranslateWidgetGroup>(__func__);
 
   translate_group->state.dims = GIZMO_NODE_DEFAULT_DIMS;
   translate_group->state.offset = float2(0.0f);
@@ -1482,7 +1588,7 @@ void translate_setup(const bContext * /*C*/, wmGizmoGroup *gzgroup)
 
   gzgroup->customdata = translate_group;
   gzgroup->customdata_free = [](void *customdata) {
-    MEM_delete(static_cast<NodeBBoxWidgetGroup *>(customdata));
+    MEM_delete(static_cast<TranslateWidgetGroup *>(customdata));
   };
 
   gizmo_group_enable_undo(gzgroup);
@@ -1532,8 +1638,34 @@ static void gizmo_node_translate_foreach_rna_prop(
 void translate_refresh(const bContext *C, wmGizmoGroup *gzgroup)
 {
   Main *bmain = CTX_data_main(C);
-  NodeBBoxWidgetGroup *translate_group = static_cast<NodeBBoxWidgetGroup *>(gzgroup->customdata);
+  auto *translate_group = static_cast<TranslateWidgetGroup *>(gzgroup->customdata);
   wmGizmo *gz = translate_group->border;
+
+  SpaceNode *snode = CTX_wm_space_node(C);
+  if (!snode) {
+    snode = find_active_node_editor(C);
+  }
+  bNodeTree *tree = snode ? snode->edittree : nullptr;
+  bNode *node = tree ? bke::node_get_active(*tree) : nullptr;
+  const bool external = node && node->is_type("CompositorNodeQXExternal"_ustr);
+  ExternalTranslateInput inputs[2];
+  if (!node || (!external && !node->is_type("CompositorNodeTranslate"_ustr)) ||
+      (external && !external_translate_inputs(C, *tree, *node, inputs)))
+  {
+    WM_gizmo_set_flag(gz, WM_GIZMO_HIDDEN, true);
+    return;
+  }
+
+  if ((external || translate_group->external) &&
+      (tree->id.session_uid != translate_group->tree_uid ||
+       node->identifier != translate_group->node_id || external != translate_group->external))
+  {
+    if (gizmo_is_interacting(*gz)) {
+      WM_gizmo_set_flag(gz, WM_GIZMO_HIDDEN, true);
+      return;
+    }
+    translate_group->state.offset = float2(0.0f);
+  }
 
   void *lock;
   Image *ima = BKE_image_ensure_viewer(bmain, IMA_TYPE_COMPOSITE, "Viewer Node");
@@ -1546,42 +1678,52 @@ void translate_refresh(const bContext *C, wmGizmoGroup *gzgroup)
   }
 
   translate_group->state.dims = node_gizmo_safe_calc_dims(ibuf, GIZMO_NODE_DEFAULT_DIMS);
-
-  SpaceNode *snode = find_active_node_editor(C);
-  BLI_assert(snode != nullptr);
-
-  bNode *node = bke::node_get_active(*snode->edittree);
+  BKE_image_release_ibuf(ima, ibuf, lock);
+  WM_gizmo_set_flag(gz, WM_GIZMO_HIDDEN, false);
 
   if (should_sync_gizmo_state_from_log(*snode, *node, *gz)) {
     translate_group->state.offset = translate_gizmo_input_offset(*snode, *node);
   }
   translate_group->update_data.context = const_cast<bContext *>(C);
-  bNodeSocket *source_input = bke::node_find_socket(*node, SOCK_IN, "X"_ustr);
-  translate_group->update_data.ptr = RNA_pointer_create_discrete(
-      reinterpret_cast<ID *>(snode->edittree), RNA_NodeSocket, source_input);
-  translate_group->update_data.prop = RNA_struct_find_property(&translate_group->update_data.ptr,
-                                                               "enabled");
-  BLI_assert(translate_group->update_data.prop != nullptr);
+  translate_group->external = external;
+  translate_group->tree_uid = tree->id.session_uid;
+  translate_group->node_id = node->identifier;
 
   wmGizmoPropertyFnParams params{};
-  params.value_get_fn = gizmo_node_translate_prop_offset_get;
-  params.value_set_fn = gizmo_node_translate_prop_offset_set;
-  params.range_get_fn = nullptr;
-  params.user_data = node;
-  params.foreach_rna_prop_fn = gizmo_node_translate_foreach_rna_prop;
+  if (external) {
+    /* The extension binds only the two static offsets. Do not auto-key them. */
+    params.value_get_fn = external_translate_get;
+    params.value_set_fn = external_translate_set;
+    params.user_data = translate_group;
+  }
+  else {
+    bNodeSocket *source_input = bke::node_find_socket(*node, SOCK_IN, "X"_ustr);
+    translate_group->update_data.ptr = RNA_pointer_create_discrete(
+        &tree->id, RNA_NodeSocket, source_input);
+    translate_group->update_data.prop = RNA_struct_find_property(&translate_group->update_data.ptr,
+                                                                 "enabled");
+    BLI_assert(translate_group->update_data.prop != nullptr);
+
+    params.value_get_fn = gizmo_node_translate_prop_offset_get;
+    params.value_set_fn = gizmo_node_translate_prop_offset_set;
+    params.user_data = node;
+    params.foreach_rna_prop_fn = gizmo_node_translate_foreach_rna_prop;
+  }
   WM_gizmo_target_property_def_func(gz, "offset", &params);
-
   WM_gizmo_set_flag(gz, WM_GIZMO_DRAW_MODAL, true);
-
-  BKE_image_release_ibuf(ima, ibuf, lock);
 }
 
-static bool show_translate_gizmo(const SpaceNode &snode)
+static bool show_translate_gizmo(const bContext *C, const SpaceNode &snode)
 {
   bNodeTree *node_tree = snode.edittree;
   BLI_assert(node_tree != nullptr);
 
   bNode *node = bke::node_get_active(*node_tree);
+
+  if (node && node->is_type("CompositorNodeQXExternal"_ustr)) {
+    ExternalTranslateInput inputs[2];
+    return external_translate_inputs(C, *node_tree, *node, inputs);
+  }
 
   if (!node || !node->is_type("CompositorNodeTranslate"_ustr)) {
     return false;
@@ -1606,7 +1748,7 @@ bool translate_poll_space_node(const bContext *C, wmGizmoGroupType * /*gzgt*/)
     return false;
   }
 
-  return show_translate_gizmo(*snode);
+  return show_translate_gizmo(C, *snode);
 }
 
 bool translate_poll_space_image(const bContext *C, wmGizmoGroupType * /*gzgt*/)
@@ -1625,7 +1767,7 @@ bool translate_poll_space_image(const bContext *C, wmGizmoGroupType * /*gzgt*/)
     return false;
   }
 
-  return show_translate_gizmo(*snode);
+  return show_translate_gizmo(C, *snode);
 }
 
 static bool show_transform_gizmo(const SpaceNode &snode)
@@ -2095,7 +2237,7 @@ bool node_has_gizmo(const bNode &node)
          node.is_type("CompositorNodeGlare"_ustr) ||
          node.is_type("CompositorNodeCornerPin"_ustr) ||
          node.is_type("CompositorNodeSplit"_ustr) ||
-         node.is_type("CompositorNodeTranslate"_ustr) ||
+         node.is_type("CompositorNodeTranslate"_ustr) || qx::has_translate_gizmo(node) ||
          node.is_type("CompositorNodeTransform"_ustr) ||
          node.is_type("CompositorNodeScale"_ustr) || node.is_type("CompositorNodeViewer"_ustr);
 }

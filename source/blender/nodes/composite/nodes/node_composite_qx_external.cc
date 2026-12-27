@@ -31,13 +31,33 @@ static void declare(NodeDeclarationBuilder &b)
       .structure_type(StructureType::Dynamic)
       .align_with_previous();
   b.add_input<decl::Float>("Factor"_ustr).default_value(1.0f);
+  b.add_input<decl::Float>("X"_ustr).subtype(PROP_PIXEL).min(-10000.0f).max(10000.0f);
+  b.add_input<decl::Float>("Y"_ustr).subtype(PROP_PIXEL).min(-10000.0f).max(10000.0f);
 }
 
-static qx::Module module(const bNode &node)
+static void update(bNodeTree *tree, bNode *node)
+{
+  /* Persist the socket shape even when opening a file without its extension. */
+  for (const auto name : {"X"_ustr, "Y"_ustr}) {
+    if (auto *socket = bke::node_find_socket(*node, SOCK_IN, name)) {
+      bke::node_set_socket_availability(*tree, *socket, node->custom1 == 1);
+    }
+  }
+}
+
+static qx::Module module(const bNode &node, const qx::Effect **descriptor = nullptr)
 {
   bool program = false;
-  return qx::lookup(
-      qx::binding(node, "qx_package"), qx::binding(node, "qx_effect"), program, true);
+  const qx::Effect *effect = nullptr;
+  auto package = qx::lookup(
+      qx::binding(node, "qx_package"), qx::binding(node, "qx_effect"), program, true, &effect);
+  if (!package || node.custom1 != int(effect->translate)) {
+    return nullptr;
+  }
+  if (descriptor) {
+    *descriptor = effect;
+  }
+  return package;
 }
 
 static void draw(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -71,7 +91,8 @@ class ExternalOperation : public NodeOperation {
     if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
       return fail("Trusted file required");
     }
-    const auto package = module(node());
+    const qx::Effect *effect = nullptr;
+    const auto package = module(node(), &effect);
     if (!package) {
       return fail("Missing or incompatible extension");
     }
@@ -79,7 +100,22 @@ class ExternalOperation : public NodeOperation {
       return fail("Expected a single finite factor");
     }
 
+    if (context().use_gpu() && !effect->stage) {
+      return fail("GPU_COMPOSITOR_UNSUPPORTED");
+    }
     qx::Batch batch{};
+    batch.compute = effect->compute;
+    if (effect->translate) {
+      const Result &x = get_input("X");
+      const Result &y = get_input("Y");
+      if (!x.is_single_value() || !y.is_single_value() ||
+          !std::isfinite(x.get_single_value<float>()) || !std::isfinite(y.get_single_value<float>()))
+      {
+        return fail("Expected finite X and Y pixel offsets");
+      }
+      batch.offset[1] = x.get_single_value<float>();
+      batch.offset[2] = y.get_single_value<float>();
+    }
     batch.effect = qx::binding(node(), "qx_effect");
     batch.offset[0] = factor.get_single_value<float>();
     batch.single_color = input.is_single_value();
@@ -155,6 +191,7 @@ static void node_register()
   type.ui_description = "Process a color or image in an enabled QCycles package";
   type.nclass = NODE_CLASS_OP_FILTER;
   type.declare = declare;
+  type.updatefunc = update;
   /* Only a registered descriptor can provide a valid package/effect pair. */
   type.gather_link_search_ops = nullptr;
   type.draw_buttons = draw;

@@ -13,7 +13,7 @@ constexpr uint32_t version = 1;
 constexpr uint32_t max_points = 10000000;
 constexpr uint32_t max_program = 65536;
 constexpr uint32_t guard_size = 64; /* Host-owned trailer, outside advertised output. */
-enum : uint32_t { Hello = 1, Execute = 2, ColorBatch = 3 };
+enum : uint32_t { Hello = 1, Execute = 2, ColorBatch = 3, ColorBatchGPU = 4 };
 enum : uint32_t {
   Ok = 0,
   CpuOom,
@@ -23,8 +23,11 @@ enum : uint32_t {
   ComputationFailed,
   MappingFailed
 };
-/* ColorBatch only: Header.reserved = width (echoed), Task.reserved = height,
- * offset[0] = single factor, column = 0 for image or 1 for single color.
+/* ColorBatch and ColorBatchGPU: Header.reserved = width (echoed), Task.reserved = height,
+ * offset[0] = single factor, offset[1:3] = optional X/Y pixel offsets.
+ * ColorBatchGPU requests Worker GPU compute, still with host memory transport.
+ * A retryable GPU error must leave all Reply layout fields zero.
+ * column = 0 for image or 1 for single color.
  * Input and output are tightly packed linear premultiplied float RGBA.
  * Reply.format must match the shape, including for a one-pixel texture. */
 enum : uint32_t { PointColumns = 1, ImageRGBA = 2, SingleRGBA = 3 };

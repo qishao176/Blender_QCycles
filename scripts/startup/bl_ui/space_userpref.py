@@ -2489,13 +2489,19 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
                 editor = "Geometry" if node["tree"] == "GeometryNodeTree" else "Compositor"
                 path = " / ".join([*node["submenu"], node["label"]])
                 box.label(text=f"{editor}   {path}   ({node['template']})", translate=False)
+                if node["template"] == "color":
+                    box.label(text="Worker {}   GPU compositor {}   Gizmo {}".format(
+                        node["compute"], node["gpu_compositor"], node.get("gizmo", "none")), translate=False)
             box.label(text="Dependencies " + str(package["dependencies"]), translate=False)
             box.label(text="Generation {}   Requests {}   Last batch {} B".format(
                 info["generation"], info["requests"], info["bytes"]), translate=False)
             if info["width"]:
-                backend = "GPU staging" if info["gpu_staging"] else "CPU"
+                backend = "GPU staging" if info["gpu_staging"] else "Host memory"
                 box.label(text="{}   {} × {}   {}".format(
                     info["shape"], info["width"], info["height"], backend), translate=False)
+                box.label(text="Worker request " + info["backend"], translate=False)
+                if info["fallback"]:
+                    box.label(text="CPU fallback after " + info["fallback"], translate=False)
             box.label(text=info["message"] or "Idle", translate=False)
 
 

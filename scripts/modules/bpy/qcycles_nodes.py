@@ -10,6 +10,8 @@ import re
 import sys
 
 PROTOCOL = 1
+FEATURES = frozenset({"color_device_v1", "translate_v1"})
+_COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
     # Wire template index, native tree, permanent node type.
@@ -106,15 +108,23 @@ def register_node_module(owner, filename):
     _check(_label(data["menu_label"]), "package menu label")
     effects = {}
     for node in data["nodes"]:
-        _check(set(node) - {"submenu"} == {"id", "label", "template"} and _identifier(node["id"]), "node identity")
+        _check(set(node) - {"submenu", "compute", "gpu_compositor", "gizmo"} == {"id", "label", "template"} and _identifier(node["id"]), "node identity")
         _check(node["id"] not in effects and node["template"] in _TEMPLATES, "node template")
         _check(_label(node["label"]), "node label")
         path = node.setdefault("submenu", [])
         _check(isinstance(path, list) and len(path) <= 4 and all(map(_label, path)), "relative submenu")
         kind, node["tree"], _ = _TEMPLATES[node["template"]]
-        effects[node["id"]] = kind
+        if kind == 2:
+            _check(isinstance(node.get("compute"), str) and node["compute"] in _COMPUTE,
+                   "color requires compute cpu, gpu or prefer_gpu")
+            _check(node.get("gpu_compositor") in ("stage", "reject"), "color requires gpu_compositor stage or reject")
+            _check(node.get("gizmo", "none") in ("none", "translate"), "unsupported gizmo")
+        else:
+            _check(not {"compute", "gpu_compositor", "gizmo"}.intersection(node), "color-only declaration")
+        effects[node["id"]] = (kind, _COMPUTE.get(node.get("compute"), 0),
+                              node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate")
     key = ident + "@" + data["version"]
-    _check(_bpy._qx_install(key, str(exe), str(dep), list(effects.items()),
+    _check(_bpy._qx_install(key, str(exe), str(dep), [(k, *v) for k, v in effects.items()],
                             data["timeout_ms"], data["budget_mb"]), "registration or limits")
     try:
         data["key"] = key
@@ -164,6 +174,8 @@ def new(tree, key, effect):
     try:
         node["qx_package"] = key
         node["qx_effect"] = effect
+        if spec.get("gizmo") == "translate":
+            node.qx_translate = True
         node.label = spec["label"]
         node.width = 200
         tree.update_tag()
