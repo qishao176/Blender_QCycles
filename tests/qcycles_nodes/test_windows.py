@@ -995,12 +995,20 @@ def frames(mesh_batch=False, cycles=None):
         install("qx_layers")
         cycles["live"](scene, ob, node, program, profile.parent)
     observed = []
+    samples = []
 
     class Probe(bpy.types.RenderEngine):
         bl_idname = "QX_RENDER_TEST"
         bl_label = "QCycles frame order probe"
 
         def render(self, depsgraph):
+            if probe_samples:
+                for frame, fraction in ((1, 0.5), (3, 0.0), (1, 0.5), (2, 0.0)):
+                    self.frame_set(frame, fraction)
+                    mesh = depsgraph.objects["qx_object"].data
+                    info = api.status(key)
+                    samples.append((mesh.vertices[0].co.x, info["requests"], info["geometry_hits"],
+                                    info["input_bytes_total"], info["output_bytes_total"]))
             obj = depsgraph.objects["qx_object"]
             value = obj.data.vertices[0].co.x
             observed.append((depsgraph.scene_eval.frame_current, value, api.status(key)["message"]))
@@ -1012,6 +1020,57 @@ def frames(mesh_batch=False, cycles=None):
     bpy.utils.register_class(Probe)
     try:
         scene.render.engine = Probe.bl_idname
+        # Seed a fresh epoch from the viewport. The render graph must be able to reuse it,
+        # solve a missing subframe and return to it without another Worker request.
+        api.cancel(key)
+        scene.frame_set(2)
+        assert coords(ob)[0] == 1
+        seeded = api.status(key)
+        probe_samples = True
+        assert bpy.ops.render.render() == {'FINISHED'}
+        probe_samples = False
+        log("motion samples", samples)
+        assert len(samples) == 4 and 0 < samples[0][0] < 1 and samples[1][0] == 2, samples
+        assert samples[0][0] == samples[2][0] and samples[3][0] == 1, samples
+        assert samples[0][2] > seeded["geometry_hits"], (seeded, samples)
+        assert samples[0][1] == seeded["requests"] + 1, (seeded, samples)
+        assert samples[1][1] == samples[0][1] + 1, samples
+        for prev, cur in zip(samples[1:], samples[2:]):
+            assert cur[1] == prev[1] and cur[2] == prev[2] + 1 and cur[3:] == prev[3:], samples
+        assert scene.frame_current == 2 and scene.frame_subframe == 0
+        # Same frame and same byte length with different source, then changed input positions.
+        observed.clear()
+        node.source.from_string(program.replace("+=", "-="))
+        scene.frame_set(1)
+        assert bpy.ops.render.render() == {'FINISHED'}
+        node.source.from_string(program)
+        ob.data.vertices[0].co.x = 1.25
+        ob.data.update()
+        assert bpy.ops.render.render() == {'FINISHED'}
+        assert [item[1] for item in observed] == [2, 0.25], observed
+        ob.data.vertices[0].co.x = 1
+        ob.data.update()
+        log("live geometry cache and subframes PASS")
+        # Render edits at the same time through real undo and redo. Reacquire all IDs
+        # and node references after each undo instead of keeping evaluated RNA alive.
+        node_name, out_name = node.name, out.name
+        bpy.ops.ed.undo_push(message="Initial live geometry")
+        bpy.ops.ed.undo_push(message="Original positions")
+        ob.data.vertices[0].co.x = 1.5
+        ob.data.update()
+        bpy.ops.ed.undo_push(message="Changed positions")
+        for action, expected in ((None, 0.5), (bpy.ops.ed.undo, 0), (bpy.ops.ed.redo, 0.5),
+                                 (bpy.ops.ed.undo, 0)):
+            if action is not None:
+                assert action() == {'FINISHED'}
+            scene = bpy.context.scene
+            ob = scene.objects["qx_object"]
+            tree = ob.modifiers[0].node_group
+            node, out = tree.nodes[node_name], tree.nodes[out_name]
+            assert bpy.ops.render.render() == {'FINISHED'}
+            assert observed[-1][:2] == (1, expected), observed
+        log("render after geometry undo/redo PASS")
+        observed.clear()
         scene.render.filepath = str(profile.parent / "valid_")
         assert bpy.ops.render.render(animation=True) == {'FINISHED'}
         log("render", observed)

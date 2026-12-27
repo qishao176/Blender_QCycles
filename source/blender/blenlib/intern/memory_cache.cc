@@ -71,22 +71,32 @@ static void set_new_logical_time(const StoredValue &stored_value, const int64_t 
   static_assert(sizeof(int64_t) == sizeof(std::atomic<int64_t>));
 }
 
+std::shared_ptr<CachedValue> lookup(const GenericKey &key)
+{
+  Cache &cache = get_cache();
+  CacheMap::ConstAccessor accessor;
+  if (!cache.map.lookup(accessor, std::ref(key))) {
+    return nullptr;
+  }
+  /* Make eviction less likely for recently accessed values. */
+  const int64_t new_time = cache.logical_time.fetch_add(1, std::memory_order_relaxed);
+  set_new_logical_time(accessor->second, new_time);
+  return accessor->second.value;
+}
+
+int64_t approximate_size_limit()
+{
+  return get_cache().approximate_limit.load(std::memory_order_relaxed);
+}
+
 std::shared_ptr<CachedValue> get_base(const GenericKey &key,
                                       const FunctionRef<std::unique_ptr<CachedValue>()> compute_fn)
 {
-  Cache &cache = get_cache();
-  /* "Touch" the cached value so that we know that it is still used. This makes it less likely that
-   * it is removed. */
-  const int64_t new_time = cache.logical_time.fetch_add(1, std::memory_order_relaxed);
-  {
-    /* Fast path when the value is already cached. */
-    CacheMap::ConstAccessor accessor;
-    if (cache.map.lookup(accessor, std::ref(key))) {
-      set_new_logical_time(accessor->second, new_time);
-      return accessor->second.value;
-    }
+  if (auto value = lookup(key)) {
+    return value;
   }
-
+  Cache &cache = get_cache();
+  const int64_t new_time = cache.logical_time.fetch_add(1, std::memory_order_relaxed);
   /* Compute value while no locks are held to avoid potential for dead-locks. Not using a lock also
    * means that the value may be computed more than once, but that's still better than locking all
    * the time. It may be possible to implement something smarter in the future. */

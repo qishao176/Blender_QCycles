@@ -45,6 +45,7 @@ struct Effect {
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
+  uint64_t geometry_hits = 0;
   bool preview_ready = false;
   uint64_t input_maps = 0, input_hits = 0, output_maps = 0, idle_bytes = 0;
   uint64_t input_bytes_total = 0, output_bytes_total = 0;
@@ -112,8 +113,19 @@ struct Preview {
 uint64_t preview_tick(
     const std::string &key, uint64_t session, int object, int modifier, const std::string &name);
 Preview preview_for(const Module &module, int object, int modifier, const bNode &node);
+/* Only ordinary modifier evaluations can supply a native geometry cache identity.
+ * Evaluated copies share the original modifier's cache lifetime, never its geometry pointers. */
+struct GeometrySample {
+  std::weak_ptr<void> owner;
+  uint64_t context[2]{};
+  uint32_t scene = 0;
+  int node = 0;
+  float time = 0;
+  bool render = false;
+};
 struct Batch {
   Preview preview;
+  GeometrySample sample;
   const int *triangles = nullptr;
   uint64_t triangle_count = 0;
   const Plan *plan = nullptr;
@@ -156,8 +168,8 @@ class Evaluation {
 
  public:
   std::atomic<bool> failed{false};
-  const bool allow_solve;
-  explicit Evaluation(const void *call, bool allow_solve = true);
+  std::weak_ptr<void> geometry_owner;
+  explicit Evaluation(const void *call);
   ~Evaluation();
   void retain(const std::shared_ptr<ResourceLease> &resources);
   static Evaluation *get(const void *call);

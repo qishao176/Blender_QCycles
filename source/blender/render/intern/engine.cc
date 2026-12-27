@@ -766,13 +766,13 @@ void RE_engine_frame_set(RenderEngine *engine, int frame, float subframe)
 
   CLAMP(cfra, MINAFRAME, MAXFRAME);
   BKE_scene_frame_set(re->scene, cfra);
-  /* A render engine can resample after sync. Read native baked geometry only in this phase. */
-  nodes::qx::Evaluation resample(engine->depsgraph, false);
+  /* Motion samples need the same guarded dependency-graph evaluation as the center frame.
+   * Let Blender read baked or evaluated geometry first and solve missing samples on demand. */
+  nodes::qx::Evaluation resample(engine->depsgraph);
   BKE_scene_graph_update_for_newframe_ex(engine->depsgraph, false);
   if (resample.failed) {
-    BKE_report(re->reports, RPT_ERROR, "Bake QCycles geometry before render-time resampling");
+    BKE_reportf(re->reports, RPT_ERROR, "QCycles solve failed at motion sample %.6f", cfra);
     G.is_break = true;
-    return;
   }
 
   BKE_scene_camera_switch_update(re->scene);
@@ -1145,7 +1145,7 @@ bool RE_engine_render(Render *re, bool do_all)
   }
 
   /* Perform delayed grease pencil rendering. */
-  if (delay_grease_pencil) {
+  if (delay_grease_pencil && !G.is_break && !RE_engine_test_break(engine)) {
     FOREACH_VIEW_LAYER_TO_RENDER_BEGIN (re, view_layer_iter) {
       const bool use_grease_pencil = (view_layer_iter->layflag & SCE_LAY_GREASE_PENCIL) != 0;
       if (!use_grease_pencil) {
@@ -1164,15 +1164,19 @@ bool RE_engine_render(Render *re, bool do_all)
 
   render_result_free_list(&engine->fullresult, engine->fullresult.first());
 
+  /* A failed sample can leave rolled-back geometry in a persistent graph. Do not reuse
+   * that session or replace an earlier EXR cache with an incomplete render. */
+  const bool cancelled = G.is_break || RE_engine_test_break(engine) ||
+                         BKE_reports_contain(re->reports, RPT_ERROR);
   /* re->engine becomes zero if user changed active render engine during render */
-  if (!engine_keep_depsgraph(engine) || !re->engine) {
+  if (cancelled || !engine_keep_depsgraph(engine) || !re->engine) {
     engine_depsgraph_free(engine);
 
     RE_engine_free(engine);
     re->engine = nullptr;
   }
 
-  if (re->r.scemode & R_EXR_CACHE_FILE) {
+  if (!cancelled && (re->r.scemode & R_EXR_CACHE_FILE)) {
     BLI_rw_mutex_lock(&re->resultmutex, THREAD_LOCK_WRITE);
     render_result_exr_file_cache_write(re);
     BLI_rw_mutex_unlock(&re->resultmutex);
