@@ -68,7 +68,9 @@ struct Device {
         return status;
       }
     }
-    if (task.count == 0 || task.count > max_points) {
+    if (task.count == 0 || task.count > max_points ||
+        task.count > uint64_t(D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) * 256)
+    {
       return Unsupported;
     }
     const UINT count = UINT(task.count);

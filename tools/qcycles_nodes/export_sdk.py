@@ -77,6 +77,7 @@ tests/qcycles_nodes/test_compositor_policy.py
 tests/qcycles_nodes/test_curve.py
 tests/qcycles_nodes/test_drop.py
 tests/qcycles_nodes/test_cycles.py
+tests/qcycles_nodes/test_schema.py
 tests/qcycles_nodes/test_layers.py
 tests/qcycles_nodes/test_layers_hd.py
 tests/qcycles_nodes/test_uhd.py

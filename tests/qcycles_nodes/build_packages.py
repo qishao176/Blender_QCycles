@@ -17,6 +17,10 @@ def register():
     api = getattr(bpy, "qcycles_nodes", None)
     if getattr(api, "PROTOCOL", None) != 1 or not hasattr(api, "register_node_module"):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles Node protocol 1 required")
+    if NEEDS_SCHEMA and "socket_schema_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: socket schema unavailable")
+    if NEEDS_POLICY and "resource_policy_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: staging policy unavailable")
     if NEEDS_HELPERS and "worker_children_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: worker children unavailable")
     if NEEDS_MEMORY and "worker_memory_v1" not in getattr(api, "FEATURES", ()):
@@ -54,12 +58,46 @@ labels_zh = {
         "Gain": "增益", "Invert RGB": "反转 RGB", "Pixel Marker": "像素标记",
         "GPU Gain": "GPU 增益", "Channels": "通道", "RGB": "RGB",
     },
+    "qx_schema": {"Socket Examples": "插槽示例", "Blend Points": "混合网格点", "Blend Planes": "混合图层",
+                  "Combine Planes": "合并图层", "Offset": "偏移", "Double": "数值翻倍"},
     "qx_layers": {"QCycles Layers": "QCycles 图层", "Depth Mix": "深度混合"},
     "qx_demo": {
         "QCycles qx_demo": "QCycles 示例", "Point Offset": "点偏移",
         "Second Offset": "第二次偏移", "Attribute Filter": "属性过滤", "Attributes": "属性",
     },
 }
+
+
+def schema_nodes():
+    def port(ident, kind="Float", shape="SINGLE", **kw):
+        return dict(id=ident, name=ident.replace("_", " ").title(), type="NodeSocket" + kind,
+                    structure=shape, **kw)
+
+    def spec(name, inputs, outputs, comp=False, **kw):
+        if comp:
+            kw.update(compute="cpu", gpu_compositor="stage")
+        return dict(id=name, label=name.replace("_", " ").title(), **kw,
+                    schema=dict(version=1, tree="CompositorNodeTree" if comp else "GeometryNodeTree",
+                                inputs=inputs, outputs=outputs))
+
+    geometry = spec("blend_points",
+                    [port("strength", default=0.5), port("base", "Geometry"), port("target", "Geometry"),
+                     port("weight", shape="FIELD", default=1), port("delta", "Vector", default=[0, 0, 1])],
+                    [port("amount"), port("moved", "Geometry", mute="base", **{"from": "base"})])
+    image = spec("blend_planes",
+                 [port("strength", default=0.5), port("foreground", "Color", "DYNAMIC"),
+                  port("mask", shape="DYNAMIC", default=1), port("background", "Color", "DYNAMIC"),
+                  port("motion", "Vector", "DYNAMIC"), port("horizontal"), port("vertical")],
+                 [port("weight", shape="DYNAMIC"), port("mix", "Color", "DYNAMIC", mute="foreground"),
+                  port("flow", "Vector", "DYNAMIC")], True,
+                 gizmo=dict(type="translate", image="foreground", x="horizontal", y="vertical"))
+    combine = spec("combine_planes", [port("rgba", "Color", "DYNAMIC"),
+                                      port("amount", shape="DYNAMIC"), port("flow", "Vector", "DYNAMIC")],
+                   [port("combined", "Color", "DYNAMIC", mute="rgba")], True)
+    scalar = spec("double", [port("number")], [port("result", mute="number")])
+    offset = spec("offset", [port("mesh", "Geometry"), port("offset", "Vector")],
+                  [port("moved", "Geometry", mute="mesh", **{"from": "mesh"})])
+    return [geometry, image, combine, offset, scalar]
 
 
 def build(ident, names, flags, *, extra=()):
@@ -79,6 +117,10 @@ platforms = ["windows-x64"]
                 budget_mb=1 if ident == "qx_fault" else 256,
                 nodes=[dict(id=name, label=name.replace("_", " ").title(), template="point_text" if ident == "qx_wrangle" else "point")
                        for name in names])
+    if ident == "qx_schema":
+        spec.update(menu_label="Socket Examples", nodes=schema_nodes(), budget_mb=2048)
+    if ident == "qx_schema_fault":
+        spec.update(nodes=[dict(schema_nodes()[1], id="planes_" + effect) for effect in names])
     if ident == "qx_image":
         spec.update(menu_label="QCycles Color", budget_mb=512)
         for node in spec["nodes"]:
@@ -89,7 +131,7 @@ platforms = ["windows-x64"]
         spec["nodes"][1]["submenu"] = ["Channels", "RGB"]
     if ident in {"qx_layers", "qx_layers_fault"}:
         if ident == "qx_layers":
-            spec.update(menu_label="QCycles Layers", budget_mb=512)
+            spec.update(menu_label="QCycles Layers", budget_mb=2048)
         else:
             spec.update(menu_label="QCycles Layers Faults", budget_mb=1)
         for node in spec["nodes"]:
@@ -141,8 +183,10 @@ platforms = ["windows-x64"]
                    cwd=out, check=True)
     with zipfile.ZipFile(out / (ident + ".zip"), "w", zipfile.ZIP_DEFLATED) as zip_file:
         zip_file.writestr("blender_manifest.toml", manifest)
-        required = sorted({node["template"] for node in spec["nodes"]})
+        required = sorted({node["template"] for node in spec["nodes"] if "template" in node})
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
+        init = init.replace("NEEDS_POLICY", str(spec["budget_mb"] > 512))
+        init = init.replace("NEEDS_SCHEMA", str(ident.startswith("qx_schema")))
         init = init.replace("NEEDS_TIMEOUT", str(not spec.get("timeout_ms")))
         init = init.replace("NEEDS_MEMORY", str("worker_memory_mb" in spec))
         init = init.replace("NEEDS_HELPERS", str("max_children" in spec))
@@ -158,7 +202,7 @@ platforms = ["windows-x64"]
             subprocess.run(["cl", "/nologo", "/MT", str(here / "helper.cc"), "/Fe:" + str(helper)],
                            cwd=out, check=True)
             zip_file.write(helper, "helper.exe")
-    if ident in {"qx_wrangle", "qx_image", "qx_layers"}:
+    if ident in {"qx_wrangle", "qx_image", "qx_layers", "qx_schema"}:
         # Keep destructive fault fixtures and intermediate files out of the user-facing folder.
         import shutil
         (out / "install").mkdir(exist_ok=True)
@@ -179,6 +223,9 @@ if args.cuda_heap:
           extra=(str(probe), str(toolkit / "lib/x64/cudart_static.lib")))
 
 
+build("qx_schema", [], ["/DQX_SCHEMA"])
+build("qx_schema_fault", "recover readonly crash cpu_oom gpu_oom overrun nan late offset stride overflow "
+      "size access count format".split(), ["/DQX_SCHEMA", "/DQX_FAULTS"])
 build("qx_demo", ["point_offset", "second_offset", "attribute_filter"], [])
 build("qx_memory", ["large_commit", "long_task"], ["/DQX_FAULTS"])
 build("qx_helpers", ["helper", "helper_idle", "helper_crash", "hang", "crash", "child_memory", "group_oom"],

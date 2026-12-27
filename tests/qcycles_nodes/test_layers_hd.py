@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Round-trip six full HD texture planes through the depth_mix Worker."""
+"""Round-trip six full HD or UHD texture planes through the depth_mix Worker."""
+import sys
 from time import perf_counter
 
 import bpy
 import numpy as np
 
-W, H = 1920, 1080
+W, H = (3840, 2160) if "--full-uhd" in sys.argv else (1920, 1080)
 
 
 def _base(x, y):
@@ -113,7 +114,7 @@ def run(device, install, directory):
                     np.testing.assert_array_equal(pixels[rows, :, c], expected,
                                                   err_msg=f"{path} row {start} channel {c}")
             t5 = perf_counter()
-            print("QX layers HD", device, "frame", frame, "PASS", info,
+            print("QX layers", W, H, device, "frame", frame, "PASS", info,
                   "render_ms", round(1000 * (t1 - t0), 2), "write_ms", round(1000 * (t3 - t2), 2),
                   "read_ms", round(1000 * (t4 - t3), 2), "check_ms", round(1000 * (t5 - t4), 2),
                   "exr_bytes", path.stat().st_size, flush=True)

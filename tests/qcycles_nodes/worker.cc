@@ -345,10 +345,199 @@ static void process(const Task &t, Reply &r)
   }
 }
 #else
+#  ifdef QX_SCHEMA
+/* A fixture for independent layouts on one transport. All destination
+ * ranges are fixed by the host, never returned as pointers or inferred from pixels. */
+static void process_sockets(const Task &t, Reply &r)
+{
+  HANDLE in = HANDLE(uintptr_t(t.input)), out = HANDLE(uintptr_t(t.output));
+  r.status = Unsupported;
+  if (!t.column || !t.count || t.count > max_points || t.source_size ||
+      !memchr(t.effect, 0, sizeof(t.effect)))
+  {
+    CloseHandle(in);
+    CloseHandle(out);
+    return;
+  }
+  const size_t header = size_t(t.column) * sizeof(SocketPlane);
+  const auto *table = static_cast<const SocketPlane *>(
+      MapViewOfFile(in, FILE_MAP_READ, 0, 0, header));
+  if (!table) {
+    CloseHandle(in);
+    CloseHandle(out);
+    r.status = MappingFailed;
+    return;
+  }
+  uint64_t bytes[2] = {header, 0};
+  struct Binding {
+    const float *in;
+    float *out;
+    size_t step;
+  } b[10]{};
+  const bool points = !strcmp(t.effect, "blend_points");
+#    ifdef QX_FAULTS
+  const bool planes = !strncmp(t.effect, "planes_", 7);
+#    else
+  const bool planes = !strcmp(t.effect, "blend_planes");
+#    endif
+  const bool combine = !strcmp(t.effect, "combine_planes");
+  const bool offset = !strcmp(t.effect, "offset");
+  const bool number = !strcmp(t.effect, "double");
+  const bool comp = planes || combine;
+  /* The fixture knows its own expected types. Lower-case letters are inputs,
+   * upper-case letters are outputs. No unchecked indexing into a mapped view. */
+  const char *types = points  ? "fppsvFP" :
+                      planes  ? "fcscvffSCV" :
+                      combine ? "csvC" :
+                      offset  ? "pvP" :
+                      number  ? "fF" :
+                                "";
+  bool valid = t.column == strlen(types) &&
+               (comp ? uint64_t(t.header.reserved) * t.reserved == t.count :
+                       !t.header.reserved && !t.reserved);
+  for (uint32_t i = 0; valid && i < t.column; i++) {
+    const SocketPlane &p = table[i];
+    const char code = types[i] | 32;
+    const bool output = types[i] != code;
+    const uint32_t type = code == 'p' ? Positions :
+                          code == 'v' ? Vec3 :
+                          code == 'c' ? RGBA :
+                                        Scalar;
+    const uint32_t width = type == Positions ? 3 : type;
+    const bool single = code == 'f' || (!comp && type == Vec3);
+    if (p.type != type || p.stride != 4 * width || !memchr(p.id, 0, sizeof(p.id)) ||
+        (single ? p.shape != Single :
+         comp   ? (p.shape != Single && p.shape != ImagePlane) :
+                  p.shape != MeshVertices))
+    {
+      valid = false;
+      break;
+    }
+    if (output && !p.access) {
+      valid = !p.offset && !p.count;
+      continue;
+    }
+    if (p.access != (output ? 2u : 1u) || p.count != (p.shape == Single ? 1 : t.count) ||
+        (output && p.shape == Single && !single && t.count != 1) ||
+        p.offset != bytes[p.access - 1] ||
+        !valid_range(p.offset, p.count, p.stride, SIZE_MAX - guard_size))
+    {
+      valid = false;
+      break;
+    }
+    bytes[p.access - 1] += p.stride * p.count;
+  }
+  UnmapViewOfFile(table);
+  if (!valid || !bytes[1]) {
+    CloseHandle(in);
+    CloseHandle(out);
+    return;
+  }
+  const auto *src = static_cast<const uint8_t *>(MapViewOfFile(in, FILE_MAP_READ, 0, 0, bytes[0]));
+  auto *dst = static_cast<uint8_t *>(
+      MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, bytes[1] + guard_size));
+  CloseHandle(in);
+  CloseHandle(out);
+  if (!src || !dst) {
+    r.status = MappingFailed;
+  }
+  else {
+    table = reinterpret_cast<const SocketPlane *>(src);
+    for (uint32_t i = 0; i < t.column; i++) {
+      const SocketPlane &p = table[i];
+      if (p.access == 1) {
+        b[i].in = reinterpret_cast<const float *>(src + p.offset);
+      }
+      if (p.access == 2) {
+        b[i].out = reinterpret_cast<float *>(dst + p.offset);
+      }
+      b[i].step = p.shape == Single ? 0 : p.stride / 4;
+    }
+    if (points) {
+      if (b[5].out) {
+        *b[5].out = *b[0].in;
+      }
+      if (b[6].out) {
+        for (size_t i = 0; i < t.count; i++) {
+          for (size_t c = 0; c < 3; c++) {
+            const size_t j = 3 * i + c;
+            const float a = b[1].in[j];
+            b[6].out[j] = a + *b[0].in * b[3].in[i] * (b[2].in[j] - a) + b[4].in[c];
+          }
+        }
+      }
+    }
+    else if (planes) {
+      for (size_t i = 0; i < t.count; i++) {
+        const float f = *b[0].in * b[2].in[i * b[2].step];
+        if (b[7].out) {
+          b[7].out[i] = f;
+        }
+        if (b[8].out) {
+          for (size_t c = 0; c < 4; c++) {
+            b[8].out[4 * i + c] = (1 - f) * b[1].in[i * b[1].step + c] +
+                                  f * b[3].in[i * b[3].step + c];
+          }
+        }
+        if (b[9].out) {
+          for (size_t c = 0; c < 3; c++) {
+            b[9].out[3 * i + c] = b[4].in[i * b[4].step + c] + (c == 2 ? 0 : *b[5 + c].in);
+          }
+        }
+      }
+    }
+    else if (combine) {
+      for (size_t i = 0; i < t.count; i++) {
+        b[3].out[4 * i] = b[0].in[i * b[0].step];
+        b[3].out[4 * i + 1] = b[1].in[i * b[1].step];
+        b[3].out[4 * i + 2] = b[2].in[i * b[2].step];
+        b[3].out[4 * i + 3] = b[0].in[i * b[0].step + 3];
+      }
+    }
+    else if (offset) {
+      for (size_t i = 0; i < t.count; i++) {
+        for (size_t j = 0; j < 3; j++) {
+          b[2].out[3 * i + j] = b[0].in[3 * i + j] + b[1].in[j];
+        }
+      }
+    }
+    else {
+      *b[1].out = *b[0].in * 2;
+    }
+    r.status = Ok;
+    r.format = SocketPlanes;
+    r.stride = 4;
+    r.count = bytes[1] / 4;
+    r.bytes = bytes[1];
+    r.access = 2;
+#    ifdef QX_FAULTS
+    const std::string effect(t.effect + 7);
+    inject(effect, r, reinterpret_cast<const float *>(src));
+    if (effect == "overrun") {
+      dst[bytes[1]] = 0;
+    }
+    if (effect == "nan") {
+      memset(dst + bytes[1] - 4, 0xff, 4);
+    }
+#    endif
+  }
+  if (src) {
+    UnmapViewOfFile(src);
+  }
+  if (dst) {
+    UnmapViewOfFile(dst);
+  }
+}
+#  endif
+
 static bool accepts_task(uint32_t opcode)
 {
+#  ifdef QX_SCHEMA
+  return opcode == SocketBatch;
+#  else
   return opcode == Execute || opcode == ColorBatch || opcode == ColorBatchGPU ||
          opcode == MeshBatch;
+#  endif
 }
 
 static void process_mesh(const Task &t, Reply &r)
@@ -438,6 +627,11 @@ static void process_mesh(const Task &t, Reply &r)
 
 static void process(const Task &t, Reply &r)
 {
+#  ifdef QX_SCHEMA
+  if (t.header.opcode == SocketBatch) {
+    return process_sockets(t, r);
+  }
+#  endif
   if (t.header.opcode == MeshBatch) {
     return process_mesh(t, r);
   }

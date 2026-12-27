@@ -1,22 +1,28 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run after installation and build_packages.py. Never modify the user's profile.
 param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench, [switch]$ImageOnly, [switch]$GPU,
-      [switch]$HostGPUFaults, [switch]$CudaHeap, [switch]$UHD, [switch]$Layers, [switch]$LayersHD, [switch]$Cycles,
+      [switch]$HostGPUFaults, [switch]$CudaHeap, [switch]$UHD, [switch]$Layers, [switch]$LayersHD,
+      [switch]$LayersUHD, [switch]$Schema, [switch]$Cycles,
       [ValidateSet("CUDA", "OPTIX", "HIP", "ONEAPI")][string]$CyclesGPU,
       [ValidateSet("opengl", "vulkan")][string]$CompositorBackend)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 if (!$Blender) { $Blender = "$root/build/install/blender.exe" }
 $out = "$root/build/qx"
-$modes = @("denied", "test", "helpers", "frame", "mesh-frame", "bench", "image")
+$modes = @("denied", "test", "helpers", "frame", "mesh-frame", "bench", "schema", "image")
 if ($ImageOnly) { $modes = @("image") }
 $modes += "layers"
 if ($GPU) { $modes += @("gpu", "layers-gpu") }
+if ($GPU -and !$ImageOnly) { $modes += "schema-gpu" }
+if ($Schema) {
+    $modes = @("schema")
+    if ($GPU) { $modes += "schema-gpu" }
+}
 if ($Layers) {
     $modes = @("layers")
     if ($GPU) { $modes += "layers-gpu" }
 }
-if ($LayersHD) {
+if ($LayersHD -or $LayersUHD) {
     $modes = @("layers-hd")
     if ($GPU) { $modes += "layers-hd-gpu" }
 }
@@ -27,7 +33,7 @@ if ($UHD) {
     if ($GPU) { $modes += "uhd-gpu" }
 }
 if ($HostGPUFaults -or $CudaHeap) { $modes = @("gpu-memory") }
-if ($HostGPUFaults) { $modes += @("layers", "layers-gpu") }
+if ($HostGPUFaults) { $modes += @("layers", "layers-gpu", "schema-gpu") }
 foreach ($mode in $modes) {
     $dir = "$out/run-" + [guid]::NewGuid().ToString("N")
     New-Item -ItemType Directory -Path $dir | Out-Null
@@ -46,6 +52,7 @@ foreach ($mode in $modes) {
     if ($mode -eq "mesh-cycles" -and $CyclesGPU) { $options += @("--mesh-cycles-gpu", $CyclesGPU) }
     if ($HostGPUFaults) { $options += "--host-faults" }
     if ($CudaHeap) { $options += "--cuda-heap" }
+    if ($LayersUHD) { $options += "--full-uhd" }
     if ($Workbench) { $options += "--workbench" }
     $backend = @()
     if ($CompositorBackend -and $mode -like "*gpu*") {

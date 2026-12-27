@@ -26,7 +26,7 @@ PASS = "QX native drop PASS"
 
 
 def launch():
-    args = [arg for arg in sys.argv[1:] if arg != "--untrusted"]
+    args = [arg for arg in sys.argv[1:] if arg not in {"--untrusted", "--gizmo"}]
     blender = Path(args[0]).resolve() if args else BASE.parent / "prod/install/blender.exe"
     trusted = "--untrusted" not in sys.argv
     folder = Path(tempfile.mkdtemp(prefix="drop-", dir=BASE))
@@ -40,6 +40,8 @@ def launch():
     cmd = [str(blender), "--factory-startup", "--enable-autoexec" if trusted else "--disable-autoexec",
            "--enable-event-simulate",
            "-t", "4", "--python-exit-code", "1", "--python", str(HERE), "--", "--qx-drop"]
+    if "--gizmo" in sys.argv:
+        cmd.append("--gizmo")
     if not trusted:
         cmd.append("--untrusted")
     with log.open("wb") as stream:
@@ -424,6 +426,233 @@ def steps(folder):
         yield from native_mute(folder, keys)
 
 
+def geometry_gizmo(folder, key):
+    # Share a native Value between the extension input and a Linear Gizmo.
+    # Keep the viewport and node editor open, as required by Blender's pin semantics.
+    import numpy as np
+    from mathutils import Quaternion, Vector
+    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    viewport = next(a for a in bpy.context.screen.areas if a.type == "VIEW_3D")
+    editor = next(a for a in bpy.context.screen.areas if a.type == "PROPERTIES")
+    ob = bpy.context.scene.objects["Cube"]
+    tree = bpy.data.node_groups.new("Linear", "GeometryNodeTree")
+    for direction in ("INPUT", "OUTPUT"):
+        tree.interface.new_socket(name="Geometry", in_out=direction, socket_type="NodeSocketGeometry")
+    ob.modifiers.new("Linear", 'NODES').node_group = tree
+    source = tree.nodes.new("NodeGroupInput").outputs[0]
+    value = tree.nodes.new("ShaderNodeValue")
+    value.outputs[0].default_value = 0.25
+    target = tree.nodes.new("GeometryNodeSetPosition")
+    target.inputs["Offset"].default_value = (2, 0, 0)
+    node = bpy.qcycles_nodes.new(tree, key, "blend_points")
+    node.inputs[4].default_value = (0, 0, 0)
+    gizmo = tree.nodes.new("GeometryNodeGizmoLinear")
+    pos = Vector((-2, 0, 0))
+    gizmo.inputs["Position"].default_value = pos
+    join = tree.nodes.new("GeometryNodeJoinGeometry")
+    tree.links.new(source, target.inputs[0])
+    tree.links.new(source, node.inputs[1])
+    tree.links.new(target.outputs[0], node.inputs[2])
+    tree.links.new(value.outputs[0], node.inputs[0])
+    tree.links.new(value.outputs[0], gizmo.inputs[0])
+    tree.links.new(node.outputs[1], join.inputs[0])
+    tree.links.new(gizmo.outputs[0], join.inputs[0])
+    tree.links.new(join.outputs[0], tree.nodes.new("NodeGroupOutput").inputs[0])
+    editor.ui_type = "GeometryNodeTree"
+    space = viewport.spaces.active
+    space.show_gizmo = space.show_gizmo_modifier = True
+    view = space.region_3d
+    view.view_perspective = "ORTHO"
+    view.view_rotation = Quaternion((1, 0, 0), 1.57079633)
+    view.view_distance = 7
+    view.view_location = (0, 0, 0)
+    for n in tree.nodes:
+        n.select = False
+    yield 0.9
+    assert editor.spaces.active.edit_tree == tree
+    region = next(r for r in viewport.regions if r.type == 'WINDOW')
+    p = location_3d_to_region_2d(region, view, pos)
+    x, y = round(region.x + p.x), round(region.y + p.y)
+
+    def capture(label):
+        path = str(folder / ("linear_" + label + ".png"))
+        with bpy.context.temp_override(area=viewport, region=region):
+            assert bpy.ops.screen.screenshot_area(filepath=path) == {"FINISHED"}
+        image = bpy.data.images.load(path, check_existing=False)
+        w, h = image.size
+        data = np.empty(w * h * 4, dtype=np.float32)
+        image.pixels.foreach_get(data)
+        bpy.data.images.remove(image)
+        u, v = x - viewport.x, y - viewport.y
+        return data.reshape(h, w, 4)[v:v + 160, u-22:u+23, :3].copy()
+
+    base = capture("empty")
+    for state in ("selected", "unpinned", "pinned", "modifier_off", "off", "restored"):
+        value.select = state == "selected"
+        value.outputs[0].pin_gizmo = state not in {"selected", "unpinned"}
+        space.show_gizmo_modifier = state != "modifier_off"
+        space.show_gizmo = state != "off"
+        tree.update_tag()
+        viewport.tag_redraw()
+        yield 0.6
+        changed = np.max(abs(capture(state) - base), axis=2) > 0.05
+        count = np.count_nonzero(changed)
+        print("QX Linear", state, count, flush=True)
+        assert (count > 15) == (state in {"selected", "pinned", "restored"}), state
+    rows, cols = np.nonzero(changed)
+    x += round(float(np.median(cols))) - 22
+    y += round(float(np.median(rows)))
+    win = bpy.context.window
+    win.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
+    yield 0.3
+    win.event_simulate(type="LEFTMOUSE", value="PRESS", x=x, y=y)
+    yield 0.1
+    for i in range(1, 6):
+        win.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y+10*i)
+        yield 0.1
+    win.event_simulate(type="LEFTMOUSE", value="RELEASE", x=x, y=y+50)
+    yield 0.5
+    strength = value.outputs[0].default_value
+    assert strength > 0.25, strength
+    mesh = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    assert abs(mesh.vertices[0].co.x - ob.data.vertices[0].co.x - 2 * strength) < 1e-5
+    print("QX geometry gizmo visibility, pin and drag PASS", strength, flush=True)
+    editor.type = "PROPERTIES"
+    yield 0.3
+
+
+def gizmo_steps(folder):
+    api, win, scene = bpy.qcycles_nodes, bpy.context.window, bpy.context.scene
+    key = "qx_schema@0.1.0"
+    repo = next(r for r in bpy.context.preferences.extensions.repos if r.module == "user_default")
+    assert Path(repo.directory).resolve().is_relative_to(folder)
+    yield from drop(BASE / "install/qx_schema.zip")
+    for value in ("PRESS", "RELEASE"):
+        win.event_simulate(type="RET", value=value, x=win.width // 2, y=win.height // 2)
+    while not api.packages():
+        yield 0.1
+    assert not api.status(key)["pid"]
+    prefs = bpy.context.preferences.view
+    prefs.language = "zh_HANS"
+    prefs.use_translate_interface = True
+    tr = bpy.app.translations.pgettext_iface
+    assert tr("Blend Points", "QX." + key + ".blend_points") == "混合网格点"
+    assert tr("Blend Planes", "QX." + key + ".blend_planes") == "混合图层"
+    prefs.language = "en_US"
+    yield from geometry_gizmo(folder, key)
+    tree = bpy.data.node_groups.new("Gizmo", "CompositorNodeTree")
+    tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    scene.compositor_effects.new("Gizmo").node_group = tree
+    src = tree.nodes.new("CompositorNodeImage")
+    src.image = bpy.data.images.new("Input", 256, 256, alpha=True, float_buffer=True)
+    src.image.generated_color = (0.1, 0.2, 0.3, 1)
+    node = api.new(tree, key, "blend_planes")
+    node.name = "Handle"
+    viewer = tree.nodes.new("CompositorNodeViewer")
+    out = tree.nodes.new("NodeGroupOutput")
+    tree.links.new(src.outputs[0], node.inputs[1])
+    displace = tree.nodes.new("CompositorNodeDisplace")
+    tree.links.new(node.outputs[1], displace.inputs[0])
+    tree.links.new(node.outputs[2], displace.inputs[1])
+    tree.links.new(displace.outputs[0], viewer.inputs[0])
+    tree.links.new(displace.outputs[0], out.inputs[0])
+    tree.nodes.active = viewer
+    for i, n in enumerate(tree.nodes):
+        n.select = n == node
+        n.location = (2000 + 240 * i, 300)
+    tree.nodes.active = node
+    area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
+    area.ui_type = "CompositorNodeTree"
+    space = area.spaces.active
+    space.pin = True
+    space.node_tree = tree
+    space.show_region_ui = False
+    space.show_backdrop = space.show_gizmo = space.show_gizmo_active_node = True
+    space.backdrop_zoom = 1
+    space.backdrop_offset = (0, 0)
+    scene.render.resolution_x = scene.render.resolution_y = 256
+    scene.render.resolution_percentage = 100
+    scene.render.compositor_device = 'CPU'
+    tree.update_tag()
+    yield 1.1
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+    x, y = region.x + region.width // 2, region.y + region.height // 2
+
+    def snapshot(label):
+        with bpy.context.temp_override(area=area, region=region):
+            assert bpy.ops.screen.screenshot_area(filepath=str(folder / (label + ".png"))) == {"FINISHED"}
+
+    def axes():
+        sockets = bpy.data.node_groups["Gizmo"].nodes["Handle"].inputs
+        return tuple(s.default_value for s in sockets[5:7])
+
+    def drag():
+        win.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x - 50, y=y - 50)
+        yield 0.08
+        win.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
+        yield 0.15
+        win.event_simulate(type='LEFTMOUSE', value='PRESS', x=x, y=y)
+        yield 0.1
+        for i in range(1, 5):
+            win.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x + 8 * i, y=y + 4 * i)
+            yield 0.07
+        win.event_simulate(type='LEFTMOUSE', value='RELEASE', x=x + 32, y=y + 16)
+        yield 0.3
+
+    print("QX viewer", [(i.name, tuple(i.size)) for i in bpy.data.images], api.status(key), x, y, flush=True)
+    snapshot("visible")
+    original = bpy.data.images["Viewer Node"].pixels[:4]
+    with bpy.context.temp_override(area=area, region=region):
+        bpy.ops.ed.undo_push(message="Before drag")
+    assert axes() == (0, 0)
+    yield from drag()
+    snapshot("drag")
+    moved = axes()
+    print("QX dragged", moved, flush=True)
+    assert all(v > 0 for v in moved), moved
+    assert bpy.data.images["Viewer Node"].pixels[:4] != original, original
+    for undo in (True, False, True):
+        for value in ("PRESS", "RELEASE"):
+            win.event_simulate(type="Z", value=value, ctrl=True, shift=not undo, x=x, y=y)
+        yield 0.4
+        assert axes() == ((0, 0) if undo else moved), axes()
+    print("QX compositor drag undo redo PASS", flush=True)
+    tree = bpy.data.node_groups["Gizmo"]
+    node = tree.nodes["Handle"]
+    source = next(n for n in tree.nodes if n.type == "IMAGE")
+    for mode in ("show_gizmo", "show_gizmo_active_node", "show_backdrop", "inactive", "mute", "linked", "animated"):
+        tree.nodes.active = node
+        if mode == "mute":
+            node.mute = True
+        elif mode == "inactive":
+            tree.nodes.active = source
+        elif mode == "linked":
+            link = tree.links.new(source.outputs[1], node.inputs[5])
+        elif mode == "animated":
+            node.inputs[6].keyframe_insert(data_path="default_value", frame=1)
+        else:
+            setattr(space, mode, False)
+        area.tag_redraw()
+        yield 0.35
+        snapshot(mode)
+        yield from drag()
+        assert axes() == (0, 0), (mode, axes())
+        if mode == "mute":
+            node.mute = False
+        elif mode == "linked":
+            tree.links.remove(link)
+        elif mode.startswith("show_"):
+            setattr(space, mode, True)
+        print("QX gizmo disabled PASS", mode, flush=True)
+    tree.animation_data_clear()
+    tree.nodes.active = node
+    area.tag_redraw()
+    yield 0.5
+    yield from drag()
+    assert all(v > 0 for v in axes()), axes()
+    print("QX compositor gizmo restored PASS", flush=True)
+
+
 def start():
     sys.stdout.reconfigure(encoding="utf8")
     folder = Path(os.environ["BLENDER_USER_RESOURCES"]).resolve()
@@ -431,7 +660,7 @@ def start():
     bpy.context.preferences.view.show_splash = False
     bpy.context.preferences.view.render_display_type = "NONE"
     deadline = time.monotonic() + 35
-    test = steps(folder)
+    test = gizmo_steps(folder) if "--gizmo" in sys.argv else steps(folder)
 
     def tick():
         try:

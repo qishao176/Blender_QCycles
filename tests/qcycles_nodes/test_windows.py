@@ -573,8 +573,8 @@ def validation():
     for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
                     *(dict(timeout_ms=value) for value in (True, -1, 1.5, "500", None, 2**31)),
                     *(dict(worker_memory_mb=value) for value in (True, 0, -1, 1.5, "1024", None, 2**31, 2**64)),
-                    *(dict(max_children=value) for value in (True, -1, 9, 1.5, None)),
-                    dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=9999),
+                    *(dict(max_children=value) for value in (True, -1, 2**31, 1.5, None)),
+                    dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=2**31),
                     dict(translations={"zh_HANS": {"Other": "Test"}}),
                     dict(translations={"zh_HANS": {"Test": "../Other"}}),
                     dict(translations={"zh_HANS": {"Test": "a" * 64}}),
@@ -601,6 +601,14 @@ def validation():
         else:
             raise AssertionError(changes)
         assert not api.packages()
+    # Capacity is policy. This registration fixture never starts the dummy worker.
+    spec.update(budget_mb=2048, max_children=9,
+                nodes=[dict(id=f"example_{i}", label=f"Example {i}", template="point") for i in range(69)])
+    (root / "nodes.json").write_text(json.dumps(spec))
+    api.register_node_module("invalid", str(init))
+    package, = api.packages()
+    assert len(package["nodes"]) == 69 and not api.status(package["key"])["pid"]
+    api.unregister_node_module("invalid")
     log("descriptor PASS")
 
 
@@ -758,6 +766,23 @@ def stress():
 
 
 def bench():
+    assert not api.packages()
+    for count in (100000, 1000000):
+        ob, tree, inp, out = make(count)
+        node = tree.nodes.new("GeometryNodeSetPosition")
+        chain(tree, inp, node, out)
+        samples = []
+        for i in range(32):
+            node.inputs["Offset"].default_value[0] = i
+            start = time.perf_counter()
+            assert coords(ob) == (1 + i, 2 + i, 3 + i)
+            samples.append(1000 * (time.perf_counter() - start))
+        log("bench", count, "native no extensions p50_ms", round(statistics.median(samples[2:]), 3))
+        bpy.data.objects.remove(ob, do_unlink=True)
+    started = time.perf_counter()
+    install("qx_schema")
+    log("schema install including ZIP and enable ms", round((time.perf_counter() - started) * 1000, 3))
+    schema_key = "qx_schema@0.1.0"
     install("qx_demo")
     install("qx_wrangle")
     wrangle_key = "qx_wrangle@0.1.0"
@@ -782,24 +807,30 @@ def bench():
 
     for count in (100000, 1000000):
         ob, tree, inp, out = make(count)
-        for label in ("native", "external", "wrangle"):
+        for label in ("native", "external", "schema", "wrangle"):
             if label == "wrangle":
                 node = ext(tree, wrangle_key, "mesh_wrangle", 0)
                 node.source = source
                 node.inputs["Bindings"].default_value = "f@weight,v@flow,rv@P"
                 tree.links.new(inp.outputs[0], node.inputs["Reference"])
+            elif label == "schema":
+                node = api.new(tree, schema_key, "offset")
             else:
                 node = (tree.nodes.new("GeometryNodeSetPosition") if label == "native"
                         else ext(tree, A, "point_offset", 0))
             chain(tree, inp, node, out)
             samples = []
             for i in range(32):
-                node.inputs["Offset"].default_value.x = i
+                node.inputs["Offset"].default_value[0] = i
                 start = time.perf_counter()
                 assert coords(ob) == (1 + i, 2 + i, 3 + i)
                 samples.append(1000 * (time.perf_counter() - start))
             ordered = sorted(samples[2:])
-            info = api.status(wrangle_key if label == "wrangle" else A)
+            info = api.status(wrangle_key if label == "wrangle" else schema_key if label == "schema" else A)
+            if label == "native" and count == 100000:
+                assert all(api.status(k)["requests"] == 0 for k in (A, schema_key, wrangle_key))
+            if label == "schema":
+                assert info["bytes"] == 3 * 72 + 12 + 24 * count, info
             if label == "wrangle":
                 mesh = evaluated(ob)
                 assert mesh.attributes["weight"].data[-1].value == count - 1
@@ -1071,6 +1102,11 @@ elif "--gpu-memory" in __import__("sys").argv:
     compositor("GPU", memory_only=True)
 elif "--image" in __import__("sys").argv:
     compositor("CPU")
+elif "--schema" in __import__("sys").argv:
+    import runpy
+    import sys
+    runpy.run_path(str(Path(__file__).with_name("test_schema.py")))["run"](
+        "GPU" if "--gpu" in sys.argv else "CPU", install, make, coords, profile.parent)
 elif "--gpu" in __import__("sys").argv:
     compositor("GPU")
 elif "--helpers" in __import__("sys").argv:
