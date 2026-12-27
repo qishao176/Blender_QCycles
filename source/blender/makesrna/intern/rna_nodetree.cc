@@ -11635,6 +11635,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("CompositorNode", "CompositorNodeNormalize");
   define("CompositorNode", "CompositorNodeOutputFile", def_cmp_file_output);
   define("CompositorNode", "CompositorNodePixelate");
+  define("CompositorNode", "CompositorNodeQXExternal");
   define("CompositorNode", "CompositorNodePlaneTrackDeform", def_cmp_planetrackdeform);
   define("CompositorNode", "CompositorNodePosterize");
   define("CompositorNode", "CompositorNodePremulKey");

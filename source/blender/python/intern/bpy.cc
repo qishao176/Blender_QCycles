@@ -690,13 +690,13 @@ static PyObject *qx_install(PyObject *, PyObject *args)
   std::vector<nodes::qx::Effect> effects;
   for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
     const char *id;
-    int program;
+    int kind;
     PyObject *item = PyList_GET_ITEM(items, i);
-    if (!PyTuple_Check(item) || !PyArg_ParseTuple(item, "si", &id, &program)) {
-      PyErr_SetString(PyExc_TypeError, "Expected (effect, program)");
+    if (!PyTuple_Check(item) || !PyArg_ParseTuple(item, "si", &id, &kind) || kind < 0 || kind > 2) {
+      PyErr_SetString(PyExc_TypeError, "Expected (effect, template index)");
       return nullptr;
     }
-    effects.push_back({id, bool(program)});
+    effects.push_back({id, kind == 1, kind == 2});
   }
   return PyBool_FromLong(nodes::qx::install(key, path, deps, std::move(effects), timeout, budget));
 }
@@ -728,9 +728,11 @@ static PyObject *qx_status(PyObject *, PyObject *arg)
     return nullptr;
   }
   const auto s = nodes::qx::status(key);
-  return Py_BuildValue("{sK,sK,sK,sK,sK,ss}", "pid", s.pid, "generation", s.generation,
+  return Py_BuildValue("{sK,sK,sK,sK,sK,ss,ss,sI,sI,sO}", "pid", s.pid, "generation", s.generation,
                        "requests", s.requests, "bytes", s.bytes, "compilations", s.compilations,
-                       "message", s.message.c_str());
+                       "message", s.message.c_str(), "shape", s.shape.c_str(),
+                       "width", s.width, "height", s.height,
+                       "gpu_staging", s.gpu_staging ? Py_True : Py_False);
 }
 
 static PyMethodDef bpy_methods[] = {

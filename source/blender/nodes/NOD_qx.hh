@@ -8,16 +8,19 @@
 #include <vector>
 
 namespace blender {
+struct bNode;
 struct bNodeTree;
 struct Object;
 namespace nodes::qx {
 struct Effect {
   std::string id;
-  bool program;
+  bool program, compositor;
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
-  std::string message;
+  std::string message, shape;
+  uint32_t width = 0, height = 0;
+  bool gpu_staging = false;
 };
 struct Package;
 using Module = std::shared_ptr<Package>;
@@ -30,15 +33,22 @@ bool install(std::string key,
 void remove(const std::string &key);
 void cancel(const std::string &key);
 Status status(const std::string &key);
-Module lookup(const std::string &key, const std::string &effect, bool &program);
+std::string binding(const bNode &node, const char *key);
+Module lookup(const std::string &key,
+              const std::string &effect,
+              bool &program,
+              bool compositor = false);
 struct Batch {
   uint64_t count;
-  const float *positions;
+  const float *data; /* Packed xyz or RGBA. */
+  uint32_t width = 0, height = 0;
+  bool single_color = false, gpu_staging = false;
   const float *values;
   const uint8_t *selection;
   float offset[3];
   std::string effect, attribute, source;
 };
+bool fits_image(const Module &module, uint64_t width, uint64_t height);
 bool fits(const Module &module, uint64_t count, bool column);
 struct Candidate {
   std::unique_ptr<float[]> data;

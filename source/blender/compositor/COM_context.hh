@@ -60,6 +60,7 @@ class Context {
   /* A compute context cache that can be used to acquire compute contexts throughout the compositor
    * evaluation. */
   bke::ComputeContextCache &compute_context_cache_;
+  bool evaluation_failed_ = false;
 
  public:
   Context(StaticCacheManager &cache_manager, bke::ComputeContextCache &compute_context_cache);
@@ -135,6 +136,11 @@ class Context {
   /* Returns true if the compositor evaluation is canceled and that the evaluator should stop
    * executing as soon as possible. */
   virtual bool is_canceled() const;
+  /* Stop this evaluation without globally canceling unrelated views or jobs. */
+  void fail_evaluation();
+
+  /* The final render writer needs a canvas-sized buffer for external images. */
+  bool has_external_image = false;
 
   /* Get the normalized render percentage of the active scene. */
   float get_render_percentage() const;

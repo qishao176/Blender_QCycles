@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BKE_idprop.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_string_ref.hh"
@@ -221,7 +222,7 @@ bool install(std::string key,
   return false;
 #else
   if (key.empty() || key.size() >= 64 || wide(executable).empty() || timeout_ms < 100 ||
-      timeout_ms > 5000 || budget_mb < 1 || budget_mb > 256 || effects.empty() ||
+      timeout_ms > 5000 || budget_mb < 1 || budget_mb > 512 || effects.empty() ||
       effects.size() > 64)
   {
     return false;
@@ -276,11 +277,25 @@ Status status(const std::string &key)
   }
   return {};
 }
-Module lookup(const std::string &key, const std::string &effect, bool &program)
+std::string binding(const bNode &node, const char *key)
+{
+  const IDProperty *value = IDP_GetPropertyFromGroup_null(node.prop, key);
+  if (!value || value->type != IDP_STRING || value->len < 2 || value->len > 64 ||
+      value->subtype != IDP_STRING_SUB_UTF8)
+  {
+    return {};
+  }
+  return std::string(IDP_string_get(value), value->len - 1);
+}
+
+Module lookup(const std::string &key,
+              const std::string &effect,
+              bool &program,
+              bool compositor)
 {
   if (auto p = find_module(key)) {
     for (const Effect &e : p->effects) {
-      if (e.id == effect) {
+      if (e.id == effect && e.compositor == compositor) {
         program = e.program;
         return p;
       }
@@ -357,6 +372,18 @@ static std::string exchange_task(
 }
 #endif
 
+bool fits_image(const Module &module, uint64_t width, uint64_t height)
+{
+  /* Two mappings, private copy and optional GPU readback. Check before multiplying. */
+  const uint64_t limit = std::min<uint64_t>(max_points, (module->budget - guard_size) / 64);
+  if (!width || !height || width > limit / height) {
+    std::lock_guard guard(module->diagnostics);
+    module->info.message = "BUDGET_EXCEEDED";
+    return false;
+  }
+  return true;
+}
+
 bool fits(const Module &module, uint64_t count, bool column)
 {
   /* Input, output, private copy, selection and optional materialized float column. */
@@ -395,24 +422,31 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
     p->info.message = b.effect + " " + reason;
     return reason;
   };
-  const uint32_t stride = b.values ? 16 : 12;
-  if (!fits(p, b.count, b.values != nullptr) || b.source.size() > max_program ||
+  const bool image = b.width != 0;
+  const uint32_t stride = image || b.values ? 16 : 12;
+  const bool valid = image ? fits_image(p, b.width, b.height) &&
+                                  uint64_t(b.width) * b.height == b.count &&
+                                  (!b.single_color || b.count == 1) && !b.values && !b.selection :
+                             fits(p, b.count, b.values != nullptr) && b.selection;
+  if (!valid || !b.data || b.source.size() > max_program ||
       b.effect.size() >= 64 || b.attribute.size() >= 64)
   {
     return fail("BUDGET_EXCEEDED");
   }
   const DWORD bytes = DWORD(b.count * stride);
-  const DWORD input_bytes = bytes + DWORD(b.count);
+  const DWORD input_bytes = bytes + (image ? 0 : DWORD(b.count));
   Region input, output;
   out.data.reset(new (std::nothrow) float[bytes / 4]);
   if (!out.data || !input.create(input_bytes) || !output.create(bytes + guard_size)) {
     return fail("HOST_CPU_OOM");
   }
-  memcpy(input.data, b.positions, b.count * 12);
+  memcpy(input.data, b.data, image ? bytes : b.count * 12);
   if (b.values) {
     memcpy(static_cast<char *>(input.data) + b.count * 12, b.values, b.count * 4);
   }
-  memcpy(static_cast<char *>(input.data) + bytes, b.selection, b.count);
+  if (!image) {
+    memcpy(static_cast<char *>(input.data) + bytes, b.selection, b.count);
+  }
   memset(static_cast<uint8_t *>(output.data) + bytes, 0xa5, guard_size);
   memset(output.data, 0xff, bytes); /* Unwritten floats fail finite validation. */
   Task task{};
@@ -422,6 +456,10 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
     std::lock_guard guard(p->diagnostics);
     task.header.request = ++p->info.requests;
     p->info.bytes = input_bytes + bytes;
+    p->info.shape = image ? (b.single_color ? "Single" : "Image") : "Mesh Point";
+    p->info.width = b.width;
+    p->info.height = b.height;
+    p->info.gpu_staging = b.gpu_staging;
     p->info.message = b.effect + " RUNNING";
   }
   if (!p->child) {
@@ -442,14 +480,16 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
       return fail(err.empty() ? "BAD_HELLO" : err);
     }
   }
-  task.header.opcode = Execute;
+  task.header.opcode = image ? ColorBatch : Execute;
+  task.header.reserved = b.width;
+  task.reserved = b.height;
   task.input = p->child->grant(input, FILE_MAP_READ);
   task.output = p->child->grant(output, FILE_MAP_WRITE);
   if (!task.input || !task.output) {
     return fail("MAPPING_FAILED");
   }
   task.count = b.count;
-  task.column = b.values != nullptr;
+  task.column = image ? b.single_color : b.values != nullptr;
   task.source_size = uint32_t(b.source.size());
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
@@ -459,9 +499,10 @@ std::string run(const Module &p, const Batch &b, Candidate &out)
   if (!err.empty()) {
     return fail(err);
   }
+  const uint32_t format = image ? (b.single_color ? SingleRGBA : ImageRGBA) : PointColumns;
   if (!valid_range(reply.offset, reply.count, reply.stride, bytes) || reply.offset ||
       reply.bytes != bytes || reply.count != b.count || reply.stride != stride ||
-      reply.format != 1 || reply.access != 2)
+      reply.format != format || reply.access != 2)
   {
     return fail("BAD_OUTPUT_LAYOUT");
   }
@@ -535,7 +576,9 @@ static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTre
     return;
   }
   tree.ensure_topology_cache();
-  flags.external |= !tree.nodes_by_type("GeometryNodeQXExternal"_ustr).is_empty();
+  const auto bridge = tree.type == NTREE_COMPOSIT ? "CompositorNodeQXExternal"_ustr :
+                                                   "GeometryNodeQXExternal"_ustr;
+  flags.external |= !tree.nodes_by_type(bridge).is_empty();
   flags.stateful |= !tree.nodes_by_type("GeometryNodeSimulationOutput"_ustr).is_empty();
   for (const bNode *node : tree.group_nodes()) {
     if (node->id) {

@@ -1448,6 +1448,10 @@ static void do_render_compositor(Render *re)
                                                             &compositor_render_context,
                                                             needed_side_effects_outputs,
                                                             false));
+          if (compositor_render_context.evaluation_failed) {
+            G.is_break = true;
+            break;
+          }
         }
         compositor_render_context.save_file_outputs(re->pipeline_scene_eval);
         if (BKE_reports_contain(re->reports, RPT_ERROR)) {

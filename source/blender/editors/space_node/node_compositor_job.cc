@@ -147,6 +147,9 @@ static void compositor_job_start(void *compositor_job_data, wmJobWorkerStatus *w
       }
       input_data.view_name = scene_render_view.name;
       RE_compositor_execute(input_data);
+      if (render_context.evaluation_failed) {
+        break;
+      }
     }
   }
   if (compositor_job->manual && !G.is_break) {
