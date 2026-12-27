@@ -326,7 +326,7 @@ def _node_extension(module_name):
         return False
     import os
     directory = _extension_repos_module_to_directory_map().get(repo)
-    return bool(directory and _bpy.qcycles_nodes._is_package(os.path.join(directory, ident)))
+    return bool(directory and _bpy.qcycles_nodes._package_descriptor(os.path.join(directory, ident)) is not None)
 
 
 @_bpy.app.handlers.persistent

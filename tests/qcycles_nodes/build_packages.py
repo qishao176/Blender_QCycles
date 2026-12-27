@@ -17,6 +17,8 @@ def register():
     api = getattr(bpy, "qcycles_nodes", None)
     if getattr(api, "PROTOCOL", None) != 1 or not hasattr(api, "register_node_module"):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles Node protocol 1 required")
+    if "node_trust_v1" in api.FEATURES and not api.is_trusted():
+        raise RuntimeError("NODE_EXTENSIONS_DISABLED")
     if NEEDS_PREVIEW and "mesh_preview_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: mesh preview unavailable")
     if NEEDS_PRIVATE and "private_bundle_v1" not in getattr(api, "FEATURES", ()):
@@ -120,11 +122,18 @@ def schema_nodes(private=False, faults=False):
 
 
 def build(ident, names, flags, *, extra=()):
+    tagline = {
+        "qx_wrangle": "Run text programs on mesh points, faces, corners and detail attributes",
+        "qx_image": "Adjust gain, invert RGB and mark pixels in the compositor",
+        "qx_layers": "Composite two images using depth, motion and a mask",
+        "qx_schema": "Combine mesh attributes and image planes using native sockets",
+        "qx_private": "Share transient sample data between nodes in one package",
+    }.get(ident, "Isolated native nodes for QCycles")
     manifest = f'''schema_version = "1.0.0"
 id = "{ident}"
 version = "{version}"
 name = "QCycles {ident}"
-tagline = "Isolated native nodes for QCycles"
+tagline = "{tagline}"
 maintainer = "QCycles"
 type = "add-on"
 blender_version_min = "5.3.0"
@@ -196,7 +205,15 @@ platforms = ["windows-x64"]
     if ident == "qx_demo":
         spec.update(timeout_ms=0)
     if ident in labels_zh:
-        spec["translations"] = {"zh_HANS": labels_zh[ident]}
+        description = {
+            "qx_demo": "网格点偏移和属性过滤示例",
+            "qx_wrangle": "在点、面、面角和整体域上运行属性程序",
+            "qx_image": "调整增益、反转颜色和标记像素",
+            "qx_layers": "用深度、运动和遮罩合成两张图像",
+            "qx_schema": "用原生插槽组合网格属性与图像通道",
+            "qx_private": "在同包节点间共享临时采样数据",
+        }[ident]
+        spec["translations"] = {"zh_HANS": {**labels_zh[ident], tagline: description}}
     exe = out / (ident + ".exe")
     subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/MT", "/W4",
                     "/I" + str(root / "source/blender/nodes"), *flags,

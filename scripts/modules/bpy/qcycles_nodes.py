@@ -37,15 +37,15 @@ def _label(value):
             and 0 < len(value.encode()) < 64)
 
 
-def _package_name(root, ident):
+def _package_info(root, ident):
     import tomllib
     path = root / "blender_manifest.toml"
     if path.is_file() and path.resolve().parent == root and path.stat().st_size <= 65536:
         with path.open("rb") as manifest:
-            name = tomllib.load(manifest).get("name")
-            if _label(name):
-                return name
-    return ident
+            info = tomllib.load(manifest)
+            name = info.get("name")
+            return name if _label(name) else ident, info.get("tagline")
+    return ident, None
 
 
 def _check(ok, detail):
@@ -88,11 +88,13 @@ def _schedule_update():
         bpy.app.timers.register(_invalidate)
 
 
-def _translations(data, key):
+def _translations(data, key, tagline):
     """Only translate this package's existing display strings, never menu paths or host text."""
     catalog = data.pop("translations", {})
     _check(isinstance(catalog, dict), "translations")
     labels = {data["menu_label"]}
+    if isinstance(tagline, str) and tagline:
+        labels.add(tagline)
     for node in data["nodes"]:
         labels.update(node["submenu"])
         labels.add(node["label"])
@@ -207,20 +209,36 @@ def is_trusted():
     return bpy.context.preferences.extensions.use_node_extensions
 
 
-def _is_package(directory):
+def _package_descriptor(directory):
     """Identify the SDK descriptor without importing the package."""
     path = Path(directory) / "nodes.json"
     try:
         if not path.is_file():
-            return False
+            return None
         size = path.stat().st_size
         if path.is_symlink() or size > _policy("MANIFEST_KIB", 1024) * 1024:
-            return True  # Do not import a package with an unreadable descriptor.
+            return {}  # Do not import a package with an unreadable descriptor.
         with path.open("rb") as stream:
             data = json.loads(stream.read(size + 1))
-        return isinstance(data, dict) and {"worker", "protocol", "nodes"} <= data.keys()
+        return data if isinstance(data, dict) and {"worker", "protocol", "nodes"} <= data.keys() else None
     except (OSError, ValueError, RecursionError):
-        return True
+        return {}
+
+
+def _panel_labels(directory, info):
+    # Cache only plain labels. A suspended package cannot register translations.
+    data = _package_descriptor(directory)
+    if data is None:
+        return None
+    labels = {}
+    menu = data.get("menu_label", info["name"])
+    catalog = data.get("translations")
+    if _label(menu) and isinstance(catalog, dict):
+        for language, entries in catalog.items():
+            if isinstance(entries, dict):
+                labels[language] = {key: entries[key] for key in (menu, info["description"])
+                                    if _label(entries.get(key))}
+    return menu if _label(menu) else info["name"], labels
 
 
 def _sync_trust():
@@ -243,14 +261,23 @@ def _suspend():
 def _installed():
     """Use the same non-executable manifest cache as Preferences > Add-ons."""
     import addon_utils
+    import bpy
+    language = bpy.app.translations.locale if bpy.context.preferences.view.use_translate_interface else None
     for mod in addon_utils.modules(refresh=False):
         name = mod.__name__
         if not addon_utils.check_extension(name):
             continue
         if not hasattr(mod, "_qx_nodes"):
-            mod._qx_nodes = _is_package(Path(mod.__file__).parent)
-        if mod._qx_nodes or name in _modules:
-            yield name, addon_utils.module_bl_info(mod), _modules.get(name)
+            mod._qx_nodes = _panel_labels(Path(mod.__file__).parent, addon_utils.module_bl_info(mod))
+        if mod._qx_nodes is None and name not in _modules:
+            continue
+        info = addon_utils.module_bl_info(mod).copy()
+        if mod._qx_nodes:
+            title, labels = mod._qx_nodes
+            entries = labels.get(language, {})
+            info["name"] = entries.get(title, info["name"])
+            info["description"] = entries.get(info["description"], info["description"])
+        yield name, info, _modules.get(name)
 
 
 def register_node_module(owner, filename):
@@ -291,7 +318,8 @@ def register_node_module(owner, filename):
     _check(type(timeout) is int and 0 <= timeout <= 0x7fffffff, "invalid timeout_ms")
     _check(type(data["budget_mb"]) is int and 1 <= data["budget_mb"] <= 0x7fffffff, "limits")
     _check(isinstance(data["nodes"], list) and data["nodes"], "nodes")
-    data.setdefault("menu_label", _package_name(root, ident))
+    name, tagline = _package_info(root, ident)
+    data.setdefault("menu_label", name)
     _check(_label(data["menu_label"]), "package menu label")
     effects = {}
     for node in data["nodes"]:
@@ -319,7 +347,7 @@ def register_node_module(owner, filename):
         effects[node["id"]] = (kind, _COMPUTE.get(node.get("compute"), 0),
                               node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate", code)
     key = ident + "@" + data["version"]
-    messages = _translations(data, key)
+    messages = _translations(data, key, tagline)
     import bpy
     registered = False
     _check(_bpy._qx_install(key, str(exe), str(dep), [(k, *v) for k, v in effects.items()],
