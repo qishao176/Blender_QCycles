@@ -63,6 +63,8 @@
 #  include "BPy_Freestyle.h"
 #endif
 
+#include "NOD_qx.hh"
+
 namespace blender {
 
 PyObject *bpy_package_py = nullptr;
@@ -677,7 +679,65 @@ static PyObject *bpy_wm_capabilities(PyObject *self)
 #  endif
 #endif
 
+static PyObject *qx_install(PyObject *, PyObject *args)
+{
+  const char *key, *path, *deps;
+  PyObject *items;
+  int timeout, budget;
+  if (!PyArg_ParseTuple(args, "sssO!ii", &key, &path, &deps, &PyList_Type, &items, &timeout, &budget)) {
+    return nullptr;
+  }
+  std::vector<nodes::qx::Effect> effects;
+  for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items); ++i) {
+    const char *id;
+    int program;
+    PyObject *item = PyList_GET_ITEM(items, i);
+    if (!PyTuple_Check(item) || !PyArg_ParseTuple(item, "si", &id, &program)) {
+      PyErr_SetString(PyExc_TypeError, "Expected (effect, program)");
+      return nullptr;
+    }
+    effects.push_back({id, bool(program)});
+  }
+  return PyBool_FromLong(nodes::qx::install(key, path, deps, std::move(effects), timeout, budget));
+}
+
+static PyObject *qx_remove(PyObject *, PyObject *arg)
+{
+  const char *key = PyUnicode_AsUTF8(arg);
+  if (!key) {
+    return nullptr;
+  }
+  nodes::qx::remove(key);
+  Py_RETURN_NONE;
+}
+
+static PyObject *qx_cancel(PyObject *, PyObject *arg)
+{
+  const char *key = PyUnicode_AsUTF8(arg);
+  if (!key) {
+    return nullptr;
+  }
+  nodes::qx::cancel(key);
+  Py_RETURN_NONE;
+}
+
+static PyObject *qx_status(PyObject *, PyObject *arg)
+{
+  const char *key = PyUnicode_AsUTF8(arg);
+  if (!key) {
+    return nullptr;
+  }
+  const auto s = nodes::qx::status(key);
+  return Py_BuildValue("{sK,sK,sK,sK,sK,ss}", "pid", s.pid, "generation", s.generation,
+                       "requests", s.requests, "bytes", s.bytes, "compilations", s.compilations,
+                       "message", s.message.c_str());
+}
+
 static PyMethodDef bpy_methods[] = {
+    {"_qx_install", qx_install, METH_VARARGS, nullptr},
+    {"_qx_remove", qx_remove, METH_O, nullptr},
+    {"_qx_status", qx_status, METH_O, nullptr},
+    {"_qx_cancel", qx_cancel, METH_O, nullptr},
     {"script_paths",
      reinterpret_cast<PyCFunction>(bpy_script_paths),
      METH_NOARGS,

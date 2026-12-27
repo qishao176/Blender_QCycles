@@ -34,6 +34,7 @@
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_text.h"
+#include "DEG_depsgraph.hh"
 
 #include "BLO_read_write.hh"
 
@@ -720,6 +721,9 @@ int txt_get_span(const TextLine *from, const TextLine *to)
 
 static void txt_make_dirty(Text *text)
 {
+  if (text->id.us > 0) {
+    DEG_id_tag_update(&text->id, ID_RECALC_SYNC_TO_EVAL);
+  }
   text->flags |= TXT_ISDIRTY;
 #ifdef WITH_PYTHON
   if (text->compiled) {

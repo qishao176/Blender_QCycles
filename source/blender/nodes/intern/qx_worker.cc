@@ -1,0 +1,512 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "BKE_node_runtime.hh"
+#include "BLI_string_ref.hh"
+#include "DNA_node_types.h"
+#include "NOD_qx.hh"
+#include "BLI_listbase_iterator.hh"
+#include "QX_wire.hh"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <new>
+#include <set>
+
+#ifdef _WIN32
+#  include <windows.h>
+#endif
+
+namespace blender::nodes::qx {
+using namespace qx_wire;
+using Clock = std::chrono::steady_clock;
+
+#ifdef _WIN32
+struct Handle {
+  HANDLE h = nullptr;
+  Handle() = default;
+  Handle(const Handle &) = delete;
+  void reset(HANDLE value = nullptr)
+  {
+    if (h) {
+      CloseHandle(h);
+    }
+    h = value;
+  }
+  ~Handle()
+  {
+    reset();
+  }
+};
+
+struct Region {
+  Handle handle;
+  void *data = nullptr;
+  void close()
+  {
+    if (data) {
+      UnmapViewOfFile(data);
+      data = nullptr;
+    }
+    handle.reset();
+  }
+  bool create(DWORD bytes)
+  {
+    handle.reset(
+        CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bytes, nullptr));
+    return handle.h && (data = MapViewOfFile(handle.h, FILE_MAP_WRITE, 0, 0, bytes));
+  }
+  ~Region()
+  {
+    close();
+  }
+};
+
+static std::wstring wide(const std::string &value)
+{
+  const int size = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1, nullptr, 0);
+  if (!size) {
+    return {};
+  }
+  std::wstring result(size, 0);
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1, result.data(), size);
+  result.pop_back();
+  return result;
+}
+struct Child {
+  Handle job, process, ready, done;
+  Region request, response;
+  uint64_t generation = 0;
+  uint32_t pid = 0;
+  ~Child()
+  {
+    job.reset();
+    if (process.h) {
+      WaitForSingleObject(process.h, 250);
+    }
+  }
+  bool launch(const std::string &path, const std::string &dependency)
+  {
+    job.reset(CreateJobObjectW(nullptr, nullptr));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                                              JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+                                              JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.ProcessMemoryLimit = 512u << 20;
+    ready.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    done.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    if (!job.h ||
+        !SetInformationJobObject(
+            job.h, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
+        !request.create(sizeof(Task)) || !response.create(sizeof(Reply)) || !ready.h || !done.h)
+    {
+      return false;
+    }
+    const std::wstring exe = wide(path);
+    std::wstring command = L"\"" + exe + L"\"";
+    Handle inherited[4];
+    HANDLE source[] = {request.handle.h, response.handle.h, ready.h, done.h};
+    DWORD rights[] = {FILE_MAP_READ, FILE_MAP_WRITE, SYNCHRONIZE, EVENT_MODIFY_STATE};
+    HANDLE list[4];
+    for (int i = 0; i < 4; i++) {
+      if (!DuplicateHandle(GetCurrentProcess(),
+                           source[i],
+                           GetCurrentProcess(),
+                           &inherited[i].h,
+                           rights[i],
+                           TRUE,
+                           0))
+      {
+        return false;
+      }
+      list[i] = inherited[i].h;
+      command += L" " + std::to_wstring(uintptr_t(list[i]));
+    }
+    if (!dependency.empty()) {
+      command += L" \"" + wide(dependency) + L"\"";
+    }
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::unique_ptr<unsigned char[]> storage(new (std::nothrow) unsigned char[size]);
+    STARTUPINFOEXW info{};
+    info.StartupInfo.cb = sizeof(info);
+    info.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.get());
+    if (!storage || !InitializeProcThreadAttributeList(info.lpAttributeList, 1, 0, &size)) {
+      return false;
+    }
+    PROCESS_INFORMATION pi{};
+    const bool spawned = UpdateProcThreadAttribute(info.lpAttributeList,
+                                                   0,
+                                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                                   list,
+                                                   sizeof(list),
+                                                   nullptr,
+                                                   nullptr) &&
+                         CreateProcessW(exe.c_str(),
+                                        command.data(),
+                                        nullptr,
+                                        nullptr,
+                                        TRUE,
+                                        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
+                                            CREATE_NO_WINDOW,
+                                        nullptr,
+                                        exe.substr(0, exe.find_last_of(L"\\/")).c_str(),
+                                        &info.StartupInfo,
+                                        &pi);
+    DeleteProcThreadAttributeList(info.lpAttributeList);
+    if (!spawned) {
+      return false;
+    }
+    process.reset(pi.hProcess);
+    Handle thread;
+    thread.reset(pi.hThread);
+    if (!AssignProcessToJobObject(job.h, process.h) || ResumeThread(thread.h) == DWORD(-1)) {
+      TerminateProcess(process.h, 1);
+      return false;
+    }
+    pid = pi.dwProcessId;
+    return true;
+  }
+  uint64_t grant(const Region &region, DWORD rights)
+  {
+    HANDLE handle = nullptr;
+    return DuplicateHandle(
+               GetCurrentProcess(), region.handle.h, process.h, &handle, rights, FALSE, 0) ?
+               uint64_t(uintptr_t(handle)) :
+               0;
+  }
+};
+#endif
+
+struct Package {
+  std::string key, exe, dependency;
+  std::vector<Effect> effects;
+  int timeout;
+  uint64_t budget;
+  std::atomic<uint64_t> epoch{1};
+  std::atomic<bool> retired{false};
+  std::timed_mutex lane;
+  std::mutex diagnostics;
+  Status info;
+#ifdef _WIN32
+  std::unique_ptr<Child> child;
+#endif
+};
+static std::mutex registry_lock;
+static std::map<std::string, Module> registry;
+static std::atomic<uint64_t> generations{0};
+
+static Module find_module(const std::string &key)
+{
+  std::lock_guard lock(registry_lock);
+  const auto it = registry.find(key);
+  return it == registry.end() ? nullptr : it->second;
+}
+
+bool install(std::string key,
+             std::string executable,
+             std::string dependency,
+             std::vector<Effect> effects,
+             int timeout_ms,
+             int budget_mb)
+{
+#ifndef _WIN32
+  return false;
+#else
+  if (key.empty() || key.size() >= 64 || wide(executable).empty() || timeout_ms < 100 ||
+      timeout_ms > 5000 || budget_mb < 1 || budget_mb > 256 || effects.empty() ||
+      effects.size() > 64)
+  {
+    return false;
+  }
+  for (const Effect &effect : effects) {
+    if (effect.id.empty() || effect.id.size() >= 64) {
+      return false;
+    }
+  }
+  auto p = std::make_shared<Package>();
+  p->key = key;
+  p->exe = std::move(executable);
+  p->dependency = std::move(dependency);
+  p->effects = std::move(effects);
+  p->timeout = timeout_ms;
+  p->budget = uint64_t(budget_mb) << 20;
+  std::lock_guard lock(registry_lock);
+  return registry.emplace(key, p).second;
+#endif
+}
+
+void remove(const std::string &key)
+{
+  Module p;
+  {
+    std::lock_guard lock(registry_lock);
+    auto it = registry.find(key);
+    if (it == registry.end()) {
+      return;
+    }
+    p = it->second;
+    p->retired = true;
+    ++p->epoch;
+    registry.erase(it);
+  }
+#ifdef _WIN32
+  std::lock_guard lock(p->lane);
+  p->child.reset();
+#endif
+}
+void cancel(const std::string &key)
+{
+  if (auto p = find_module(key)) {
+    ++p->epoch;
+  }
+}
+Status status(const std::string &key)
+{
+  if (auto p = find_module(key)) {
+    std::lock_guard lock(p->diagnostics);
+    return p->info;
+  }
+  return {};
+}
+Module lookup(const std::string &key, const std::string &effect, bool &program)
+{
+  if (auto p = find_module(key)) {
+    for (const Effect &e : p->effects) {
+      if (e.id == effect) {
+        program = e.program;
+        return p;
+      }
+    }
+  }
+  return nullptr;
+}
+bool current(const Module &module, uint64_t epoch)
+{
+  return !module->retired && module->epoch == epoch;
+}
+
+#ifdef _WIN32
+static std::string exchange_task(
+    const Module &p, Task &task, Reply &reply, uint64_t epoch, Clock::time_point end)
+{
+  Child &c = *p->child;
+  task.header.generation = c.generation;
+  memcpy(task.package, p->key.c_str(), p->key.size() + 1);
+  memcpy(c.request.data, &task, sizeof(task));
+  memset(c.response.data, 0, sizeof(reply));
+  if (!SetEvent(c.ready.h)) {
+    return "SIGNAL_FAILED";
+  }
+  HANDLE waits[] = {c.process.h, c.done.h};
+  while (true) {
+    if (!current(p, epoch)) {
+      return "CANCELLED";
+    }
+    if (Clock::now() >= end) {
+      return "TIMEOUT";
+    }
+    const DWORD state = WaitForMultipleObjects(2, waits, FALSE, 10);
+    if (state == WAIT_TIMEOUT) {
+      continue;
+    }
+    if (state != WAIT_OBJECT_0 + 1) {
+      DWORD code = 0;
+      GetExitCodeProcess(c.process.h, &code);
+      return "WORKER_EXIT " + std::to_string(code);
+    }
+    break;
+  }
+  memcpy(&reply, c.response.data, sizeof(reply));
+  if (!current(p, epoch)) {
+    return "CANCELLED";
+  }
+  if (Clock::now() >= end) {
+    return "TIMEOUT";
+  }
+  if (memcmp(&task.header, &reply.header, sizeof(Header)) ||
+      memcmp(task.package, reply.package, sizeof(task.package)))
+  {
+    return "BAD_HEADER_OR_GENERATION";
+  }
+  switch (reply.status) {
+    case Ok:
+      return {};
+    case CpuOom:
+      return "CPU_OOM";
+    case GpuOom:
+      return "GPU_OOM";
+    case InvalidProgram:
+      return "INVALID_PROGRAM";
+    case Unsupported:
+      return "UNSUPPORTED";
+    case ComputationFailed:
+      return "COMPUTATION_FAILED";
+    default:
+      return "BAD_STATUS";
+  }
+}
+#endif
+
+std::string run(const Module &p, const Batch &b, Candidate &out)
+{
+#ifndef _WIN32
+  return "UNSUPPORTED_PLATFORM";
+#else
+  const auto end = Clock::now() + std::chrono::milliseconds(p->timeout);
+  const uint64_t epoch = p->epoch;
+  std::unique_lock lock(p->lane, std::defer_lock);
+  while (!lock.try_lock_for(std::chrono::milliseconds(10))) {
+    if (!current(p, epoch)) {
+      return "CANCELLED";
+    }
+    if (Clock::now() >= end) {
+      return "QUEUE_TIMEOUT";
+    }
+  }
+  if (!current(p, epoch)) {
+    return "CANCELLED";
+  }
+  auto fail = [&](std::string reason) {
+    p->child.reset();
+    std::lock_guard guard(p->diagnostics);
+    p->info.pid = 0;
+    p->info.message = b.effect + " " + reason;
+    return reason;
+  };
+  const uint32_t stride = b.values ? 16 : 12;
+  if (!b.count || b.count > max_points || b.count > p->budget / (3 * stride + 1) ||
+      b.source.size() > max_program || b.effect.size() >= 64 || b.attribute.size() >= 64)
+  {
+    return fail("BUDGET_EXCEEDED");
+  }
+  const DWORD bytes = DWORD(b.count * stride);
+  const DWORD input_bytes = bytes + DWORD(b.count);
+  Region input, output;
+  out.data.reset(new (std::nothrow) float[bytes / 4]);
+  if (!out.data || !input.create(input_bytes) || !output.create(bytes)) {
+    return fail("HOST_CPU_OOM");
+  }
+  memcpy(input.data, b.positions, b.count * 12);
+  if (b.values) {
+    memcpy(static_cast<char *>(input.data) + b.count * 12, b.values, b.count * 4);
+  }
+  memcpy(static_cast<char *>(input.data) + bytes, b.selection, b.count);
+  memset(output.data, 0xff, bytes); /* Unwritten floats fail finite validation. */
+  Task task{};
+  Reply reply{};
+  task.header = {magic, version, Hello, 0, 0, 0};
+  {
+    std::lock_guard guard(p->diagnostics);
+    task.header.request = ++p->info.requests;
+    p->info.bytes = input_bytes + bytes;
+    p->info.message = b.effect + " RUNNING";
+  }
+  if (!p->child) {
+    p->child = std::make_unique<Child>();
+    if (!p->child->launch(p->exe, p->dependency)) {
+      return fail("LAUNCH_FAILED");
+    }
+    p->child->generation = ++generations;
+    {
+      std::lock_guard guard(p->diagnostics);
+      p->info.pid = p->child->pid;
+      p->info.generation = p->child->generation;
+    }
+    const std::string err = exchange_task(p, task, reply, epoch, end);
+    if (!err.empty() || reply.bytes || reply.count || reply.offset || reply.stride ||
+        reply.format || reply.access)
+    {
+      return fail(err.empty() ? "BAD_HELLO" : err);
+    }
+  }
+  task.header.opcode = Execute;
+  task.input = p->child->grant(input, FILE_MAP_READ);
+  task.output = p->child->grant(output, FILE_MAP_WRITE);
+  if (!task.input || !task.output) {
+    return fail("MAPPING_FAILED");
+  }
+  task.count = b.count;
+  task.column = b.values != nullptr;
+  task.source_size = uint32_t(b.source.size());
+  memcpy(task.source, b.source.data(), b.source.size());
+  memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
+  memcpy(task.attribute, b.attribute.c_str(), b.attribute.size() + 1);
+  memcpy(task.offset, b.offset, sizeof(task.offset));
+  const std::string err = exchange_task(p, task, reply, epoch, end);
+  if (!err.empty()) {
+    return fail(err);
+  }
+  if (!valid_range(reply.offset, reply.count, reply.stride, bytes) || reply.offset ||
+      reply.bytes != bytes || reply.count != b.count || reply.stride != stride ||
+      reply.format != 1 || reply.access != 2)
+  {
+    return fail("BAD_OUTPUT_LAYOUT");
+  }
+  memcpy(out.data.get(), output.data, bytes);
+  for (size_t i = 0; i < bytes / 4; i++) {
+    if (!std::isfinite(out.data[i])) {
+      return fail("NON_FINITE");
+    }
+  }
+  if (!current(p, epoch)) {
+    return fail("CANCELLED");
+  }
+  out.epoch = epoch;
+  std::lock_guard guard(p->diagnostics);
+  p->info.compilations = reply.compilations;
+  p->info.message = b.effect + " OK";
+  return {};
+#endif
+}
+
+static std::mutex evaluations_lock;
+static std::map<const void *, Evaluation *> evaluations;
+Evaluation::Evaluation(const void *call) : call_(call)
+{
+  if (call_) {
+    std::lock_guard lock(evaluations_lock);
+    evaluations.emplace(call_, this);
+  }
+}
+Evaluation::~Evaluation()
+{
+  if (call_) {
+    std::lock_guard lock(evaluations_lock);
+    evaluations.erase(call_);
+  }
+}
+Evaluation *Evaluation::get(const void *call)
+{
+  std::lock_guard lock(evaluations_lock);
+  auto it = evaluations.find(call);
+  return it == evaluations.end() ? nullptr : it->second;
+}
+
+static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTree *> &visited)
+{
+  if (!visited.insert(&tree).second) {
+    return;
+  }
+  for (const bNode &node : tree.nodes) {
+    const StringRef name(node.idname);
+    flags.external |= name == "GeometryNodeQXExternal";
+    flags.stateful |= name == "GeometryNodeBake" || name == "GeometryNodeSimulationOutput";
+    if (node.is_group() && node.id) {
+      inspect(*reinterpret_cast<const bNodeTree *>(node.id), flags, visited);
+    }
+  }
+}
+Usage usage(const bNodeTree &tree)
+{
+  Usage flags;
+  std::set<const bNodeTree *> visited;
+  inspect(tree, flags, visited);
+  return flags;
+}
+}  // namespace blender::nodes::qx

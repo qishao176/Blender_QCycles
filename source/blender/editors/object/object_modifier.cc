@@ -82,6 +82,7 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "NOD_geometry_nodes_srna.hh"
+#include "NOD_qx.hh"
 #include "RNA_access.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
@@ -1264,6 +1265,13 @@ bool modifier_apply(Main *bmain,
                     bool keep_modifier,
                     const bool do_all_keyframes)
 {
+  if (md->type == eModifierType_Nodes) {
+    const auto *tree = reinterpret_cast<const NodesModifierData *>(md)->node_group;
+    if (tree && nodes::qx::usage(*tree).external) {
+      BKE_report(reports, RPT_ERROR, "Applying QCycles extension modifiers is unavailable");
+      return false;
+    }
+  }
   if (BKE_object_is_in_editmode(ob)) {
     BKE_report(reports, RPT_ERROR, "Modifiers cannot be applied in edit mode");
     return false;

@@ -91,6 +91,7 @@
 #include "NOD_geometry_nodes_gizmos.hh"
 #include "NOD_geometry_nodes_lazy_function.hh"
 #include "NOD_geometry_nodes_srna.hh"
+#include "NOD_qx.hh"
 #include "NOD_node_declaration.hh"
 #include "NOD_socket_usage_inference.hh"
 
@@ -1738,6 +1739,12 @@ static void modifyGeometry(ModifierData *md,
 
   const bNodeTree &tree = *nmd->node_group;
 
+  const auto usage = nodes::qx::usage(tree);
+  if (usage.external && usage.stateful) {
+    BKE_modifier_set_error(ctx->object, md, "QCycles extensions cannot run with simulation or bake");
+    return;
+  }
+
   tree.ensure_topology_cache();
   const bNode *output_node = tree.group_output_node();
   if (output_node == nullptr) {
@@ -1809,8 +1816,21 @@ static void modifyGeometry(ModifierData *md,
   PointerRNA md_ptr = RNA_pointer_create_discrete(&ctx->object->id, RNA_NodesModifier, md);
   PointerRNA properties_ptr = RNA_pointer_get(&md_ptr, "properties");
 
+  nodes::qx::Evaluation evaluation(usage.external ? &call_data : nullptr);
+  bke::GeometrySet original;
+  if (usage.external) {
+    original = geometry_set;
+  }
   geometry_set = nodes::execute_geometry_nodes_on_geometry(
       tree, properties_ptr, modifier_compute_context, call_data, std::move(geometry_set));
+  if (evaluation.failed) {
+    geometry_set = std::move(original);
+    BKE_modifier_set_error(ctx->object, md, "QCycles extension failed, modifier rolled back");
+    if (logging_enabled(ctx)) {
+      nmd_orig->runtime->eval_log = std::move(eval_log);
+    }
+    return;
+  }
 
   if (logging_enabled(ctx)) {
     nmd_orig->runtime->eval_log = std::move(eval_log);

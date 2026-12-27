@@ -2467,6 +2467,20 @@ class AddOnPanel:
     bl_context = "addons"
 
 
+class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
+    bl_label = "QCycles Node Extensions"
+
+    def draw(self, _context):
+        packages = bpy.qcycles_nodes.packages()
+        if not packages:
+            self.layout.label(text="Enable a QCycles extension in Add-ons")
+        for package in packages:
+            box = self.layout.box()
+            info = bpy.qcycles_nodes.status(package["key"])
+            box.label(text=package["key"] + "   PID " + str(info["pid"]), translate=False)
+            box.label(text=", ".join(n["label"] for n in package["nodes"]), translate=False)
+            box.label(text="Dependencies " + str(package["dependencies"]), translate=False)
+            box.label(text=info["message"] or "Idle", translate=False)
 class USERPREF_PT_addons(AddOnPanel, Panel):
     bl_label = "Add-ons"
     bl_options = {'HIDE_HEADER'}
@@ -3106,6 +3120,7 @@ class USERPREF_PT_experimental_tweaks(ExperimentalPanel, Panel):
 # Order of registration defines order in UI,
 # so dynamically generated classes are "injected" in the intended order.
 classes = (
+    USERPREF_PT_qcycles_nodes,
     USERPREF_PT_theme_user_interface,
     *ThemeGenericClassGenerator.generate_panel_classes_for_wcols(),
     USERPREF_HT_header,

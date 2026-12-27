@@ -423,6 +423,42 @@ class NODE_MT_lpe_tools(node_add_menu.AddNodeMenu):
         draw_lpe_nodes(self, self.layout, 'TOOLS')
 
 
+class NODE_OT_qcycles_add(bpy.types.Operator):
+    bl_idname = "node.qcycles_add"
+    bl_label = "Add QCycles Node"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    package: bpy.props.StringProperty()
+    effect: bpy.props.StringProperty()
+
+    def execute(self, context):
+        space = context.space_data
+        tree = space.edit_tree
+        if not tree or not tree.is_editable:
+            return {'CANCELLED'}
+        node = bpy.qcycles_nodes.new(tree, self.package, self.effect)
+        for other in tree.nodes:
+            other.select = other == node
+        node.location = space.cursor_location
+        tree.nodes.active = node
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        context.space_data.cursor_location_from_region(event.mouse_region_x, event.mouse_region_y)
+        result = self.execute(context)
+        if result == {'FINISHED'}:
+            bpy.ops.node.translate_attach_remove_on_cancel('INVOKE_DEFAULT')
+        return result
+
+
+class NODE_MT_qcycles(Menu):
+    bl_label = "QCycles Extensions"
+
+    def draw(self, _context):
+        for package in bpy.qcycles_nodes.packages():
+            for node in package["nodes"]:
+                op = self.layout.operator("node.qcycles_add", text=node["label"], translate=False)
+                op.package, op.effect = package["key"], node["id"]
 class NODE_MT_add(node_add_menu.AddNodeMenu):
     bl_space_type = 'NODE_EDITOR'
     bl_label = "Add"
@@ -444,6 +480,8 @@ class NODE_MT_add(node_add_menu.AddNodeMenu):
         snode = context.space_data
         if snode.tree_type == 'GeometryNodeTree':
             layout.menu_contents("NODE_MT_geometry_node_add_all")
+            if bpy.qcycles_nodes.packages():
+                layout.menu("NODE_MT_qcycles")
         elif snode.tree_type == 'CompositorNodeTree':
             layout.menu_contents("NODE_MT_compositor_node_add_all")
         elif snode.tree_type == 'ShaderNodeTree':
@@ -1367,6 +1405,8 @@ class NODE_AST_compositor(bpy.types.AssetShelf):
 
 
 classes = (
+    NODE_OT_qcycles_add,
+    NODE_MT_qcycles,
     NODE_HT_header,
     NODE_MT_lpe_input,
     NODE_MT_lpe_output,
