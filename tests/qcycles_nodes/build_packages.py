@@ -56,6 +56,14 @@ platforms = ["windows-x64"]
         spec["nodes"][3].update(compute="prefer_gpu", label="GPU Gain")
         spec["nodes"][1]["label"] = "Invert RGB"
         spec["nodes"][1]["submenu"] = ["Channels", "RGB"]
+    if ident in {"qx_layers", "qx_layers_fault"}:
+        if ident == "qx_layers":
+            spec.update(menu_label="QCycles Layers", budget_mb=512, timeout_ms=4000)
+        else:
+            spec.update(menu_label="QCycles Layers Faults", budget_mb=1)
+        for node in spec["nodes"]:
+            compute = {"layers_strict": "gpu", "layers_prefer": "prefer_gpu"}.get(node["id"], "cpu")
+            node.update(template="layers", compute=compute, gpu_compositor="stage")
     if ident == "qx_wrangle":
         spec["menu_label"] = "QCycles Wrangle"
         spec["nodes"][0]["label"] = "Point Wrangle (Legacy)"
@@ -117,4 +125,8 @@ build("qx_fault", "recover cpu_oom gpu_oom readonly bad_read bad_write hang cras
       "offset size count stride overflow access format malformed status nan wrong_version truncated oversize overrun map_fail".split(), ["/DQX_FAULTS"])
 
 build("qx_image", ["gain", "invert_rgb", "marker", "gpu_gain"], ["/DQX_IMAGE"])
+build("qx_layers", ["depth_mix"], ["/DQX_LAYERS"])
+build("qx_layers_fault", ["layers_" + name for name in
+                          ("shape", "stride", "overflow", "nan", "overrun", "crash", "recover", "strict", "prefer")],
+      ["/DQX_LAYERS_FAULT"])
 build("qx_wrangle", ["point_wrangle"], ["/DQX_WRANGLE"])

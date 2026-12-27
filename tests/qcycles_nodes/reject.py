@@ -7,7 +7,7 @@ out = Path(__file__).resolve().parents[2] / "build" / "qx"
 if not out.is_dir():
     out = Path.cwd() / "build/qx"
 assert not hasattr(bpy, "qcycles_nodes")
-for ident in ("qx_demo", "qx_wrangle", "qx_image"):
+for ident in ("qx_demo", "qx_wrangle", "qx_image", "qx_layers"):
     with zipfile.ZipFile(out / (ident + ".zip")) as z:
         entry = z.read("__init__.py")
     context = {"__name__": ident}

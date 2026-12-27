@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Standalone reference peer. Build fault injection into the test package only. */
 #include "QX_wire.hh"
-#include <cstdlib>
-#include <cstdio>
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <windows.h>
@@ -114,6 +115,144 @@ static void inject(const std::string &effect, Reply &r, const float *input)
 }
 #endif
 
+#if defined(QX_LAYERS) || defined(QX_LAYERS_FAULT)
+static bool accepts_task(uint32_t opcode)
+{
+  return opcode == LayersBatch || opcode == LayersBatchGPU;
+}
+
+#  ifdef QX_LAYERS
+static void depth_mix(
+    const Task &t, Reply &r, const LayersShape &shape, const float *src, float *dst)
+{
+  if (strcmp(t.effect, "depth_mix") != 0) {
+    r.status = Unsupported;
+    return;
+  }
+  for (uint64_t i = 0; i < shape.floats; i++) {
+    if (!std::isfinite(src[i])) {
+      r.status = ComputationFailed;
+      std::snprintf(r.diagnostic,
+                    sizeof(r.diagnostic),
+                    "Non-finite input at float %llu",
+                    static_cast<unsigned long long>(i));
+      return;
+    }
+  }
+  const auto at = [&](unsigned plane, size_t pixel) {
+    return src + shape.offsets[plane] +
+           ((t.column & (1u << plane)) ? 0 : pixel * layer_channels[plane]);
+  };
+  const uint32_t width = t.header.reserved, height = t.reserved;
+  const float black[4]{};
+  for (size_t i = 0; i < t.count; i++) {
+    const float *image = at(0, i);
+    const double mask = *at(2, i);
+    const float value = *at(3, i);
+    const float depth = *at(5, i);
+    const double w = depth <= value ? std::clamp(mask * t.offset[0], 0.0, 1.0) : 0.0;
+    const float *overlay = at(1, 0);
+    if (w > 0.0 && !(t.column & (1u << 1))) {
+      /* Backward sample at destination + displacement. Half ties go toward +infinity.
+       * Check bounds in double before converting even very large offsets to indices. */
+      const float *vector = at(4, i);
+      const double x = std::floor(double(i % width) + vector[0] + 0.5);
+      const double y = std::floor(double(i / width) + vector[1] + 0.5);
+      overlay = x >= 0 && x < width && y >= 0 && y < height ?
+                    at(1, size_t(y) * width + size_t(x)) :
+                    black;
+    }
+    /* Interpolate all four premultiplied channels in double without a float B-A overflow. */
+    for (size_t c = 0; c < 4; c++) {
+      dst[4 * i + c] = float((1.0 - w) * image[c] + w * overlay[c]);
+    }
+  }
+}
+#  else
+static void layers_fault(const Task &t, Reply &r, const float *src, float *dst)
+{
+  /* Establish a well-defined identity result first, including Single Image broadcasts. */
+  if (t.column & 1u) {
+    for (size_t i = 0; i < t.count; i++) {
+      memcpy(dst + 4 * i, src, 4 * sizeof(float));
+    }
+  }
+  else {
+    memcpy(dst, src, r.bytes);
+  }
+  if (strcmp(t.effect, "layers_shape") == 0) {
+    r.format ^= 1u << 8; /* Lie about Image's Single bit, even for a 1x1 texture. */
+  }
+  else if (strcmp(t.effect, "layers_stride") == 0) {
+    r.stride = 0;
+  }
+  else if (strcmp(t.effect, "layers_overflow") == 0) {
+    r.count = UINT64_MAX / 4 + 1;
+  }
+  else if (strcmp(t.effect, "layers_nan") == 0) {
+    memset(dst + 4 * t.count - 1, 0xff, sizeof(float));
+  }
+  else if (strcmp(t.effect, "layers_overrun") == 0) {
+    reinterpret_cast<uint8_t *>(dst)[r.bytes] = 0; /* First byte in the mapped guard. */
+  }
+  else if (strcmp(t.effect, "layers_crash") == 0) {
+    ExitProcess(93);
+  }
+  else if (strcmp(t.effect, "layers_recover") != 0 && strcmp(t.effect, "layers_prefer") != 0) {
+    r.status = Unsupported;
+  }
+}
+#  endif
+
+static void process(const Task &t, Reply &r)
+{
+  const HANDLE in = HANDLE(uintptr_t(t.input)), out = HANDLE(uintptr_t(t.output));
+  const LayersShape shape = layers_shape(t.count, t.column);
+  if (t.header.opcode != LayersBatch || !shape.floats ||
+      uint64_t(t.header.reserved) * t.reserved != t.count || t.source_size ||
+      !std::isfinite(t.offset[0]) || !std::memchr(t.effect, 0, sizeof(t.effect)))
+  {
+    /* Both packages use CPU compute. GPU compositing is staged by the host. */
+    CloseHandle(in);
+    CloseHandle(out);
+    r.status = Unsupported;
+    return;
+  }
+
+  r.count = t.count;
+  r.stride = 4 * sizeof(float);
+  r.bytes = t.count * r.stride;
+  r.format = LayersRGBA | (t.column << 8);
+  r.access = 2;
+  const auto *src = static_cast<const float *>(
+      MapViewOfFile(in, FILE_MAP_READ, 0, 0, shape.floats * sizeof(float)));
+  auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes + guard_size));
+  CloseHandle(in);
+  CloseHandle(out);
+  if (!src || !dst) {
+    r.status = MappingFailed;
+  }
+  else {
+#  ifdef QX_LAYERS
+    depth_mix(t, r, shape, src, dst);
+#  else
+    layers_fault(t, r, src, dst);
+#  endif
+  }
+  if (src) {
+    UnmapViewOfFile(src);
+  }
+  if (dst) {
+    UnmapViewOfFile(dst);
+  }
+}
+#else
+static bool accepts_task(uint32_t opcode)
+{
+  return opcode == Execute || opcode == ColorBatch || opcode == ColorBatchGPU ||
+         opcode == MeshBatch;
+}
+
 static void process_mesh(const Task &t, Reply &r)
 {
   /* Bound both products before mapping. Recompute the exact shape from a private
@@ -166,9 +305,9 @@ static void process_mesh(const Task &t, Reply &r)
           read += size;
         }
       }
-#ifdef QX_WRANGLE
+#  ifdef QX_WRANGLE
       wrangle::execute(t, r, src, dst, selection, &schema);
-#elif defined(QX_FAULTS)
+#  elif defined(QX_FAULTS)
       const std::string effect = std::string(t.effect).substr(5);
       /* Overwrite every element, including unselected rows, to exercise the host mask. */
       for (size_t i = 0; i < r.bytes / sizeof(float); i++) {
@@ -186,9 +325,9 @@ static void process_mesh(const Task &t, Reply &r)
       else {
         inject(effect, r, src);
       }
-#else
+#  else
       r.status = Unsupported;
-#endif
+#  endif
     }
   }
   if (base) {
@@ -226,7 +365,7 @@ static void process(const Task &t, Reply &r)
   const auto *src = static_cast<const float *>(
       MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + (image ? 0 : t.count)));
   auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes + guard_size));
-#ifdef QX_FAULTS
+#  ifdef QX_FAULTS
   if (std::string(t.effect) == "map_fail") {
     /* Request a view larger than the section. The OS must reject it. */
     void *bad = MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + t.count + 65536);
@@ -235,14 +374,14 @@ static void process(const Task &t, Reply &r)
     }
     r.status = bad ? ComputationFailed : MappingFailed;
   }
-#endif
+#  endif
   CloseHandle(in);
   CloseHandle(out);
   if (!src || !dst) {
     r.status = CpuOom;
   }
   else if (image) {
-#if defined(QX_IMAGE)
+#  if defined(QX_IMAGE)
     const bool invert = strcmp(t.effect, "invert_rgb") == 0;
     const bool hardware = strcmp(t.effect, "gpu_gain") == 0;
     if (gpu) {
@@ -273,7 +412,7 @@ static void process(const Task &t, Reply &r)
         dst[i + 3] = alpha;
       }
     }
-#elif defined(QX_CUDA_PROBE)
+#  elif defined(QX_CUDA_PROBE)
     if (gpu && strcmp(t.effect, "heap_oom") == 0) {
       const int stage = qx_cuda_heap_probe();
       if (stage == 0) {
@@ -290,7 +429,7 @@ static void process(const Task &t, Reply &r)
     else {
       r.status = Unsupported;
     }
-#elif defined(QX_FAULTS)
+#  elif defined(QX_FAULTS)
     memcpy(dst, src, r.bytes);
     const std::string id(t.effect);
     const std::string effect = id.substr(6);
@@ -326,19 +465,19 @@ static void process(const Task &t, Reply &r)
     else {
       inject(effect, r, src);
     }
-#else
+#  else
     r.status = Unsupported;
-#endif
+#  endif
   }
   else {
-#ifdef QX_FAULTS
+#  ifdef QX_FAULTS
     const std::string effect(t.effect);
-#endif
+#  endif
     const auto *selected = reinterpret_cast<const uint8_t *>(src) + r.bytes;
     memcpy(dst, src, r.bytes);
-#ifdef QX_WRANGLE
+#  ifdef QX_WRANGLE
     wrangle::execute(t, r, src, dst, selected);
-#else
+#  else
     const bool filter = strcmp(t.effect, "attribute_filter") == 0;
     for (size_t i = 0; i < t.count; i++) {
       if (!selected[i]) {
@@ -358,8 +497,8 @@ static void process(const Task &t, Reply &r)
         }
       }
     }
-#endif
-#ifdef QX_FAULTS
+#  endif
+#  ifdef QX_FAULTS
     const size_t payload_size = r.bytes;
     inject(effect, r, src);
     if (effect == "overrun") {
@@ -368,7 +507,7 @@ static void process(const Task &t, Reply &r)
     if (effect == "nan") {
       memset(dst, 0xff, sizeof(float));
     }
-#endif
+#  endif
   }
   if (gpu && (r.status == Unsupported || r.status == GpuOom) &&
       strcmp(t.effect, "bad_gpu_layout") != 0)
@@ -382,6 +521,7 @@ static void process(const Task &t, Reply &r)
     UnmapViewOfFile(dst);
   }
 }
+#endif
 
 int wmain(int argc, wchar_t **argv)
 {
@@ -411,8 +551,7 @@ int wmain(int argc, wchar_t **argv)
       generation = task->header.generation;
     }
     else if (generation && task->header.generation == generation &&
-             (task->header.opcode == Execute || task->header.opcode == ColorBatch ||
-              task->header.opcode == ColorBatchGPU || task->header.opcode == MeshBatch))
+             accepts_task(task->header.opcode))
     {
       try {
         process(*task, r);
