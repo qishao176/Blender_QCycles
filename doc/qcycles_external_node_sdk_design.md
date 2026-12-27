@@ -1,4 +1,4 @@
-# QCycles 外部节点 SDK 设计 RFC 1.4
+# QCycles 外部节点 SDK 设计 RFC 1.5
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。
 
@@ -32,14 +32,15 @@ Shift A 的原生项目在前，扩展区位于其后。宿主为当前编辑器
 ## 3. 最小宿主接入
 
 - 一个 GeometryNodeQXExternal 使用 geo_node_type_base、NOD_REGISTER_NODE、declare 和 geometry_node_execute。安装任意数量的包都不增加 bNodeType 或每包 RNA。保留 V0 Point 的四个输入和原始线协议。多列模板在 bNode.custom1 持久化域标志，通过原生声明追加固定端口。缺包仍按工程内标志生成相同布局，重新启用时核对描述与保存域。禁止使用包代码生成 socket。
-- 合成器以 CompositorNodeQXExternal 注册一个 NodeOperation。Image 端口使用 Dynamic，Factor 为 Single。区分单值、1×1 纹理和一般图像，保留 COM::Result 的域和采样选项。每个颜色节点独立声明合成设备的暂存政策和 Worker 后端。允许 GPU 合成时，宿主将纹理读至受限内存，Worker 在自己的设备上完成计算。宿主校验候选、上传私有纹理并读回核对，最后共享给 Result。没有跨进程 GPU 指针。交付给固定尺寸渲染画布时对异尺寸结果调用原生域转换。
+- 合成器以 CompositorNodeQXExternal 注册一个 NodeOperation。Image 端口使用 Dynamic，Factor 为 Single。区分单值、1×1 纹理和一般图像，保留 COM::Result 的域和采样选项。每个外部合成节点独立声明合成设备的暂存政策和 Worker 后端。允许 GPU 合成时，宿主将纹理读至受限内存，Worker 在自己的设备上完成计算。宿主校验候选、上传私有纹理并读回核对，最后共享给 Result。没有跨进程 GPU 指针。交付给固定尺寸渲染画布时对异尺寸结果调用原生域转换。
+- color 模板保留原始输入变换。layers 模板复用同一个节点类型，在原生操作域对齐两路颜色和 Mask、Value、Vector、Depth 后批量求值。宿主按插槽顺序选择第一个纹理的域，单值只传一个元素。标量和向量保留数据语义，Worker 不能指定内存布局、重新解释形状或更改输出域。需要特殊深度采样或向量变换的算法应显式对齐输入。
 - 端口数据类型和结构类型是独立契约。遵守 Blender 的 Single、Field、List、Grid、Dynamic 及结构推断。单个三维向量、列表、在指定域求值的 Field 和二维像素不互换。当前模板只覆盖契约表所列组合。新形状必须先具备明确的原生声明、链接检查、执行和保存回归，插件不得用描述绕过。
 - 原生 socket 默认值承载可连接参数。节点保存包、效果、版本、必要的绑定和标签，固定模板由桥接类型定义，运行时对象不得进入 .blend。node_socket.cc 的 refresh_node_sockets_and_panels 会移除未声明端口，RNA 动画路径还使用索引。禁止缺包时返回空声明、无迁移改变顺序或复用旧 ID。
 - Wrangle 使用 bNode 的 Text ID 引用和 RNA selector。允许 Text Editor 与 bpy.data.texts 编辑。编辑、write、clear、from_string、换绑、撤销、重开、库重载必须失效。宿主生成有上限的不可变 UTF-8 快照，程序信任与模块信任独立。同一个 Worker 版本和后端内，编译缓存按源码内容、协议模板、域、有序列名、宽度和读写方向匹配。数值参数、选择和属性内容变化不触发重新编译。
 - Mesh Wrangle 使用显式 Bindings，最多八列，支持 float 和 float3。宿主只解析绑定表，Worker 解析 Text。第二个 Geometry 输入只提供同域、同长度、同索引的只读快照。Point 可写位置，Face 与 Corner 只写本域属性。Detail 执行一次，通过原生 Single 输出标量和向量。没有额外属性域、任意寻址或隐式拓扑匹配。
 - 每个元素只有一个写入者。大批次可在包内分段，所有线程结束后才能回复。失败诊断按原始索引择取，发布时仍以宿主保存的 Selection 为准。拒绝顶点组、内建和特殊属性、已有类型或域冲突。不同列不会分别发布。
 - CompositorNodeQXCurvePosition 属于宿主输入节点，直接以 bNode.id 引用 Blender 原生 Curve，节点图登记几何依赖。曲线仍由 Blender 编辑、动画、计数与序列化。节点只读取求值快照，输出三个 Single 浮点值，不启动 Worker。它可直接连接 Translate 或其他参数，单独使用无须安装扩展。
-- 合成器可声明原生 translate 操控器。只允许宿主从当前编辑器的有效节点向可写 X/Y 参数反向绑定。宿主校验身份、动画、链接、只读和失效，包只读取参数。多层合成节点组封装与可拖动视图控件分开处理。
+- color 模板可声明原生 translate 操控器。只允许宿主从当前编辑器的有效节点向可写 X/Y 参数反向绑定。宿主校验身份、动画、链接、只读和失效，包只读取参数。多层合成节点组封装与可拖动视图控件分开处理。
 - 原生 3D 操控器是可选能力。将来只允许 Linear、Dial、Transform 映射到明确可编辑的 RNA/socket，尊重驱动、链接、只读库和撤销。未支持的必需声明拒绝，不能借此建立 UI 回调。V0 可仅使用已有原生节点连线。
 - 执行保留 GeometrySet，Selection 等输入 Field 在明确的输入和域上用 FieldEvaluator 批量求值。只传需要的列、掩码和必要拓扑。保留材质、UV、匿名属性、Bundle 和未修改组件，不隐式展开实例。所有写入经属性访问检查、候选副本和更新通知完成。
 - 普通 LazyFunctionForGeometryNode 回调在当前求值内交付结果，不能返回后再向原 socket 写入。宿主等待进程和完成事件，不依赖 Worker 心跳或任务线程回调，不持注册表锁等待 Worker。同步等待必须有总预算，交互场景测 UI 最坏延迟。长任务走显式准备和重新标记机制，未验证前禁止重任务实时自动执行。
@@ -72,4 +73,4 @@ GPU 分两个故障域。Worker 的设备选择、授权依赖、显存预算、
 
 外部惰性 Field、复杂拓扑、更多组件和设备 interop 独立评估。GPU 由 Worker 创建与管理，可用 CPU staging 时记录完整成本。随机时间访问仅请求已有只读快照，可乱序。反馈解算须按 step 顺序，由插件持久化检查点并验证输入、时间和状态格式。禁止修改全局帧、递归重渲或依赖 Worker 内存作为唯一历史。
 
-后续合成优先提供显式多输入、Mask、非颜色数据通道、运动方向与单位、深度约定以及可变输出域。具备这些条件后再评估有状态时域算法。可变深度样本需要单独的数据模型，不能塞入 RGBA。普通算法包不承担场景编辑、渲染器接管、任务调度或第三方宿主插件加载。独立授权的厂商算法、可选独立 OFX Bridge、材质、程序化纹理、Cycles/SVM 均不随基座分发。交互式预览、多视图和 Deep 联合发布仍需专项验收。核心不做厂商兼容。宿主、SDK、示例、算法、模型与所需第三方库分别审核许可证及分发权，进程边界不提供许可豁免。
+后续合成再评估独立输出域、时域算法所需的运动方向、单位、相机深度与遮挡约定。可变深度样本需要单独的数据模型，不能塞入 RGBA。普通算法包不承担场景编辑、渲染器接管、任务调度或第三方宿主插件加载。独立授权的厂商算法、可选独立 OFX Bridge、材质节点、程序化纹理及 Cycles/SVM 扩展接口均不随基座分发。允许原生 Cycles 渲染已经完成求值的几何。交互式预览、多视图和 Deep 联合发布仍需专项验收。核心不做厂商兼容。宿主、SDK、示例、算法、模型与所需第三方库分别审核许可证及分发权，进程边界不提供许可豁免。

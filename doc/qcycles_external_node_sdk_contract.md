@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 约定 1.4-draft
+# QCycles 节点 SDK 约定 1.5-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
@@ -18,6 +18,7 @@
 | mesh_point_text、mesh_face_text、mesh_corner_text | GeometryNodeTree | Geometry 单值、Selection 布尔 Field、Offset 向量单值、Bindings 字符串单值、Reference 几何单值 | Geometry 单值 |
 | mesh_detail_text | GeometryNodeTree | Geometry 单值、Offset 向量单值 | Geometry、Value 浮点、Vector 三维向量，均为单值 |
 | color | CompositorNodeTree | Image 颜色 Dynamic、Factor 浮点 Single、可选 X/Y 像素浮点 Single | Image 颜色 Dynamic，保持输入实际形状 |
+| layers | CompositorNodeTree | Image 和 Overlay 颜色、Mask 和 Value 浮点、Vector 三维向量、Depth 浮点，六路均为 Dynamic。Factor 为浮点 Single | Image 颜色 Dynamic，仅六路全为单值时输出单值 |
 
 宿主决定有效链接和隐式类型转换。Field 由宿主按域求值。传输中的连续列不是 Blender List。当前模板不接受任意数组、Grid、自定义 socket 或用户指定的结构覆盖。不得把 1×1 纹理降为单值，或把浮点数组误解为多通道图像。
 
@@ -56,9 +57,9 @@ rf@name 与 rv@name 只读取第二个几何输入 Reference 的现有列，在�
 - 回复回显 Header 和包键。format=4，access=2，offset=0，count=N，stride=4×O，bytes=N×stride。这里的 stride 是每行总字节数，实际按列存储。宿主校验回复、64 字节尾部保护区及私有副本的全部浮点值。只按宿主的原始选择集写候选，任一列失败、超时或代次失效均放弃整批。
 - 暂存预检为 584 + 64 + N × (8 × (I + O) + 2) 字节，含输入快照、输入映射、两份掩码、输出映射、私有副本及哨兵。status.bytes 只统计两个映射的有效负载 584 + N × (4 × (I + O) + 1)。Blender 几何写时复制、Field 求值和 Worker 私有内存另计。
 
-## Color 模板
+## 合成器设备策略与 Color 模板
 
-每个 color 节点必须声明 compute 和 gpu_compositor。入口检查 bpy.qcycles_nodes.FEATURES 的 color_device_v1，使用 translate 时还需 translate_v1。旧试验包需补齐声明后重新打包，宿主拒绝猜测设备策略。没有匹配包时保留已保存的节点、参数和连线。几何模板不接受这些字段。
+每个 color 或 layers 节点必须声明 compute 和 gpu_compositor。color 入口检查 bpy.qcycles_nodes.FEATURES 的 color_device_v1，使用 translate 时还需 translate_v1。layers 入口直接检查 bpy.qcycles_nodes.TEMPLATES 中的 layers，该模板包含上述设备策略。旧试验包需补齐声明后重新打包，宿主拒绝猜测设备策略。没有匹配包时保留已保存的节点、参数和连线。几何模板不接受这些字段。
 
 | 字段 | 合法值 | 行为 |
 | --- | --- | --- |
@@ -66,13 +67,23 @@ rf@name 与 rv@name 只读取第二个几何输入 Reference 的现有列，在�
 | compute | gpu | 仅 GPU，失败终止本次求值 |
 | compute | prefer_gpu | 作者保证无副作用及等价 CPU 结果。仅有效 GPU_OOM 或 UNSUPPORTED 允许一次 CPU 重试 |
 | gpu_compositor | stage 或 reject | GPU 合成器允许主存暂存，或在派发前拒绝。CPU 合成器也可调用 GPU Worker |
-| gizmo | 省略、none 或 translate | 仅 translate 启用追加在 Factor 后的两个原生像素插槽，保留原有插槽索引 |
+| gizmo | 省略、none 或 translate | 仅 color 的 translate 启用追加在 Factor 后的两个原生像素插槽，保留原有插槽索引 |
 
 ColorBatch 为操作码 3，ColorBatchGPU 为 4。请求中 Header.reserved 是宽，Task.reserved 是高，count 为宽乘高，column 为 1 表示单值颜色、0 表示二维纹理，offset[0] 为单个 Factor，offset[1] 和 offset[2] 为 X/Y，未声明时均为零。无源码、选择字节或命名属性。每像素 16 字节，按 Blender 内存顺序紧排场景线性预乘 RGBA float32，不钳制 HDR 或负值。回复回显完整 Header、包键及 count，stride 为 16，offset 为零，access 为 2，bytes 为 count × 16。format 取 2 表示图像、3 表示单值。宽和元素数同时校验，禁止改变尺寸或形状。保留纹理数据窗、显示窗、变换及原生采样设置，不传出宿主对象。
 
 暂存预算按每像素 64 字节及 64 字节哨兵预检，覆盖双映射、私有副本和可能的 GPU 读回。512 MiB 可容纳 3840×2160，4096×2160 超限。首版不分块。单边上限沿用本分支合成器的 CPU 32768、GPU 8192。GPU staging 表示宿主传输方式，不能据此推断 Worker 使用 GPU。宿主忽略过期回复，任何非有限输出、形状错误或不可回退的错误均终止合成，禁止写出失败帧。只接受二维 RGBA16F 或 RGBA32F 可读纹理。读回检查布局与有限性，独立输出纹理按目标精度转换和回读逐字节校验，复用读回缓冲。宿主错误 HOST_GPU_READBACK_CPU_OOM、HOST_GPU_READBACK_INVALID、HOST_GPU_OUTPUT_ALLOCATION_FAILED 和 HOST_GPU_UPLOAD_VERIFY_FAILED 均不得触发 Worker 回退。
 
 尝试回退前先核对操作码、请求、代次、包键、状态、尾部哨兵。允许回退的 GPU 错误回复必须将 offset、bytes、count、stride、format、access 清零。只允许当次 GPU 执行失败，握手失败不可回退。关闭本包 Worker 后从原始输入建立全新映射与进程，沿用总截止时间和取消代次。取消后不得发布。status 的 backend 为最近请求的设备，fallback 记录触发 CPU 重试的原因，gpu_staging 只记录宿主纹理传输。声明等价性需要包作者提供测试，宿主无法从协议推断算法是否等价。
+
+## Layers 模板
+
+注册入口检查 `"layers" in bpy.qcycles_nodes.TEMPLATES`。保留 Image、Factor、X、Y 的标识与顺序，停用 X/Y，追加 Overlay、Mask、Value、Vector、Depth。持久化 qx_layers 标志，在缺包时保留链接与默认值。不得与 qx_translate 混用。模板与已保存标志不符时停止。模板仅支持一个颜色输出。
+
+六个平面的固定顺序为 Image RGBA、Overlay RGBA、Mask R、Value R、Vector XYZ、Depth R。颜色是场景线性预乘数据，其余平面按数值读取，不隐式钳制或做颜色转换。链接仍服从原生插槽转换。第一个非单值平面决定原生 OperationDomain。Blender 按各输入的变换、显示窗、数据窗、插值和边界选项完成采样。对齐后按同一像素索引关联。原生采样不会重投影向量或自动选择最近表面，算法若要求深度保边、特定空间或单位，须在输入端显式处理。GPU 标量读 R16F 或 R32F，三维向量读 RGB 或 RGBA 浮点纹理，忽略可能存在的第四通道。未声明额外采样器或任意重映射接口。
+
+- 操作码 6 为 LayersBatch，7 为 LayersBatchGPU。尺寸、Factor、输出步幅与颜色模板一致，X/Y 保留为零。Task.column 的低六位分别表示以上六个平面是否为 Single，其他位必须为零。全单值时宽、高和 count 均为 1。1×1 纹理位为零。输出格式 `5 | (column << 8)`，严格回显形状。
+- 所有平面顺序紧排，无头部、无对齐填充。每个平面以 float32 存储，通道数依次为 4、4、1、1、3、1。单值平面仅存一个元素，其余存 N 个元素，N 为宽乘高。Worker 按位判断广播，复算 offsets，不接受外部偏移。输入和输出拒绝非有限值。回复映射只含 N 个 RGBA。预检失败不终止健康 Worker。CPU 结果共享经过校验的宿主私有副本。GPU 暂存先释放不再使用的输入，缺少四通道缓冲时再为上传校验分配空间。两种路径都不共享 Worker 可写的结果映射。
+- 设 F 为输入浮点数之和。status.bytes 为 4F + 16N。宿主预检为 8F + 32N + 64 字节，另在 Vector 为纹理时保留 4N 字节。在原生输入处理前检查各输入数据尺寸、预计变换后画布及预算，域对齐后按实际结果复核。该限制覆盖桥接暂存。上游节点及 Blender 的原生类型转换、域对齐所用内存另计。六个全尺寸平面共需 148N + 64 字节，512 MiB 可接受 1920×1080，会在派发前拒绝 3840×2160。只有 Image 为纹理时需要 64N + 144 字节。不可套用单路 UHD 结果推算六路 UHD 吞吐。
 
 ## 宿主交互与路径
 

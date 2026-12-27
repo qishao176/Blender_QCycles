@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.4
+# QCycles 节点 SDK 开发指引与验收 1.5
 
 下表列出发布目标。实测范围见末尾记录，不能视为全部通过。依据[设计](qcycles_external_node_sdk_design.md)与[协议](qcycles_external_node_sdk_contract.md)。先过 V0 隔离，再发布 Wrangle。GPU 验收分开记录模拟回传、真实受限分配、宿主传输与系统级边界。
 
@@ -58,7 +58,7 @@
 
 ## Windows x64 实施与复测
 
-使用 Blender 5.3.1 Release 精简构建、VS 2022 和 Ninja，关闭 Cycles、Vulkan 和 Release 断言。以下仅覆盖 Windows x64。测试脚本使用独立配置目录、真实扩展 ZIP 和 Blender 后台命令，不接触用户扩展仓库。
+基础验证使用 Blender 5.3.1 Release 精简构建、VS 2022 和 Ninja，关闭 Cycles、Vulkan 和 Release 断言。包含 Cycles 的构建单独验证。以下仅覆盖 Windows x64。测试脚本使用独立配置目录、真实扩展 ZIP 和 Blender 后台命令，不接触用户扩展仓库。
 
 在仓库根目录的 x64 Developer PowerShell 中，使用已经安装到 `build/install` 的新版本运行以下命令。
 
@@ -66,9 +66,11 @@
 python tests/qcycles_nodes/build_packages.py
 pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -Workbench -Stress -GPU
 pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -UHD -GPU
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -Layers -GPU
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Threads 4 -LayersHD -GPU
 ```
 
-生成文件位于 `build/qx`。几何包为 qx_wrangle.zip，合成测试包为 qx_image.zip。qx_fault.zip 会主动制造故障，仅供隔离测试。qx_demo.zip 为几何开发样例。通过 Preferences → Node Extensions 安装或进入 Add-ons 管理。确认工程可信并允许执行，再到 Geometry Nodes 添加菜单选择 Shift A → QCycles Wrangle → Mesh Point Wrangle。旧工程保留原先的 Point Wrangle，创建旧模板时菜单显示 Point Wrangle (Legacy)。
+生成文件位于 `build/qx`。几何包为 qx_wrangle.zip，合成测试包为 qx_image.zip 和 qx_layers.zip。qx_fault.zip 与 qx_layers_fault.zip 会主动制造故障，仅供隔离测试。qx_demo.zip 为几何开发样例。通过 Preferences → Node Extensions 安装或进入 Add-ons 管理。确认工程可信并允许执行，再到 Geometry Nodes 添加菜单选择 Shift A → QCycles Wrangle → Mesh Point Wrangle。旧工程保留原先的 Point Wrangle，创建旧模板时菜单显示 Point Wrangle (Legacy)。
 
 ### 从立方体开始
 
@@ -105,6 +107,14 @@ Pixel Marker 在图像中心加 X/Y 像素偏移处给红通道加 Factor。使�
 
 在 Blender 建立只有一条 NURBS 的 Curve。在合成器 Shift A → Input → Scene → Curve Position 引用该 Curve。给 Factor 在两帧分别设置 0 和 1，连接 X、Y 到 Translate 的同名输入。此路径不需要 qx_image。坐标值按原样交给下游，单位换算由节点图处理。
 
+### 六路合成输入
+
+启用 qx_layers.zip，在合成器 Shift A → QCycles Layers → Depth Mix 添加节点。程序化创建使用 `bpy.qcycles_nodes.new(tree, "qx_layers@0.1.0", "depth_mix")`。模板为 layers，compute 为 cpu，gpu_compositor 为 stage。连接两张场景线性预乘图到 Image、Overlay，输出接 Group Output。Factor 默认 1，Mask 默认 1，Value 默认 1，Depth 默认 0，Vector 默认零。只输入单值也可以计算。
+
+当 Depth 小于等于 Value 时，用 Mask × Factor 钳制到 [0, 1] 作为混合权重，否则权重为零。Vector.xy 单位为目标像素。向 Overlay 反查的位置为目标坐标加偏移，取 floor(坐标 + 0.5)，越界为透明黑。单值 Overlay 直接广播，Vector.z 保留给其他算法。四通道一同线性插值。Depth 是用户提供的浮点量，和 Value 使用同一单位。它可以是相机距离，也可以是自定义数据。这里没有自动推断相机、运动矢量方向或深度归一化。
+
+原生输入先对齐，Worker 再做偏移采样。用 8×8 图对齐 4×4 Overlay 测居中，用 Translate 的 X=2 测左侧透明边。逐路测试单独决定画布，另测 1×1 纹理、全单值、六路纹理、共享映射有效字节以及缺包重开。对 1 MiB 故障包，128×90 的 Image 可派发，追加 Vector 纹理须预检失败。伪造形状位、步长、长度溢出、非有限输出、写入哨兵及进程退出须保留已写 EXR 和 File Output，不得生成待写文件。每次都要验证其他包存活、故障包换代及恢复后的像素。GPU 请求返回 UNSUPPORTED 时，严格模式失败，仅声明等价 CPU 的模式允许重算。
+
 ### 受控显存与传输测试
 
 以下命令用于已有 VS 2022、CUDA 12.9 和兼容硬件的测试环境。可选 qx_cuda.zip 使用本机 GPU 架构编译，仅用于测试。宿主注入只能在显式开启开关的后台测试构建中使用，正常构建默认关闭。运行一次带开关的测试后重新构建普通版本。
@@ -121,7 +131,7 @@ pwsh -File tests/qcycles_nodes/run_windows.ps1 -CudaHeap
 
 单测宿主可省略 CUDA 选项，常规打包无需 CUDA。RTX 5070 上独立测试进程确认至少 2 GiB 余量并核对 8 MiB 设备堆上限，单线程顺序验证 4 KiB 分配可读写并释放、16 MiB 返回空指针、4 KiB 再次成功。同一次内核启动、同步、状态回传和清理均需成功才能报告 GPU_OOM。该测试是设备端 malloc 的真实受限失败。并未复现驱动层大额分配失败、整卡显存耗尽或驱动重置。早期私有内存池上限实验中驱动允许了超限申请，未计入通过项。
 
-宿主以 2701 至 2705 五个专用测试值分别跳过读回缓冲分配、跳过输入读回、返回空输出纹理、实际上传不同数据、跳过上传后的校验读回。错误均由正常检查路径识别。这些是确定性注入，不能推定宿主真实驱动 OOM 已通过。检查新帧不存在或原有 EXR 内容与修改时间不变、原 File Output 留存、新 File Output 无发布、另一包 PID 与像素稳定、后续正常帧仍能写盘。独立 CUDA 包失败时另查新进程代次。上述测试均通过。
+宿主以 2701 至 2705 五个专用测试值分别跳过读回缓冲分配、跳过输入读回、返回空输出纹理、实际上传不同数据、跳过上传后的校验读回。另用 2706 模拟只有标量纹理时的 GPU 上传校验缓冲分配失败，用 2707 模拟 CPU 私有结果所有者分配失败。错误均由正常检查路径识别。这些是确定性注入，不能推定宿主真实驱动 OOM 已通过。检查新帧不存在或原有 EXR 内容与修改时间不变、原 File Output 留存、新 File Output 无发布、另一包 PID 与像素稳定、后续正常帧仍能写盘。2706 与 2707 使用只有 Mask 为纹理的输入，串接独立包，逐项检查旧 EXR、旧 File Output、待写目录、两个包的 PID、重试像素与重新写盘。独立 CUDA 包失败时另查新进程代次。上述测试均通过。
 
 ### 移植至原版
 
@@ -150,7 +160,41 @@ python -B tools/qcycles_nodes/export_sdk.py HEAD --output build/qx/blender-sdk.p
 - Node Editor 添加操作、Text Editor 插入、RNA 三种编辑入口、重绑和真实用户数、全局 Undo/Redo、多实例缓存复用、缺包保存重开与恢复。网格选择、Point 浮点列、Face 错域拒绝、材质和 UV 保留，原生 Set Position 回归。
 - 25 类注入逐次检查修改器回滚、输入和其他包继续可用、新代次恢复。包括受 Job 限额约束的实际 VirtualAlloc 失败、模拟 GPU OOM、实际越界映射请求失败、写只读输入及保护页读写访问违规、崩溃、超时、取消、错代次、错请求、协议版本、截断、过大、错误 offset、stride、size、count、format、access、整数乘法溢出、未知状态、非有限值及尾部越界。另测一 MiB 包预算拒绝。没有耗尽系统内存或显存。
 - Blender 动画输出测试使用自定义测试渲染引擎读取真实渲染依赖图。三帧分别读到位置 0、1、2，写出不同 PNG。第二帧除零时只有第一帧被调用和写盘。Packed Bake 第二帧失败后恢复重算，重开可乱序读取，拒绝覆盖原有结果。旧 Point 和新 Mesh Point 分别执行。新模板还验证打包的 weight 与 flow 随帧变化，禁用插件重开后内容正确。
-- 禁用 Wrangle 后重开，原生 Packed Bake 可继续出几何，无需插件进程。使用内置 Workbench 成功从这份缓存输出三帧 PNG。循环 1000 次受控进程退出与恢复，另一包 PID 不变，已复制结果保持不变，宿主句柄数 533 → 533。普通故障包的模拟 GPU OOM 只覆盖回传与恢复，真实设备堆单独测试。
+- 禁用 Wrangle 后重开，原生 Packed Bake 可继续出几何，无需插件进程。使用内置 Workbench 成功从这份缓存输出三帧 PNG。早期精简构建循环 1000 次受控进程退出与恢复，另一包 PID 不变，已复制结果保持不变，宿主句柄数 533 → 533。普通故障包的模拟 GPU OOM 只覆盖回传与恢复，真实设备堆单独测试。
+
+### Cycles 动画和 Packed Bake
+
+另建 Windows x64 Release，使用 blender_release.cmake、VS 2022、Ninja、CUDA 12.9 和 OptiX SDK 9.1。启用 Cycles、OpenGL、Vulkan，关闭宿主故障注入。CUDA 预编译目标仅 sm_120。未打包 HIP 或 oneAPI 内核，关闭 DLSS。SDK 本身无需 Cycles。复现时在已安装该构建的源码根目录执行以下命令，先按上文打包 ZIP。
+
+~~~powershell
+$exe = (Resolve-Path build/prod/install/blender.exe).Path
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -CyclesGPU CUDA
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -CyclesGPU OPTIX
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -Workbench -Stress -GPU -CompositorBackend opengl
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -ImageOnly -GPU -CompositorBackend vulkan
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -LayersHD -GPU -CompositorBackend vulkan
+pwsh -File tests/qcycles_nodes/run_windows.ps1 -Blender $exe -UHD -GPU -CompositorBackend vulkan
+~~~
+
+仅 CPU 可用 -Cycles。-CyclesGPU 先测 CPU，再测指定设备。测试环境为 RTX 5070，调试日志确认选用了 CUDA 预编译内核及 OptiX 模块。三种设备均通过以下用例。
+
+- 原生 Text、Mesh Point Wrangle、可动画偏移和 weight 属性驱动三角形位置及发光强度。96×96、8 采样、正交相机、无降噪，按帧回读 32 位 EXR。预期三帧横向重心为 32、48、64 像素，平均强度为 1、2、3。CPU 实测 31.904、47.904、63.913 和 0.994、1.994、2.995，GPU 也在允许的采样误差内。
+- 第 2 帧同时提交 Cycles 的 Image 和 Depth 到独立 depth_mix 进程。用透明 Overlay、0.5 Mask 和 6、4 两个阈值检查深度为 5 的前景。CPU 和 CUDA 的像素 Alpha 和分别为 132.688、255.125，OptiX 为 135.375、253.125。与预期半覆盖和全覆盖一致。此组合用 CPU 合成器，两个包不共享进程。
+- 令第 2 帧 Wrangle 除零，检查写盘回调和目录都只有第 1 帧。修正后新代次恢复。新建 Packed Bake，故障后可以重算，禁用 Wrangle 并重开工程后再次验证三帧覆盖、位置和属性值。渲染期间该包 PID 始终为零。
+- 完整构建另测 1000 次故障进程退出和恢复。句柄由 567 变为 571，从第 100 次到第 1000 次每百次采样均为 571。另一包 PID 及既有结果不变。四线程百万点多列 Wrangle 的 P50 为 98.838 ms，P95 为 105.601 ms。
+
+### Layers 画布与故障验收
+
+可用 -Layers -GPU 运行 CPU 和 GPU 合成器的六路测试。可选 -CompositorBackend opengl 或 vulkan 对 GPU 进程指定后端并禁止自动切换。-LayersHD -GPU 另测每种合成器两帧六路全分辨率 1920×1080，按行核对 32 位 EXR 的全部像素和四个通道。每帧传入 14 个浮点通道，返回 4 个，两个映射共 149299200 字节，桥接预算 306892864 字节。几何、单路和六路的预算不可相互替代。
+
+在精简构建下已经通过单值、1×1、两种画布、六路逐一成为主域、完整纹理、多包失败隔离与恢复、禁止不等价回退、缺包保存和重开。4096×2 纹理横向放大十倍时在原生对齐前拒绝，未提交请求。出现 NaN 的 CPU 输入与 GPU 读回均保留健康的 Worker。上一版 Gain 与 Pixel Marker 工程在无扩展时重开，原链接、插槽与值保留。重新启用后无求值请求时未启动 Worker。
+
+含 Cycles 的 Release 复测 CPU、OpenGL、Vulkan 的六路小图和故障恢复，均通过。以下为同一构建的两帧 1920×1080 实测，完整 EXR 回读逐像素一致。四帧均为 CPU Worker，首帧含启动成本，不能推算持续实时帧率。
+
+| 合成器 | 合成 ms | EXR 写盘 ms |
+| --- | --- | --- |
+| CPU | 312.41 / 286.13 | 49.53 / 40.12 |
+| Vulkan 暂存 | 789.01 / 450.03 | 46.86 / 42.68 |
 
 ### UHD 全尺寸输出
 
@@ -161,11 +205,11 @@ python -B tools/qcycles_nodes/export_sdk.py HEAD --output build/qx/blender-sdk.p
 | CPU | 348.69 / 324.88 / 335.88 | 108.59 / 110.04 / 110.06 | 42.50 / 41.64 / 43.69 |
 | GPU 暂存 | 1104.28 / 573.14 / 576.92 | 107.73 / 113.00 / 123.06 | 43.02 / 45.13 / 50.30 |
 
-两组均使用 CPU Gain Worker。GPU 组覆盖宿主读回、上传和校验。首帧含启动成本。测试图案压缩率高，没有渲染三维场景，样本不足以推断真实镜头的持续吞吐、GPU 解算速率或 DCI 支持。
+上表为精简构建。含 Cycles 的 Release 复测同一六帧也逐像素通过，CPU 合成耗时 321.82 / 301.77 / 303.77 ms，Vulkan 暂存为 816.46 / 630.25 / 649.44 ms。两组均使用 CPU Gain Worker。GPU 组覆盖宿主读回、上传和校验。首帧含启动成本。测试图案压缩率高，没有渲染三维场景，样本不足以推断真实镜头的持续吞吐、GPU 解算速率或 DCI 支持。
 
 ### 性能采样
 
-Ryzen 7 5700X，四线程后台，32 次改变 Offset 参数，前两次不计入分位数。每组的首次耗时包括依赖图变化，并非纯启动时间。表中峰值为同一进程截至该组的工作集高水位，不能作为插件净内存。IPC 字节为输入及输出映射的有效长度，含 MeshSchema，不含控制记录与宿主候选副本。外部位移和原生 Set Position 完成相同操作。多列 Wrangle 另读第二输入的位置、写 weight 和 flow，使用同一几何连接两个输入。
+精简构建，Ryzen 7 5700X，四线程后台，32 次改变 Offset 参数，前两次不计入分位数。每组的首次耗时包括依赖图变化，并非纯启动时间。表中峰值为同一进程截至该组的工作集高水位，不能作为插件净内存。IPC 字节为输入及输出映射的有效长度，含 MeshSchema，不含控制记录与宿主候选副本。外部位移和原生 Set Position 完成相同操作。多列 Wrangle 另读第二输入的位置、写 weight 和 flow，使用同一几何连接两个输入。
 
 | 点数 | 算法 | 首次 ms | P50 ms | P95 ms | 宿主峰值 MiB | Worker 峰值 MiB | 每次负载 B |
 |---:|---|---:|---:|---:|---:|---:|---:|
@@ -180,4 +224,4 @@ Ryzen 7 5700X，四线程后台，32 次改变 Offset 参数，前两次不计�
 
 ### 未达到的发布目标
 
-未测交互式 Run Compositor、Viewer 多分支事务、宿主驱动真实显存不足、设备丢失、半精度预览、宿主真实分配器耗尽、全量 Cycles 构建、Deadline、多视图层和运动模糊、跨对象间接依赖的烘焙故障事务、跨会话升级锁、交互事件延迟、跨平台、八小时压力及全部长循环。引擎在渲染过程中请求重新解算子帧时需要预先烘焙。暂不支持覆盖已有打包烘焙、外部磁盘烘焙、反馈解算、插件自定义绘制、任意 Gizmo 或几何 3D 控件声明。未保证恶意程序隔离、系统资源耗尽或驱动故障恢复。上述结果限开发验证。
+未测交互式 Run Compositor、Viewer 多分支事务、宿主驱动真实显存不足、设备丢失、半精度预览、宿主真实分配器耗尽、其他 GPU 架构、Deadline、多视图层和运动模糊、跨对象间接依赖的烘焙故障事务、跨会话升级锁、交互事件延迟、跨平台、八小时压力及全部长循环。引擎在渲染过程中请求重新解算子帧时需要预先烘焙。暂不支持覆盖已有打包烘焙、外部磁盘烘焙、反馈解算、插件自定义绘制、任意 Gizmo 或几何 3D 控件声明。未保证恶意程序隔离、系统资源耗尽或驱动故障恢复。上述结果限开发验证。
