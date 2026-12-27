@@ -3,6 +3,7 @@
 import bpy
 import ctypes
 import json
+import math
 import os
 from pathlib import Path
 import statistics
@@ -115,6 +116,9 @@ def v0():
     xyz = coords(ob)
     log("first", xyz, api.status(A))
     assert xyz == (3, 2, 3)
+    shape = [socket.inferred_structure_type for socket in a.inputs]
+    log("geometry structures", shape)
+    assert shape == ["SINGLE", "FIELD", "SINGLE", "SINGLE"]
     pid = api.status(A)["pid"]
     assert pid and not api.status(B)["pid"]
     filtered = ext(tree, A, "attribute_filter", 1)
@@ -166,8 +170,12 @@ def v0():
         assert api.status(B)["generation"] > old["generation"]
     log("handles", start_handles, handles())
     assert handles() <= start_handles + 8
-    a.inputs["Attribute"].default_value = "keep"
-    assert coords(ob) == (1, 2, 3)
+    for reserved in ("keep", "position", "selected", ".select_vert", ".a_internal", ".corner_vert"):
+        a.inputs["Attribute"].default_value = reserved
+        assert coords(ob) == (1, 2, 3), reserved
+    a.inputs["Attribute"].default_value = ".custom"
+    assert coords(ob) == good and evaluated(ob).attributes[".custom"].domain == "POINT"
+    assert not ob.data.attributes.get(".custom")
     a.inputs["Attribute"].default_value = "weight"
     assert coords(ob) == good
     path = str(profile.parent / "roundtrip.blend")
@@ -362,6 +370,10 @@ def validation():
                 budget_mb=2, nodes=[dict(id="test", label="Test", template="point")])
     for changes in (dict(protocol=2), dict(nodes=spec["nodes"] * 2), dict(worker="../worker.exe"),
                     dict(dependencies={"qx_test_missing": "99.0.0"}), dict(budget_mb=9999),
+                    dict(menu_label="../Root"), dict(menu_label=""), dict(menu_label="Tools/Bad"),
+                    *(dict(nodes=[dict(spec["nodes"][0], submenu=path)])
+                      for path in ([".."], [""], "root", ["a"] * 5, ["/"], ["a\\b"])),
+                    dict(nodes=[dict(spec["nodes"][0], root=True)]),
                     dict(extra="unrecognized"), dict(nodes=[dict(spec["nodes"][0], template="bad")])):
         (root / "nodes.json").write_text(json.dumps(spec | changes))
         try:
@@ -551,7 +563,209 @@ def bench():
             tree.nodes.remove(node)
     log("bench PASS")
 
-if "--stress" in __import__("sys").argv:
+def compositor(device):
+    install("qx_image")
+    install("qx_fault")
+    key = "qx_image@0.1.0"
+    assert not api.status(key)["pid"]
+    from bl_ui import space_node
+    from types import SimpleNamespace
+
+    # Execute real menu builders with a recording layout in background mode.
+    events = []
+
+    class Layout:
+        def separator(self):
+            events.append("separator")
+
+        def row(self):
+            return Layout()
+
+        def context_string_set(self, name, path):
+            assert name == "qx_path"
+            self.path = path
+
+        def menu(self, name, *, text, translate):
+            assert name == "NODE_MT_qcycles" and not translate
+            events.append((text, self.path))
+
+        def operator(self, name, *, text, translate):
+            assert name == "node.qcycles_add" and not translate
+            events.append(text)
+            return SimpleNamespace()
+
+    space_node._qcycles_roots(Layout(), "CompositorNodeTree")
+    assert events == ["separator", ("QCycles Color", key), ("QCycles qx_fault", B)], events
+    for path, expected in (("", ["Gain", ("Channels", key + "/Channels")]),
+                           ("/Channels", [("RGB", key + "/Channels/RGB")]),
+                           ("/Channels/RGB", ["Invert RGB"]), ("/..", [])):
+        events.clear()
+        context = SimpleNamespace(qx_path=key + path, space_data=SimpleNamespace(tree_type="CompositorNodeTree"))
+        space_node.NODE_MT_qcycles.draw(SimpleNamespace(layout=Layout()), context)
+        assert events == expected, events
+    log("menu hierarchy PASS")
+    assert not any(k == key for k, _, _ in api._menus("GeometryNodeTree"))
+    assert not list(api._menus("ShaderNodeTree"))
+    tree = bpy.data.node_groups.new("Color test", "CompositorNodeTree")
+    tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    out = tree.nodes.new("NodeGroupOutput")
+    scene = bpy.context.scene
+    scene.compositor_effects.new("QCycles").node_group = tree
+    scene.render.resolution_percentage = 100
+    scene.render.resolution_x, scene.render.resolution_y = 32, 16
+    scene.render.use_compositing = True
+    scene.render.compositor_device = device
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_depth = "32"
+    previous = scene.render.engine
+    area = next(a for a in bpy.context.screen.areas if a.type == "VIEW_3D")
+    area.type = 'NODE_EDITOR'
+    area.ui_type = 'CompositorNodeTree'
+    area.spaces.active.pin = True
+    area.spaces.active.node_tree = tree
+    with bpy.context.temp_override(area=area):
+        assert bpy.ops.node.qcycles_add(package=key, effect="gain") == {'FINISHED'}
+    gain = tree.nodes.active
+    gain.name = "Gain"
+    area.type = 'VIEW_3D'
+    assert gain.bl_idname == "CompositorNodeQXExternal"
+    assert [i.type for i in gain.inputs] == ['RGBA', 'VALUE']
+    assert gain.outputs[0].type == 'RGBA'
+    try:
+        api.new(tree, B, "recover")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("geometry in compositor")
+    gain.inputs["Factor"].default_value = 2
+    gain.inputs["Image"].default_value = (0.125, 0.25, 0.375, 1.0)
+    tree.links.new(gain.outputs[0], out.inputs[0])
+    layers = tree.nodes.new("CompositorNodeRLayers")
+    layers.scene = scene
+
+    class Pixels(bpy.types.RenderEngine):
+        bl_idname = "QX_PIXEL_TEST"
+        bl_label = "QCycles image probe"
+
+        def render(self, depsgraph):
+            result = self.begin_result(0, 0, 32, 16)
+            result.layers[0].passes["Combined"].rect = [
+                (i / 1024.0, 0.25, 0.125, 0.5) for i in range(512)]
+            self.end_result(result)
+
+    def render(name, expected=None):
+        path = profile.parent / (name + ".exr")
+        scene.render.filepath = str(path)
+        tree.update_tag()
+        try:
+            result = bpy.ops.render.render(write_still=True)
+        except RuntimeError as exc:
+            if not expected or expected not in str(exc):
+                raise
+            result = {'CANCELLED'}
+        log(name, result, api.status(key), api.status(B))
+        if expected:
+            assert not path.exists() and result == {'CANCELLED'}
+            return
+        assert path.is_file() and result == {'FINISHED'}
+        image = bpy.data.images.load(str(path))
+        assert tuple(image.size) == (32, 16)
+        data = tuple(image.pixels)
+        bpy.data.images.remove(image)
+        log(name, data[:4], data[-4:])
+        assert all(map(math.isfinite, data)), name
+        return data
+
+    bpy.utils.register_class(Pixels)
+    try:
+        scene.render.engine = Pixels.bl_idname
+        data = render("constant")
+        assert api.status(key)["bytes"] == 32 and api.status(key)["shape"] == "Single"
+        assert [socket.inferred_structure_type for socket in gain.inputs] == ["SINGLE", "SINGLE"]
+        assert data[:4] == data[-4:] == (0.25, 0.5, 0.75, 1.0)
+        tree.links.new(layers.outputs["Image"], gain.inputs["Image"])
+        data = render("pixels")
+        status = api.status(key)
+        assert status["bytes"] == 32 * 32 * 16 and status["shape"] == "Image"
+        assert (status["width"], status["height"]) == (32, 16)
+        assert status["gpu_staging"] == (device == "GPU"), status
+        assert data[:4] == (0, 0.5, 0.25, 0.5) and data[-4:] == (511 / 512, 0.5, 0.25, 0.5)
+        pid = api.status(key)["pid"]
+        source = tree.nodes.new("CompositorNodeImage")
+        tree.links.new(source.outputs[0], gain.inputs[0])
+        for width, height in ((1, 1), (1920, 1080), (3840, 2160)):
+            image = bpy.data.images.new("shape", width, height, float_buffer=True)
+            image.generated_color = (0.125, 0.25, 0.375, 1.0)
+            source.image = image
+            started = time.perf_counter()
+            pixels = render("shape_" + str(width))
+            if width == 1:
+                # A single pixel on a larger canvas must not be broadcast as a constant.
+                assert sum(pixels[3::4]) == 1 and pixels[-4:] == (0, 0, 0, 0)
+            else:
+                assert all(a == 1 for a in pixels[3::4])
+            status = api.status(key)
+            log("size", width, height, "render_ms", round((time.perf_counter() - started) * 1000, 2))
+            assert status["shape"] == "Image" and (status["width"], status["height"]) == (width, height)
+            assert status["bytes"] == width * height * 32
+            assert status["pid"] == pid
+            bpy.data.images.remove(image)
+        tree.nodes.remove(source)
+        tree.links.new(layers.outputs["Image"], gain.inputs["Image"])
+        invert = api.new(tree, key, "invert_rgb")
+        tree.links.new(gain.outputs[0], invert.inputs[0])
+        tree.links.new(invert.outputs[0], out.inputs[0])
+        clean = render("inverted")
+        assert clean[:4] == (0.5, 0, 0.25, 0.5) and clean[-4] == 0.5 - 511 / 512
+        assert api.status(key)["pid"] == pid
+        files = tree.nodes.new("CompositorNodeOutputFile")
+        directory = profile.parent / "staged"
+        files.directory = str(directory)
+        item = files.file_output_items.new("RGBA", "staged")
+        tree.links.new(layers.outputs["Image"], files.inputs[item.name])
+        bad = api.new(tree, B, "image_shape")
+        tree.links.new(invert.outputs[0], bad.inputs[0])
+        tree.links.new(bad.outputs[0], out.inputs[0])
+        cases = {"gpu_oom": "GPU_OOM", "cpu_oom": "CPU_OOM", "crash": "WORKER_EXIT",
+                 "width": "BAD_HEADER_OR_GENERATION", "nan": "NON_FINITE", "overrun": "OUTPUT_OVERRUN"}
+        cases.update(dict.fromkeys(("shape", "stride", "overflow", "format", "count"), "BAD_OUTPUT_LAYOUT"))
+        for name, error in cases.items():
+            bad["qx_effect"] = "image_" + name
+            render(name, error)
+            assert error in api.status(B)["message"] and not api.status(B)["pid"]
+            assert not list(directory.glob("*"))
+            assert api.status(key)["pid"] == pid
+        tree.nodes.remove(bad)
+        tree.links.new(invert.outputs[0], out.inputs[0])
+        assert render("recovered") == clean
+        assert any(p.is_file() for p in directory.rglob("*"))
+        files.format.media_type = "DEEP_EXR"
+        files.directory = str(profile.parent / "deep")
+        render("deep_guard", "Direct Deep EXR output")
+        assert not list((profile.parent / "deep").glob("*"))
+        tree.nodes.remove(files)
+        assert render("after_deep") == clean
+    finally:
+        scene.render.engine = previous
+        bpy.utils.unregister_class(Pixels)
+    path = str(profile.parent / "color.blend")
+    assert bpy.ops.wm.save_as_mainfile(filepath=path) == {'FINISHED'}
+    owner = "bl_ext.user_default.qx_image"
+    assert bpy.ops.preferences.addon_disable(module=owner) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=path) == {'FINISHED'}
+    tree = bpy.data.node_groups["Color test"]
+    gain = tree.nodes["Gain"]
+    assert gain.inputs[1].default_value == 2 and gain.inputs[0].is_linked and gain.outputs[0].is_linked
+    assert gain["qx_package"] == key and gain["qx_effect"] == "gain"
+    assert bpy.ops.preferences.addon_enable(module=owner) == {'FINISHED'}
+    log(device, "compositor PASS")
+
+
+if "--image" in __import__("sys").argv:
+    compositor("CPU")
+elif "--gpu" in __import__("sys").argv:
+    compositor("GPU")
+elif "--stress" in __import__("sys").argv:
     stress()
 elif "--bench" in __import__("sys").argv:
     bench()

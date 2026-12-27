@@ -110,14 +110,22 @@ static void process(const Task &t, Reply &r)
     r.status = Unsupported;
     return;
   }
-  r.format = 1;
+  const bool image = t.header.opcode == ColorBatch;
+  if (image && (!t.header.reserved || !t.reserved ||
+                uint64_t(t.header.reserved) * t.reserved != t.count ||
+                (t.column && t.count != 1) || t.source_size != 0))
+  {
+    r.status = Unsupported;
+    return;
+  }
+  r.format = image ? (t.column ? SingleRGBA : ImageRGBA) : PointColumns;
   r.access = 2;
   r.count = t.count;
-  r.stride = t.column ? 16 : 12;
+  r.stride = image || t.column ? 16 : 12;
   r.bytes = r.count * r.stride;
   HANDLE in = HANDLE(uintptr_t(t.input)), out = HANDLE(uintptr_t(t.output));
   const auto *src = static_cast<const float *>(
-      MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + t.count));
+      MapViewOfFile(in, FILE_MAP_READ, 0, 0, r.bytes + (image ? 0 : t.count)));
   auto *dst = static_cast<float *>(MapViewOfFile(out, FILE_MAP_WRITE, 0, 0, r.bytes + guard_size));
 #ifdef QX_FAULTS
   if (std::string(t.effect) == "map_fail") {
@@ -133,6 +141,44 @@ static void process(const Task &t, Reply &r)
   CloseHandle(out);
   if (!src || !dst) {
     r.status = CpuOom;
+  }
+  else if (image) {
+#if defined(QX_IMAGE)
+    const bool invert = strcmp(t.effect, "invert_rgb") == 0;
+    if (!invert && strcmp(t.effect, "gain") != 0) {
+      r.status = Unsupported;
+    }
+    else {
+      for (size_t i = 0; i < t.count * 4; i += 4) {
+        const float alpha = src[i + 3];
+        for (int c = 0; c < 3; c++) {
+          const float x = src[i + c];
+          dst[i + c] = invert ? x + t.offset[0] * (alpha - 2 * x) : x * t.offset[0];
+        }
+        dst[i + 3] = alpha;
+      }
+    }
+#elif defined(QX_FAULTS)
+    memcpy(dst, src, r.bytes);
+    const std::string effect = std::string(t.effect).substr(6);
+    if (effect == "shape") {
+      r.format = t.column ? ImageRGBA : SingleRGBA;
+    }
+    else if (effect == "width") {
+      ++r.header.reserved;
+    }
+    else if (effect == "overrun") {
+      reinterpret_cast<uint8_t *>(dst)[r.bytes] = 0;
+    }
+    else if (effect == "nan") {
+      memset(dst, 0xff, sizeof(float));
+    }
+    else {
+      inject(effect, r, src);
+    }
+#else
+    r.status = Unsupported;
+#endif
   }
   else {
 #ifdef QX_FAULTS
@@ -209,7 +255,7 @@ int wmain(int argc, wchar_t **argv)
     if (!generation && task->header.opcode == Hello) {
       generation = task->header.generation;
     }
-    else if (generation && task->header.generation == generation && task->header.opcode == Execute)
+    else if (generation && task->header.generation == generation && (task->header.opcode == Execute || task->header.opcode == ColorBatch))
     {
       try {
         process(*task, r);

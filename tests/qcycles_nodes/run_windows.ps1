@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Run after installation and build_packages.py. Never modify the user's profile.
-param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench)
+param([string]$Blender, [int]$Threads = 4, [switch]$Stress, [switch]$Workbench, [switch]$ImageOnly, [switch]$GPU)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 if (!$Blender) { $Blender = "$root/build/install/blender.exe" }
 $out = "$root/build/qx"
-$modes = @("denied", "test", "frame", "bench")
+$modes = @("denied", "test", "frame", "bench", "image")
+if ($ImageOnly) { $modes = @("image") }
+if ($GPU) { $modes += "gpu" }
 if ($Stress) { $modes += "stress" }
 foreach ($mode in $modes) {
     $dir = "$out/run-" + [guid]::NewGuid().ToString("N")
