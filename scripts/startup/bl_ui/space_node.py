@@ -431,6 +431,11 @@ class NODE_OT_qcycles_add(bpy.types.Operator):
     package: bpy.props.StringProperty()
     effect: bpy.props.StringProperty()
 
+    @classmethod
+    def poll(cls, context):
+        space = context.space_data
+        return space and space.type == 'NODE_EDITOR' and space.tree_type == 'GeometryNodeTree'
+
     def execute(self, context):
         space = context.space_data
         tree = space.edit_tree

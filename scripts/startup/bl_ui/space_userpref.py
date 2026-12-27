@@ -2469,8 +2469,14 @@ class AddOnPanel:
 
 class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
     bl_label = "QCycles Node Extensions"
+    bl_context = "qcycles_nodes"
 
     def draw(self, _context):
+        row = self.layout.row()
+        row.operator("extensions.package_install_files", text="Install from Disk", icon='IMPORT')
+        op = row.operator("wm.context_set_enum", text="Manage Add-ons", icon='PREFERENCES')
+        op.data_path = "preferences.active_section"
+        op.value = "ADDONS"
         packages = bpy.qcycles_nodes.packages()
         if not packages:
             self.layout.label(text="Enable a QCycles extension in Add-ons")
@@ -2480,7 +2486,11 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
             box.label(text=package["key"] + "   PID " + str(info["pid"]), translate=False)
             box.label(text=", ".join(n["label"] for n in package["nodes"]), translate=False)
             box.label(text="Dependencies " + str(package["dependencies"]), translate=False)
+            box.label(text="Generation {}   Requests {}   Last batch {} B".format(
+                info["generation"], info["requests"], info["bytes"]), translate=False)
             box.label(text=info["message"] or "Idle", translate=False)
+
+
 class USERPREF_PT_addons(AddOnPanel, Panel):
     bl_label = "Add-ons"
     bl_options = {'HIDE_HEADER'}
