@@ -1,16 +1,16 @@
-# QCycles 节点 SDK 约定 1.11-draft
+# QCycles 节点 SDK 约定 1.12-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[测试计划](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 扩展入口
 
-使用标准 Blender 扩展 ZIP 和最小 register/unregister。先检查 bpy.qcycles_nodes 的注册能力和协议主版本，缺失报 UNSUPPORTED_HOST，不得导入计算代码、注册 UI、修改偏好或启动进程。描述只含有边界的数据。声明包 ID、版本、平台架构、协议、相对 Worker 路径、依赖列表和节点列表。每个节点指定稳定局部 ID、显示名和版本化声明，旧包可继续指定模板。可选 ID 绑定由宿主适配器定义，原生操控器仅接受已支持的声明，未知必需能力拒绝整个包。禁止重复 ID、路径逃逸、任意 Python 表达式和跨包调用。
+使用标准 Blender 扩展 ZIP 和最小 register/unregister。先检查 bpy.qcycles_nodes 的注册能力和协议主版本，缺失报 UNSUPPORTED_HOST，不得导入计算代码、注册 UI、修改偏好或启动进程。描述只含有边界的数据。声明包 ID、版本、平台架构、协议、相对 Worker 路径、依赖列表和节点列表。每个节点指定稳定局部 ID、显示名和版本化声明，专用适配器按下表指定模板。可选 ID 绑定由宿主适配器定义，原生操控器仅接受已支持的声明，未知必需能力拒绝整个包。禁止重复 ID、路径逃逸、任意 Python 表达式和跨包调用。
 
 包启用期间由可信 bpy 入口登记，退出期间注销。只信任用户启用的安装路径。依赖在用户指定目录按 ID 和明确版本预检，模块只在子进程加载。平台或运行时不合报错，不用非等价实现替代。普通 Blender Python 插件不享受 Worker 隔离。安装和启用不能改变工程的脚本执行权限。所有几何与合成桥接节点在派发前要求宿主允许脚本执行，即使算法不读取 Text 也一样。
 
 ## 原生静音
 
-按 M 或设 `node.mute = True` 时，声明节点按输出的 mute 规则旁路。旧模板中几何只旁路 Geometry，合成只旁路 Image。Reference、Overlay、Mask、Depth、控制量及其他辅助输入都不能替代主输入。Detail 额外的 Value、Vector 输出不自动映射到控制量。主输入未连接时使用原生节点树的未连接语义，不承诺透传节点上的常量。保存和重开保留静音标记、原有链接、参数和 ID。缺包节点允许用户主动静音，取消静音后恢复正常的注册、信任和求值检查。
+按 M 或设 `node.mute = True` 时，声明节点按输出的 mute 规则旁路。专用适配器中几何只旁路 Geometry，合成只旁路 Image。Reference、Overlay、Mask、Depth、控制量及其他辅助输入都不能替代主输入。Detail 额外的 Value、Vector 输出不自动映射到控制量。主输入未连接时使用原生节点树的未连接语义，不承诺透传节点上的常量。保存和重开保留静音标记、原有链接、参数和 ID。缺包节点允许用户主动静音，取消静音后恢复正常的注册、信任和求值检查。
 
 静音不向该节点派发请求。同包的其他节点仍可运行。已启动的进程可继续空闲，静音不终止在途请求。预检查跳过已静音的桥接节点及静音组实例。存在其他未静音桥接路径时继续保守执行原有保护，不能用静音掩盖错误或绕过保护。
 
@@ -20,12 +20,13 @@
 
 ### 原生插槽声明 v1
 
-入口检查 `"socket_schema_v1" in api.FEATURES`。每个节点恰选一种 `schema` 或旧 `template`。新声明包含 version（整数 1）、tree、非空 inputs 和 outputs，顺序即原生声明顺序。每个端口必须有 id、name、type、structure。id 匹配 `[a-z][a-z0-9_]{0,39}`，在该节点内跨方向唯一。name 服从标题约束。单值参数就是可连接和动画化的原生输入。非几何输入可设有限 default，分别为一个数、3 个数或 4 个数，缺省各分量为零。
+入口检查 `"socket_schema_v1" in api.FEATURES`。每个节点恰选一种 `schema` 或专用 `template`。新声明包含 version（整数 1）、tree、非空 inputs 和 outputs，顺序即原生声明顺序。每个端口必须有 id、name、type、structure。id 匹配 `[a-z][a-z0-9_]{0,39}`，在该节点内跨方向唯一。name 服从标题约束。单值参数就是可连接和动画化的原生输入。数值输入可设有限 default，分别为一个数、3 个数或 4 个数，缺省各分量为零。
 
 | tree | type | 输入 | 输出 |
 | --- | --- | --- | --- |
 | GeometryNodeTree | NodeSocketGeometry | SINGLE | SINGLE，必填 from 指向一个几何输入 ID |
 | GeometryNodeTree | NodeSocketFloat、NodeSocketVector | SINGLE 或 FIELD | SINGLE |
+| GeometryNodeTree | NodeSocketBundle | SINGLE，私有引用 | SINGLE，私有引用 |
 | CompositorNodeTree | NodeSocketFloat、NodeSocketVector、NodeSocketColor | SINGLE 或 DYNAMIC | SINGLE 或 DYNAMIC |
 
 - 输出可用 mute 指向同类型输入。当前仅支持一个共同来源，多个输出可共用。没有声明的连接不参与旁路。几何的 from 和 mute 分别指定组件继承与静音来源。
@@ -39,25 +40,32 @@
 
 操作码 8 请求 CPU，9 请求 GPU。沿用原有握手与回退条件。Task.column 是描述数，Task.count 为点数或像素数，无域时为 1。几何两个尺寸字段均为 0，合成按 ColorBatch 填写。只读映射从字节 0 开始依序放置全部输入、输出描述，紧接输入负载。输出映射从 0 开始只放请求的负载，末尾由宿主保留哨兵。
 
-每个 SocketPlane 共 72 字节，依次为 40 字节以零结尾的 ID，四个 uint32（type、shape、access、stride）和两个 uint64（offset、count）。type 为 1 标量、3 向量、4 颜色、5 位置。stride 分别为 4、12、16、12 字节，当前仅上述类型的 float32 分量。shape 为 0 单值、1 图像、2 网格点。单值只传一个元素。access 为 1 只读输入、2 请求的输出、0 未使用输出。未使用输出 count 和 offset 均为 0。其余 offset 为所在映射内的字节位置，按表顺序紧密排列。Worker 在访问前验证布局，按列批量读取。宿主从不接受 Worker 指定的布局。
+每个 SocketPlane 共 72 字节，依次为 40 字节以零结尾的 ID，四个 uint32（type、shape、access、stride）和两个 uint64（offset、count）。type 为 1 标量、3 向量、4 颜色、5 位置、6 私有引用。stride 分别为 4、12、16、12、32 字节，前四种使用 float32 分量。shape 为 0 单值、1 图像、2 网格点。单值只传一个元素。access 为 1 只读输入、2 请求的输出、0 未使用输出。未使用输出 count 和 offset 均为 0。其余 offset 为所在映射内的字节位置，按表顺序紧密排列。Worker 在访问前验证布局，按列批量读取。宿主从不接受 Worker 指定的布局。
 
 成功回复 format=6，access=2，offset=0，stride=4，bytes 等于请求的全部输出字节，count=bytes/4。任一未写、非有限、长度不符、越界、代次失配或不可恢复的设备错误均使本批失效。宿主在复制时校验同一份字节，独立准备所有要发布的结果。status.bytes 包含表和双向有效负载，不含控制消息、保护区及 GPU 拷贝。
+
+### 私有连线 private_bundle_v1
+
+注册前检查同名能力。两端指定 `type: NodeSocketBundle`、`structure: SINGLE`，必填 private_type（与端口 ID 同词法）、version（1 至 4294967295 的整数）。无默认值。端口 ID 可以不同。类型名、类型版本、包 ID 与包版本必须完全一致，mute 旁路同样检查。只接受同包几何桥接节点直接连接。未匹配或缺包时保持原生无效线，不构建此边的执行依赖，不为类型检查发起调用。私有必需输入未连接时接收节点输出原生默认值，其他有效分支照常执行。重新启用或修改连线时重新验证。
+
+Private 平面只传一个 Ticket，依次为四个小端 uint64，分别是生产者的 generation、request、从零开始的 SocketPlane 索引、所占字节数。紧排地址用 memcpy。前三项由宿主决定，最后一项为正且存活合计受 worker_memory_mb 限制，不以此值分配宿主内存。仅当请求有私有输出时 Task.release_event 为带 SYNCHRONIZE 权限的回收事件。一次生产的分叉共享同一租约。Worker 保持数据只读至事件通知，回收后关闭句柄。样例在下一批前清理，空闲时可保留末批。所有者、代次、取消状态或租约不符禁止消费。
+
+租约最多覆盖本次修改器求值。日志和 Viewer 只保留弱引用。禁止将引用写入文件、Bake、下一帧、其他进程或跨包连接。插件负责私有内容、同步和实际设备预算，宿主只验证引用和外层数据。禁止指针或任意资源句柄。
 
 ### 容量与策略
 
 - 使用超过旧版容量的声明须检查 `resource_policy_v1`。budget_mb 是每批桥接暂存上限，允许 1 至 2147483647 MiB 整数。计入共享映射、候选副本、声明表、保护区及所需读回和上传临时空间。SocketBatch 保守估算为双向有效字节两倍加 64，GPU 另计向量读回填充与可复用上传缓冲。旧操作码仍按各自公式。所有批次共享宿主暂存额度，持有至消费完成。额度不会预分配。
 - `QCYCLES_NODE_STAGING_MB` 设置宿主总暂存 MiB，缺省为物理内存一半。单批还须小于等于当时可用物理内存与可提交量较小者的一半。此检查无法防止其他进程并发耗尽资源。Blender 自身几何、域对齐、已提交结果、插件进程和显存另计。
 - `QCYCLES_NODE_MANIFEST_KIB` 设置单包清单 KiB，缺省 1024，按实际文件大小预检。取消固定 64 节点限制。`QCYCLES_NODE_MAX_CHILDREN` 可进一步降低辅助进程数，0 表示只准主 Worker。上述环境策略在启动前配置。
-- 数组长度受原生有符号索引和溢出检查保护。Wire v1 Task 源码区固定 65536 字节，MeshSchema 固定八列，扩容需协商新布局。Wrangle v1 的索引和计数使用 float32，超过 2^24 的执行域拒绝，避免不同元素编号相同。512 条指令、64 条语句、16 个局部量、32 层表达式为参考解释器自身的寄存器、栈与计算量策略，其他 Worker 不受约束。DirectCompute 示例只实现一维调度，超过每组 256 线程乘以设备 API 的组数上限则返回 UNSUPPORTED。
+- 数组长度受原生有符号索引和溢出检查保护。Wire v1 Task 源码区固定 65536 字节，MeshSchema 固定八列，扩容需协商新布局。Wrangle v1 的索引和计数使用 float32，超过 2^24 的执行域拒绝，避免不同元素编号相同。512 条指令、16 个局部量、32 层表达式为参考解释器自身的寄存器、栈与计算量策略，其他 Worker 不受约束。DirectCompute 示例只实现一维调度，超过每组 256 线程乘以设备 API 的组数上限则返回 UNSUPPORTED。
 
-### 旧版模板兼容
+### 专用数据适配器
 
-旧包检查 bpy.qcycles_nodes.TEMPLATES。以下组合只适用于原有 template 字段。
+仅需下表的专用语义时检查 bpy.qcycles_nodes.TEMPLATES。未发布的 point 系列及操作码 2 已移除。
 
 | 模板 | 原生树 | 输入类型与结构 | 输出 |
 | --- | --- | --- | --- |
-| point、point_text | GeometryNodeTree | Geometry 单值、Selection 布尔 Field、Offset 向量单值、Attribute 字符串单值 | Geometry 单值 |
-| mesh_point_text、mesh_face_text、mesh_corner_text | GeometryNodeTree | Geometry 单值、Selection 布尔 Field、Offset 向量单值、Bindings 字符串单值、Reference 几何单值 | Geometry 单值 |
+| mesh_point、mesh_point_text、mesh_face_text、mesh_corner_text | GeometryNodeTree | Geometry 单值、Selection 布尔 Field、Offset 向量单值、Bindings 字符串单值、Reference 几何单值 | Geometry 单值 |
 | mesh_detail_text | GeometryNodeTree | Geometry 单值、Offset 向量单值 | Geometry、Value 浮点、Vector 三维向量，均为单值 |
 | color | CompositorNodeTree | Image 颜色 Dynamic、Factor 浮点 Single、可选 X/Y 像素浮点 Single | Image 颜色 Dynamic，保持输入实际形状 |
 | layers | CompositorNodeTree | Image 和 Overlay 颜色、Mask 和 Value 浮点、Vector 三维向量、Depth 浮点，六路均为 Dynamic。Factor 为浮点 Single | Image 颜色 Dynamic，仅六路全为单值时输出单值 |
@@ -101,13 +109,13 @@
 
 以当前安装版本、私有会话、Worker generation 和 request ID 识别请求，宿主同时校验取消代次。重启、取消、卸载后拒绝迟到结果。共享映射输入仅授予读取，输出独占未提交区域。校验长度、偏移、步幅、元素数、类型、权限、预期尺寸、对齐和加乘溢出。任何来自 Worker 的长度均不得决定宿主分配。CPU 预算超限、OS 分配失败、Worker 崩溃、超时、取消、协议损坏和 GPU OOM 必须能区分。GPU 后端及依赖由 Worker 选择，首版不要求 GPU 资源共享。禁止主进程直接或间接装载包库。
 
-## Point 模板
+## MeshBatch 属性保护
 
-原生几何输入和输出。Point 位置为三个 float32，Selection 是按原始索引对齐的布尔掩码。可带固定类型的命名 float32 列和单值向量参数。位置仅通过专用通道修改。调用原生 allow_procedural_attribute_access 和 attribute_name_is_anonymous，拒绝匿名、受保护及内建名称，另行拒绝顶点组及 custom_normal。旧 point 模板允许普通隐藏名如 .custom。Point 模板另要求已有列的域、类型完全匹配，不静默替换异型数据。经原生属性访问器读写并向几何日志登记 Read 和 Write。未选元素保持原值，新建列未选部分初始化为零。空几何显式定义，不允许把失败解释为成功的空输出。所有更改在独立候选上完成，校验后提交。不得修改其他输入、属性和组件，不隐式 realize 或替换拓扑。
+原生几何输入和输出。Point 位置为三个 float32，Selection 是按原始索引对齐的布尔掩码。可带命名 float32 或 float3 列和单值向量参数。位置仅通过专用通道修改。调用原生 allow_procedural_attribute_access 和 attribute_name_is_anonymous，拒绝匿名、受保护及内建名称，另行拒绝顶点组及 custom_normal。所有域要求已有列的域、类型完全匹配，不静默替换异型数据。经原生属性访问器读写并向几何日志登记 Read 和 Write。未选元素保持原值，新建列未选部分初始化为零。空几何显式定义，不允许把失败解释为成功的空输出。所有更改在独立候选上完成，校验后提交。不得修改其他输入、属性和组件，不隐式 realize 或替换拓扑。
 
-## MeshBatch 模板
+## MeshBatch 域
 
-仅显式声明 mesh_*_text 的节点使用操作码 5。旧 Execute 和颜色批次布局不变。保存的 qx_mesh_domain 取值 0 保留旧模板，1 至 4 分别为 Point、Face、Corner、Detail。新模板保留原四个插槽的标识与顺序，停用 Attribute，依次追加 Bindings、Reference。Detail 还停用 Selection、Bindings、Reference。程序仍引用原生 Text ID。启用包时须先检查全部模板。域与注册声明不符时停止，禁止按其他模板重新解释链接或数据。
+操作码 5 同时服务无 Text 的 mesh_point（qx_mesh_domain 为 0）及持有原生 Text 的四个 mesh_*_text 域（1 至 4）。域与声明不符时停止。Detail 停用 Selection、Bindings 和 Reference。
 
 | 域 | 权限和形状 | 保留符号 |
 | --- | --- | --- |
@@ -118,17 +126,17 @@
 
 非 Detail 模板只处理直接 Mesh 组件，空域直接透传。Selection 由宿主按原生域求值，索引来自未压缩的原始域。面和面角没有 @P，禁止通过多个面或面角写同一顶点。Detail 没有属性域。三个计数来自直接 Mesh 的点、面、面角，缺少 Mesh 时均为零。为保证 float32 整数精确性，任一计数超过 2^24 时拒绝 Detail。
 
-Bindings 是最多 1024 字节的逗号分隔列表，各项可有首尾 ASCII 空格。最多八列，读写列 f@name 和 v@name 分别为原生 Float 与 Float3。读取和写入同一列的操作按语句顺序执行。缺失的可写列初始化为零，已存在的必须精确匹配域和类型。所有声明的可写列都会发布，包括程序未使用的列。套用 Point 模板相同的属性保护规则，禁止覆盖异型列或删除原属性。
+Bindings 是逗号分隔列表，各项可有首尾 ASCII 空格。最多八列，读写列 f@name 和 v@name 分别为原生 Float 与 Float3。读取和写入同一列的操作按语句顺序执行。缺失的可写列初始化为零，已存在的必须精确匹配域和类型。所有声明的可写列都会发布，包括程序未使用的列。执行上述属性保护规则，禁止覆盖异型列或删除原属性。
 
-rf@name 与 rv@name 只读取第二个几何输入 Reference 的现有列，在程序中使用 @ref_name。Point 另允许 rv@P 读取 @ref_P。Reference 须在当前域具有相同元素数，每行按原始索引对应。宿主不比较拓扑、不匹配 ID、不转换空间，调用者负责对应关系。只有显式绑定的列会传输。列名匹配 ASCII [A-Za-z_][A-Za-z0-9_]{0,62}。保留 ref_ 前缀、P、offset、ptnum、primnum、vtxnum、numpt、numprim、numvtx、value、vector，专用 rv@P 除外。同侧禁止重名，两个输入间允许同名。
+rf@name 与 rv@name 只读取第二个几何输入 Reference 的现有列，在程序中使用 @ref_name。Point 另允许 rv@P 读取 @ref_P。Reference 须在当前域具有相同元素数，每行按原始索引对应。宿主不比较拓扑、不匹配 ID、不转换空间，调用者负责对应关系。只有显式绑定的列会传输。带 Text 的列名匹配 ASCII [A-Za-z_][A-Za-z0-9_]{0,62}。保留 ref_ 前缀、P、offset、ptnum、primnum、vtxnum、numpt、numprim、numvtx、value、vector，专用 rv@P 除外。同侧禁止重名，两个输入间允许同名。
 
 ### MeshBatch 映射
 
-- Header.reserved 为域编号。Task.count 为行数 N，Task.reserved 为输入每行浮点总数 I，Task.column 为输出每行浮点总数 O。Task.offset 为向量参数，attribute 留空。源码由 source 和 source_size 给出。
+- Header.reserved 为域编号。Task.count 为行数 N，Task.reserved 为输入每行浮点总数 I，Task.column 为输出每行浮点总数 O。Task.offset 为向量参数。源码由 source 和 source_size 给出。
 - 输入开头是 584 字节 MeshSchema。两个 uint32 分别为域和绑定数，随后固定八个 MeshColumn。每列是 64 字节零结尾名称、uint32 宽度 1 或 3、uint32 参考标志 0 或 1。未使用的槽位填零。Worker 重新核对实际域、列数、宽度和总宽。
 - 后接 N × I 个 float32 和 N 个选择字节。Point 先放 N 个 xyz，其后按声明顺序存整列，向量列内部逐行 xyz 交错。Face 和 Corner 省略位置。输出仅含位置和可写列，顺序不变，无列头、参考列或掩码。Detail 限 N=1、I=O=4、零列，输入为三个计数和一个零，选择字节为 1。输出顺序为 Value、Vector.xyz。
 - 回复回显 Header 和包键。format=4，access=2，offset=0，count=N，stride=4×O，bytes=N×stride。这里的 stride 是每行总字节数，实际按列存储。宿主校验回复、64 字节尾部保护区及私有副本的全部浮点值。只按宿主的原始选择集写候选，任一列失败、超时或代次失效均放弃整批。
-- 暂存预检为 584 + 64 + N × (8 × (I + O) + 2) 字节，含输入快照、输入映射、两份掩码、输出映射、私有副本及哨兵。status.bytes 只统计两个映射的有效负载 584 + N × (4 × (I + O) + 1)。Blender 几何写时复制、Field 求值和 Worker 私有内存另计。
+- 暂存预检为 584 + 64 + N × (8 × (I + O) + 2 − P) 字节，Point 的 P 为 12，位置直接从 Mesh 复制到输入映射，其余域 P 为 0，含输入快照、输入映射、两份掩码、输出映射、私有副本及哨兵。status.bytes 只统计两个映射的有效负载 584 + N × (4 × (I + O) + 1)。Blender 几何写时复制、Field 求值和 Worker 私有内存另计。
 
 ## 合成器设备策略与 Color 模板
 
@@ -170,12 +178,14 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 
 ## Windows x64 参考实现
 
-- ZIP 使用 Blender 扩展入口及 `nodes.json`。见 `tests/qcycles_nodes/build_packages.py`。包 ID 和三段式版本组合成精确键，更新到不同版本时保留旧节点为占位。静态模板 `point` 和 `point_text` 共享固定 socket 序列 Geometry、Selection、Offset、Attribute 及一个 Geometry 输出。Text 是节点的 `source` 属性。仅在信任程序执行的工程内计算。
+- ZIP 使用 Blender 扩展入口及 `nodes.json`。见 `tests/qcycles_nodes/build_packages.py`。包 ID 和三段式版本组合成精确键，更新到不同版本时保留旧节点为占位。Text 是节点的 `source` 属性。仅在信任程序执行的工程内计算。
 - 本机依赖根来自 `QCYCLES_NODE_DEPS`，例如声明 `{"solver":"2.1.0"}` 会预检根目录下的 `solver/2.1.0`。库文件及实际二进制兼容性由 Worker 复核。主进程不加载依赖，不改变搜索路径。
 - 进程入口按顺序接受十进制任务映射、回复映射、任务事件、完成事件句柄，最后可附依赖根目录。包内私有缓存完全归 Worker 管理。设备工作结束、读写视图释放后才能发送完成事件。禁止跨请求保留映射。严禁把插件缓存路径作为用户工程给出的启动参数。
-- `source/blender/nodes/QX_wire.hh` 为布局依据。小端 Header 32 字节，Task 65808 字节，Reply 400 字节。HELLO 与执行请求都必须回显 Header 和固定 64 字节包键。Task 的 input 和 output 是独立的映射句柄。Point 操作码 2 先复制 xyz 数组，再复制可选浮点列，输入末尾为逐点选择字节。Reply 的 stride 为每点总负载 12 或 16 字节，数据按列连续排列。offset 必须为零，format 为 1，access 为 2。输出末尾 64 字节越界检测区不计入 bytes，插件不得写入。
+- `source/blender/nodes/QX_wire.hh` 为布局依据。小端 Header 32 字节，Task 65808 字节，Reply 400 字节。HELLO 与执行请求都必须回显 Header 和固定 64 字节包键。Task 的 input 和 output 是独立的映射句柄。Task.release_event 占原保留区首八字节，source 从字节 272 开始。输出末尾 64 字节越界检测区不计入 bytes，插件不得写入。
 - 包默认单通道同步。每个主 Worker 启动时新建独立 Windows Job。单进程及整个 Job 的系统提交内存上限均取自注册时的 `worker_memory_mb`。批量暂存预算按包声明及全局策略核准。暂存预算不涵盖 Blender 自有几何分配、所有包总内存或显存。
 - `bpy.qcycles_nodes.packages()` 返回已启用声明副本。`new(tree, key, effect)` 创建桥接节点。`status(key)` 提供 PID、进程代次、请求计数、上一次负载字节、编译数、形状、宽高、GPU 暂存标记和消息。`cancel(key)` 取消该包当前代次，不能撤销已经发布的数据。
+
+- status 的 input_maps、output_maps、input_hits 与 idle_bytes 分别统计映射创建、输入复用和当前闲置字节。input_bytes_total、output_bytes_total 按方向累计。allocation_ns、packing_ns、exchange_ns 和 validation_ns 是成功请求的累计耗时，交换包含握手、调度、IPC 和算法。宿主独占闲置输入区，Worker 每次仍须释放句柄。结果映射不复用。
 
 ## 请求时间与取消
 
@@ -201,13 +211,13 @@ Curve Position 使用传统 Curve ID，限一条一维 NURBS，阶数 2 到 64�
 
 这是独立实现的 VEX 风格表达式语言，不含 SideFX 编译器或运行时，未承诺原版兼容。程序使用原生 Text ID，在 Worker 内编译。每个选中元素按语句顺序写回自身，原始编号在选择后仍然有效。
 
-- 新模板使用上表对应域的符号。列可按宽度使用 f@ 或 v@ 前缀，或由 @ 自动匹配。所有模板均可读取 @offset。
-- 旧 point_wrangle 读写 @P 或 v@P，以及 Attribute 绑定的一个命名 Point 浮点列，例如 @weight 或 f@weight。该子集要求列名仅含 ASCII 字母、数字或下划线，保留 P、ptnum、offset。只读 @ptnum 和 @offset。向量支持 .x、.y、.z。
+- 四域 Wrangle使用上表对应域的符号。列可按宽度使用 f@ 或 v@ 前缀，或由 @ 自动匹配。所有域均可读取 @offset。
+- Point 可写 @P 或 v@P，向量支持 .x、.y、.z。
 - float 和 vector 局部变量、标量广播、括号、常见四则运算优先级、赋值与四种复合赋值、分号、行注释与块注释。函数包括 set、dot、length、sin、cos、sqrt、abs、floor、ceil、min、max、clamp、lerp。
-- 含协议末尾 LF 最多 64 KiB 源码，最多 64 条语句、16 个局部变量、32 层表达式、512 条内部指令。最多缓存 8 个程序，按完整源码和规范化的有序布局匹配，包括域、旧模板标志、列名、类型宽度和参考标志。参数、属性值与行数变化无需重编。错误报告源行号，运行时错误还报告域与原始编号。诊断按固定回复长度过滤可打印 ASCII。
+- 含协议末尾 LF 最多 64 KiB 源码，最多 16 个局部变量、32 层表达式、512 条内部指令。最多缓存 8 个程序，按完整源码和规范化的有序布局匹配，包括域、列名、类型宽度和参考标志。参数、属性值与行数变化无需重编。错误报告源行号，运行时错误还报告域与原始编号。诊断按固定回复长度过滤可打印 ASCII。
 - 不支持循环、跨元素写入、任意宿主代码、拓扑修改、跨行采样或第三个输入。除零、负数开方、非有限计算结果或类型错误令整批失败。参考包在 65536 行起切分为四个不重叠区间，主执行线程负责一个区间，其他三个使用包内线程。所有线程汇合后按索引顺序报告最早失败行。
 
-旧 Point Wrangle 将 Attribute 设为 weight，Offset 设为 (1, 0, 0)，在 Text 中输入下面的程序并绑定到节点。
+Mesh Point Wrangle 将 Bindings 设为 f@weight，Offset 设为 (1, 0, 0)，在 Text 中输入下面的程序并绑定到节点。
 
 ~~~c
 float scale = clamp(1 + @ptnum * 2, 1, 4);
@@ -215,3 +225,7 @@ vector delta = @offset * scale;
 @P += delta + set(0, @weight, -1);
 f@weight = dot(v@P, set(1, 0, 0));
 ~~~
+
+## 求解与工具
+
+1.12 不提供跨帧会话或输入事件回调。插件可以另行提供用户信任的原生工具，在主线程用 bpy 更新原生输入，计算仍由宿主按需派发。工具不获得内部 Worker 通道，不得把视口坐标、面号或未经核对的索引直接当作持久锚点。固定拓扑下应校验命中对象与点序，明确坐标空间和释放、取消行为。生产者须在拓扑变化后撤销旧约束。未实现的持续求解、模拟区事务及其验收见设计第 7 节。
