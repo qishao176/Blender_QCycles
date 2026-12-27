@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <algorithm>
 #include <string_view>
 
 #include "BKE_anonymous_attribute_id.hh"
@@ -7,10 +8,12 @@
 #include "BKE_deform.hh"
 #include "BKE_global.hh"
 #include "BKE_mesh.hh"
+#include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLT_translation.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_text_types.h"
+#include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_qx.hh"
 #include "QX_wire.hh"
 #include "RNA_access.hh"
@@ -205,6 +208,25 @@ static bool write_column(Mesh &mesh,
   return valid;
 }
 
+/* The bundle may survive in a viewer/log. Its weak reference cannot prolong
+ * Worker storage beyond the modifier evaluation or be serialized as a handle. */
+struct PrivateItem final : BundleItemInternalValueMixin {
+  qx_wire::Ticket ticket{};
+  std::weak_ptr<qx::ResourceLease> lease;
+  std::weak_ptr<qx::Package> package;
+  std::string type;
+  uint64_t epoch = 0;
+  StringRefNull type_name() const override
+  {
+    return type;
+  }
+  void delete_self() override
+  {
+    delete this;
+  }
+};
+static const BundleKey private_key = *BundleKey::from_str("Resource");
+
 /* Geometry is a native GeometrySet in the tree. Only the position view crosses
  * this adapter. Outputs inherit their declared source, including other components. */
 static std::string execute_schema(GeoNodeExecParams &params,
@@ -263,14 +285,30 @@ static std::string execute_schema(GeoNodeExecParams &params,
       continue;
     }
     const auto &plane = plan.planes[i];
-    storage[i].reset(new (std::nothrow) float[plane.count * p.type]);
+    storage[i].reset(new (std::nothrow) float[plane.count * (plane.stride / 4)]);
     float *dst = storage[i].get();
     if (!dst) {
       return "HOST_CPU_OOM";
     }
     plan.inputs[i] = dst;
     const UString id(p.id);
-    if (p.varying) {
+    if (p.type == Private) {
+      const auto bundle = params.extract_input<BundlePtr>(id);
+      if (!bundle || bundle->is_empty()) {
+        params.set_default_remaining_outputs();
+        return {};
+      }
+      const auto item = bundle->lookup<ImplicitSharingPtr<PrivateItem>>(private_key);
+      if (!item || !*item || (*item)->type != p.private_type ||
+          (*item)->package.lock() != package || (*item)->lease.expired() ||
+          !qx::current(package, (*item)->epoch))
+      {
+        return "STALE_RESOURCE";
+      }
+      plan.private_epoch = (*item)->epoch;
+      memcpy(dst, &(*item)->ticket, sizeof(Ticket));
+    }
+    else if (p.varying) {
       const bke::MeshFieldContext context(*primary, bke::AttrDomain::Point);
       fn::FieldEvaluator evaluator(context, primary->verts_num);
       if (p.type == Scalar) {
@@ -311,6 +349,29 @@ static std::string execute_schema(GeoNodeExecParams &params,
       mesh->tag_positions_changed();
     }
   }
+  std::vector<BundlePtr> bundles;
+  if (result.resources) {
+    scope.retain(result.resources);
+    bundles.resize(size);
+    for (size_t i = 0; i < size; i++) {
+      const auto &plane = plan.planes[i];
+      if (plane.access != 2 || plane.type != Private) {
+        continue;
+      }
+      auto *item = new (std::nothrow) PrivateItem();
+      if (!item) {
+        return "HOST_CPU_OOM";
+      }
+      item->type = ports[i].private_type;
+      item->lease = result.resources;
+      item->package = package;
+      item->epoch = result.epoch;
+      memcpy(&item->ticket, result.data.get() + plane.offset / 4, sizeof(Ticket));
+      bundles[i] = Bundle::create();
+      bundles[i].ensure_mutable_inplace().add_new(private_key,
+                                                  ImplicitSharingPtr<PrivateItem>(item));
+    }
+  }
   if (scope.failed || !qx::current(package, result.epoch)) {
     return "CANCELLED";
   }
@@ -321,7 +382,10 @@ static std::string execute_schema(GeoNodeExecParams &params,
     }
     const UString id(p.id);
     const float *value = result.data.get() + plan.planes[i].offset / 4;
-    if (p.type == Positions) {
+    if (p.type == Private) {
+      params.set_output(id, std::move(bundles[i]));
+    }
+    else if (p.type == Positions) {
       params.set_output(id, std::move(geometry[i]));
     }
     else if (p.type == Scalar) {
@@ -352,6 +416,20 @@ static void execute(GeoNodeExecParams params)
     }
     params.set_default_remaining_outputs();
   };
+  /* Treat incompatible connections as unconnected, even when the saved
+   * consumer's package is missing. No dispatch or failure of sibling branches. */
+  if (node.custom2 & 1) {
+    for (const bNodeSocket *socket : node.input_sockets()) {
+      if (socket->type == SOCK_BUNDLE &&
+          !std::ranges::any_of(socket->directly_linked_links(), [](const bNodeLink *link) {
+            return (link->flag & NODE_LINK_VALID) && link->is_used();
+          }))
+      {
+        params.set_default_remaining_outputs();
+        return;
+      }
+    }
+  }
   if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
     return fail("Script execution is disabled. Only reopen files you trust with Trusted Source enabled");
   }

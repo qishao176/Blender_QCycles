@@ -121,7 +121,7 @@ inline MeshShape mesh_shape(const MeshSchema &schema)
  * layouts. Data is packed f32, vectors and colors interleaved within each plane.
  * access=1 input, 2 requested output, 0 unused output (offset=count=0).
  * Reply.count is the total output float count, stride=4, format=SocketPlanes. */
-enum : uint32_t { Scalar = 1, Vec3 = 3, RGBA = 4, Positions = 5 };
+enum : uint32_t { Scalar = 1, Vec3 = 3, RGBA = 4, Positions = 5, Private = 6 };
 enum : uint32_t { Single = 0, ImagePlane = 1, MeshVertices = 2 };
 struct SocketPlane {
   char id[40];
@@ -129,6 +129,14 @@ struct SocketPlane {
   uint64_t offset, count;
 };
 static_assert(sizeof(SocketPlane) == 72 && offsetof(SocketPlane, offset) == 56);
+
+/* Single, stride 32. Use memcpy, as a preceding f32 plane may not align u64.
+ * The package owns the immutable payload until the host signals release_event.
+ * The ticket identifies a requested output plane, never a pointer or OS handle. */
+struct Ticket {
+  uint64_t generation, request, plane, bytes;
+};
+static_assert(sizeof(Ticket) == 32);
 
 struct Header {
   uint32_t signature, protocol, opcode, reserved;
@@ -140,7 +148,9 @@ struct Task {
   uint32_t column, source_size;
   float offset[3];
   uint32_t reserved;
-  char package[64], effect[64], reserved_bytes[64];
+  char package[64], effect[64];
+  uint64_t release_event;
+  char reserved_bytes[56];
   char source[max_program];
 };
 struct Reply {

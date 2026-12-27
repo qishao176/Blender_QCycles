@@ -11,6 +11,7 @@
 
 namespace blender {
 struct bNode;
+struct bNodeLink;
 struct bNodeTree;
 struct Object;
 namespace nodes {
@@ -19,7 +20,7 @@ class NodeDeclarationBuilder;
 
 namespace nodes::qx {
 struct Port {
-  std::string id, name, source, mute;
+  std::string id, name, source, mute, private_type;
   uint32_t type = 0;
   size_t source_index = 0;
   int gizmo = 0; /* Image, horizontal and vertical inputs use 1, 2, 3. */
@@ -68,6 +69,7 @@ Module lookup(const std::string &key,
               bool &program,
               bool compositor = false,
               const Effect **descriptor = nullptr);
+bool valid_private_link(const bNodeLink &link);
 bool matches(const bNode &node, const Effect &effect);
 bool has_translate_gizmo(const bNode &node, std::string *bindings = nullptr);
 struct Layers {
@@ -90,6 +92,8 @@ struct Plan {
   std::vector<qx_wire::SocketPlane> planes;
   std::vector<const float *> inputs;
   uint64_t input_bytes = 0, output_bytes = 0;
+  uint64_t private_epoch = 0;
+  bool private_output = false;
   explicit Plan(const Effect &effect);
   bool add(uint32_t shape, uint64_t count, bool needed);
   bool reserve(const Module &module, Reservation &reservation, bool gpu = false) const;
@@ -117,7 +121,9 @@ bool fits_image(const Module &module,
                 uint64_t height,
                 const Layers *layers = nullptr,
                 Reservation *lease = nullptr);
+struct ResourceLease;
 struct Candidate {
+  std::shared_ptr<ResourceLease> resources;
   std::unique_ptr<float[]> data;
   uint64_t epoch = 0;
 };
@@ -128,12 +134,14 @@ bool current(const Module &module, uint64_t epoch);
 class Evaluation {
   const void *call_;
   Evaluation *previous_ = nullptr;
+  std::vector<std::shared_ptr<ResourceLease>> resources_;
 
  public:
   std::atomic<bool> failed{false};
   const bool allow_solve;
   explicit Evaluation(const void *call, bool allow_solve = true);
   ~Evaluation();
+  void retain(const std::shared_ptr<ResourceLease> &resources);
   static Evaluation *get(const void *call);
   static void fail(const void *call);
 };

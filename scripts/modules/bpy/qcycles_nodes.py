@@ -12,7 +12,7 @@ import sys
 PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
-                      "socket_schema_v1", "resource_policy_v1"})
+                      "socket_schema_v1", "resource_policy_v1", "private_bundle_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -71,6 +71,12 @@ def _invalidate():
     for tree in bpy.data.node_groups:
         if tree.bl_idname in {"GeometryNodeTree", "CompositorNodeTree"} and any(
                 n.bl_idname in {"GeometryNodeQXExternal", "CompositorNodeQXExternal"} for n in tree.nodes):
+            # Revalidate saved private links when a package disappears or returns.
+            for node in tree.nodes:
+                if node.bl_idname == "GeometryNodeQXExternal" and any(
+                        socket.type == "BUNDLE" for socket in (*node.inputs, *node.outputs)):
+                    node.socket_value_update(bpy.context)
+                    break
             tree.update_tag()
 
 
@@ -107,7 +113,7 @@ def _translations(data, key):
 # Advertise only native shapes with an implemented snapshot adapter. The compact
 # host string is saved on the node so reopening never depends on an installed ZIP.
 SOCKET_SCHEMA = {
-    "GeometryNodeTree": {"NodeSocketGeometry": ("SINGLE",), "NodeSocketFloat": ("SINGLE", "FIELD"),
+    "GeometryNodeTree": {"NodeSocketBundle": ("SINGLE",), "NodeSocketGeometry": ("SINGLE",), "NodeSocketFloat": ("SINGLE", "FIELD"),
                          "NodeSocketVector": ("SINGLE", "FIELD")},
     "CompositorNodeTree": {name: ("SINGLE", "DYNAMIC")
                            for name in ("NodeSocketFloat", "NodeSocketVector", "NodeSocketColor")},
@@ -129,6 +135,9 @@ def _schema(node):
         _check(isinstance(s[side], list) and s[side], "schema requires inputs and outputs")
         for port in s[side]:
             required = {"id", "name", "type", "structure"}
+            private = isinstance(port, dict) and port.get("type") == "NodeSocketBundle"
+            if private:
+                required |= {"private_type", "version"}
             _check(isinstance(port, dict) and required <= port.keys()
                    and port.keys() <= required | ({"from", "mute"} if output else {"default"}), "port fields")
             ident, name, typ, shape = (port[k] for k in ("id", "name", "type", "structure"))
@@ -136,6 +145,11 @@ def _schema(node):
             seen.add(ident)
             _check(isinstance(typ, str) and shape in SOCKET_SCHEMA[tree].get(typ, ())
                    and not (output and shape == "FIELD"), "UNSUPPORTED_SOCKET or structure")
+            if private:
+                _check(_identifier(port["private_type"]) and type(port["version"]) is int
+                       and 1 <= port["version"] <= 0xffffffff and "default" not in port,
+                       "invalid private type or version")
+                typ += "#" + port["private_type"] + "@" + str(port["version"])
             geometry = typ == "NodeSocketGeometry"
             source, mute = port.get("from", "-"), port.get("mute", "-")
             if output:
@@ -147,7 +161,7 @@ def _schema(node):
                     _check(len(bypass) == 1, "UNSUPPORTED multiple mute sources")
             else:
                 inputs[ident] = typ
-            width = {"NodeSocketFloat": 1, "NodeSocketVector": 3, "NodeSocketColor": 4,
+            width = 0 if private else {"NodeSocketFloat": 1, "NodeSocketVector": 3, "NodeSocketColor": 4,
                      "NodeSocketGeometry": 0}[typ]
             _check(not geometry or "default" not in port, "geometry has no default")
             values = port.get("default", 0 if width == 1 else [0] * width)

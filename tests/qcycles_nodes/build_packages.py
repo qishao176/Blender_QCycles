@@ -17,6 +17,8 @@ def register():
     api = getattr(bpy, "qcycles_nodes", None)
     if getattr(api, "PROTOCOL", None) != 1 or not hasattr(api, "register_node_module"):
         raise RuntimeError("UNSUPPORTED_HOST: QCycles Node protocol 1 required")
+    if NEEDS_PRIVATE and "private_bundle_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: private bundle resources unavailable")
     if NEEDS_SCHEMA and "socket_schema_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: socket schema unavailable")
     if NEEDS_POLICY and "resource_policy_v1" not in getattr(api, "FEATURES", ()):
@@ -57,6 +59,7 @@ labels_zh = {
         "Gain": "增益", "Invert RGB": "反转 RGB", "Pixel Marker": "像素标记",
         "GPU Gain": "GPU 增益", "Channels": "通道", "RGB": "RGB",
     },
+    "qx_private": {"Private Samples": "私有数据示例", "Make Samples": "生成采样", "Read Samples": "读取采样"},
     "qx_schema": {"Socket Examples": "插槽示例", "Blend Points": "混合网格点", "Blend Planes": "混合图层",
                   "Combine Planes": "合并图层", "Offset": "偏移", "Double": "数值翻倍"},
     "qx_layers": {"QCycles Layers": "QCycles 图层", "Depth Mix": "深度混合"},
@@ -67,7 +70,7 @@ labels_zh = {
 }
 
 
-def schema_nodes():
+def schema_nodes(private=False, faults=False):
     def port(ident, kind="Float", shape="SINGLE", **kw):
         return dict(id=ident, name=ident.replace("_", " ").title(), type="NodeSocket" + kind,
                     structure=shape, **kw)
@@ -78,6 +81,21 @@ def schema_nodes():
         return dict(id=name, label=name.replace("_", " ").title(), **kw,
                     schema=dict(version=1, tree="CompositorNodeTree" if comp else "GeometryNodeTree",
                                 inputs=inputs, outputs=outputs))
+
+    if private:
+        def resource(ident, kind="samples", revision=1):
+            return port(ident, "Bundle", private_type=kind, version=revision)
+
+        nodes = [spec("make_samples", [port("value", default=3)], [resource("samples")]),
+                 spec("read_samples", [resource("source")], [port("value")])]
+        if faults:
+            nodes.extend([spec("wrong_version", [port("value")], [resource("samples", revision=2)]),
+                          spec("wrong_type", [port("value")], [resource("samples", kind="other")])])
+            nodes.extend(spec(name, [port("value", default=3)], [resource("samples")])
+                         for name in ("bad_ticket", "oversized_ticket"))
+            nodes.extend(spec(name, [resource("source")], [port("value")])
+                         for name in ("crash_read", "hang_read"))
+        return nodes
 
     geometry = spec("blend_points",
                     [port("strength", default=0.5), port("base", "Geometry"), port("target", "Geometry"),
@@ -116,6 +134,8 @@ platforms = ["windows-x64"]
                 budget_mb=1 if ident == "qx_fault" else 256,
                 nodes=[dict(id=name, label=name.replace("_", " ").title(), template="mesh_point")
                        for name in names])
+    if ident.startswith("qx_private"):
+        spec.update(menu_label="Private Samples", nodes=schema_nodes(True, ident.endswith("_fault")))
     if ident == "qx_schema":
         spec.update(menu_label="Socket Examples", nodes=schema_nodes(), budget_mb=2048)
     if ident == "qx_schema_fault":
@@ -184,7 +204,8 @@ platforms = ["windows-x64"]
         required = sorted({node["template"] for node in spec["nodes"] if "template" in node})
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
         init = init.replace("NEEDS_POLICY", str(spec["budget_mb"] > 512))
-        init = init.replace("NEEDS_SCHEMA", str(ident.startswith("qx_schema")))
+        init = init.replace("NEEDS_SCHEMA", str(ident.startswith(("qx_schema", "qx_private"))))
+        init = init.replace("NEEDS_PRIVATE", str(ident.startswith("qx_private")))
         init = init.replace("NEEDS_TIMEOUT", str(not spec.get("timeout_ms")))
         init = init.replace("NEEDS_MEMORY", str("worker_memory_mb" in spec))
         init = init.replace("NEEDS_HELPERS", str("max_children" in spec))
@@ -200,7 +221,7 @@ platforms = ["windows-x64"]
             subprocess.run(["cl", "/nologo", "/MT", str(here / "helper.cc"), "/Fe:" + str(helper)],
                            cwd=out, check=True)
             zip_file.write(helper, "helper.exe")
-    if ident in {"qx_wrangle", "qx_image", "qx_layers", "qx_schema"}:
+    if ident in {"qx_wrangle", "qx_image", "qx_layers", "qx_schema", "qx_private"}:
         # Keep destructive fault fixtures and intermediate files out of the user-facing folder.
         import shutil
         (out / "install").mkdir(exist_ok=True)
@@ -221,6 +242,8 @@ if args.cuda_heap:
           extra=(str(probe), str(toolkit / "lib/x64/cudart_static.lib")))
 
 
+build("qx_private", [], ["/DQX_SCHEMA", "/DQX_PRIVATE"])
+build("qx_private_fault", [], ["/DQX_SCHEMA", "/DQX_PRIVATE", "/DQX_PRIVATE_FAULT"])
 build("qx_schema", [], ["/DQX_SCHEMA"])
 build("qx_schema_fault", "recover readonly crash cpu_oom gpu_oom overrun nan late offset stride overflow "
       "size access count format".split(), ["/DQX_SCHEMA", "/DQX_FAULTS"])

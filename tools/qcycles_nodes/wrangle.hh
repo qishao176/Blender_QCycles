@@ -26,7 +26,6 @@ constexpr int column_slot(uint32_t i)
 }
 constexpr int inputs = column_slot(qx_wire::max_columns);
 constexpr int max_ops = 512;
-constexpr int max_statements = 64;
 constexpr int max_locals = 16;
 constexpr int max_depth = 32;
 
@@ -394,17 +393,13 @@ class Compiler {
 
   void compile()
   {
-    int count = 0;
     skip();
+    if (input.empty()) {
+      throw Error{"empty program"};
+    }
     while (!input.empty()) {
-      if (++count > max_statements) {
-        throw Error{"statement limit exceeded"};
-      }
       statement();
       skip();
-    }
-    if (!count) {
-      throw Error{"empty program"};
     }
   }
 };

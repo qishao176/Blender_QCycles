@@ -15,6 +15,7 @@
 #include "QX_wire.hh"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -254,7 +255,7 @@ struct Package {
   int timeout, max_children;
   size_t worker_memory;
   uint64_t budget;
-  std::atomic<uint64_t> epoch{1};
+  std::atomic<uint64_t> epoch{1}, live_bytes{0};
   std::atomic<bool> retired{false};
   std::timed_mutex lane;
   std::mutex diagnostics;
@@ -262,6 +263,24 @@ struct Package {
 #ifdef _WIN32
   Reservation idle; /* Protected by registry_lock. Destroy Child before its callback target. */
   std::unique_ptr<Child> child;
+#endif
+};
+/* One lease per producing request, even when several outputs branch. Native
+ * logs may retain bundles, but only the evaluation owns the retirement event. */
+struct ResourceLease {
+#ifdef _WIN32
+  Module owner;
+  Handle event;
+  uint64_t bytes = 0;
+  ~ResourceLease()
+  {
+    if (event.h) {
+      SetEvent(event.h);
+    }
+    if (bytes) {
+      owner->live_bytes.fetch_sub(bytes);
+    }
+  }
 #endif
 };
 static std::map<std::string, Module> registry;
@@ -336,6 +355,25 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     else if (compositor && type == "NodeSocketColor") {
       p.type = RGBA;
     }
+    else if (!compositor && type.starts_with("NodeSocketBundle#")) {
+      p.private_type = type.substr(sizeof("NodeSocketBundle#") - 1);
+      const size_t at = p.private_type.find('@');
+      const std::string name = p.private_type.substr(0, at);
+      if (at == std::string::npos || name.empty() || name.size() > 40 || name[0] < 'a' ||
+          name[0] > 'z' ||
+          name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos ||
+          p.private_type[at + 1] == '0')
+      {
+        return false;
+      }
+      const char *end = p.private_type.data() + p.private_type.size();
+      uint32_t revision = 0;
+      const auto parsed = std::from_chars(p.private_type.data() + at + 1, end, revision);
+      if (parsed.ec != std::errc() || parsed.ptr != end || !revision) {
+        return false;
+      }
+      p.type = Private;
+    }
     else if (!compositor && type == "NodeSocketGeometry") {
       p.type = Positions;
     }
@@ -343,7 +381,7 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
       return false;
     }
     p.varying = shape != "SINGLE";
-    if (p.varying && (p.type == Positions ||
+    if (p.varying && (p.type == Positions || p.type == Private ||
                       (compositor ? shape != "DYNAMIC" : (shape != "FIELD" || p.output))))
     {
       return false;
@@ -369,7 +407,8 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     else {
       const auto compatible = [&](const std::string &id) {
         auto it = inputs.find(id);
-        return it != inputs.end() && ports[it->second].type == p.type;
+        return it != inputs.end() && ports[it->second].type == p.type &&
+               ports[it->second].private_type == p.private_type;
       };
       if (p.type == Positions ? !compatible(p.source) : p.source != "-") {
         return false;
@@ -441,6 +480,10 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
                             &b.add_input<decl::Color>(name, id).default_value(
                                 {p.value[0], p.value[1], p.value[2], p.value[3]});
         break;
+      case Private:
+        socket = p.output ? &b.add_output<decl::Bundle>(name, id) :
+                            &b.add_input<decl::Bundle>(name, id);
+        break;
       case Positions:
         socket = p.output ? &b.add_output<decl::Geometry>(name, id).propagate_all_geometry() :
                             &b.add_input<decl::Geometry>(name, id);
@@ -478,7 +521,8 @@ bool matches(const bNode &node, const Effect &effect)
   auto *output = node.outputs.first();
   for (const auto &port : effect.ports) {
     auto *&s = port.output ? output : input;
-    const auto type = port.type == Positions ? SOCK_GEOMETRY :
+    const auto type = port.type == Private   ? SOCK_BUNDLE :
+                      port.type == Positions ? SOCK_GEOMETRY :
                       port.type == Scalar    ? SOCK_FLOAT :
                       port.type == Vec3      ? SOCK_VECTOR :
                                                SOCK_RGBA;
@@ -519,7 +563,9 @@ bool install(std::string key,
       memcpy(plane.id, port.id.c_str(), port.id.size() + 1);
       plane.type = port.type;
       plane.access = port.output ? 2 : 1;
-      plane.stride = (port.type == Positions ? 3 : port.type) * sizeof(float);
+      plane.stride = port.type == Private ?
+                         sizeof(Ticket) :
+                         (port.type == Positions ? 3 : port.type) * sizeof(float);
       effect.layout.push_back(plane);
     }
     if (effect.id.empty() || effect.id.size() >= 64) {
@@ -621,6 +667,42 @@ Module lookup(const std::string &key,
   }
   return nullptr;
 }
+/* Called during native link validation, never during draw or Worker dispatch.
+ * Only direct private edges are supported. A native bundle is not a ticket. */
+bool valid_private_link(const bNodeLink &link)
+{
+  const auto endpoint = [](const bNode &node, const bNodeSocket &socket) {
+    return socket.type == SOCK_BUNDLE && node.is_type("GeometryNodeQXExternal"_ustr);
+  };
+  const bool from = endpoint(*link.fromnode, *link.fromsock);
+  const bool to = endpoint(*link.tonode, *link.tosock);
+  if (!from && !to) {
+    return true;
+  }
+  if (!from || !to) {
+    return false;
+  }
+  const auto key = binding(*link.fromnode, "qx_package");
+  if (key != binding(*link.tonode, "qx_package")) {
+    return false;
+  }
+  const auto resolve = [&](const bNode &node, const bNodeSocket &socket) -> std::string {
+    const Effect *effect = nullptr;
+    bool program;
+    const auto module = lookup(key, binding(node, "qx_effect"), program, false, &effect);
+    if (module && matches(node, *effect)) {
+      for (const Port &port : effect->ports) {
+        if (port.id == socket.identifier) {
+          return port.private_type;
+        }
+      }
+    }
+    return {};
+  };
+  const auto type = resolve(*link.fromnode, *link.fromsock);
+  return !type.empty() && type == resolve(*link.tonode, *link.tosock);
+}
+
 bool has_translate_gizmo(const bNode &node, std::string *bindings)
 {
   if ((node.custom1 != 1 && !(node.custom2 & 1)) ||
@@ -839,6 +921,7 @@ bool Plan::add(uint32_t shape, uint64_t count, bool needed)
     plane.access = 0;
     return true;
   }
+  private_output |= plane.type == Private && plane.access == 2;
   plane.count = count;
   uint64_t &size = plane.access == 2 ? output_bytes : input_bytes;
   plane.offset = size;
@@ -967,6 +1050,10 @@ static std::string attempt(const Module &p,
 {
   auto fail = [&](std::string reason) {
     p->child.reset();
+    {
+      std::lock_guard lock(registry_lock);
+      p->idle.release();
+    }
     std::lock_guard guard(p->diagnostics);
     p->info.pid = 0;
     p->info.message = b.effect + " " + reason;
@@ -1048,7 +1135,16 @@ static std::string attempt(const Module &p,
         return reject("BAD_INPUT_LAYOUT");
       }
       auto *dst = static_cast<float *>(input.data) + plane.offset / 4;
-      if (!copy_finite(dst, plan.inputs[i], plane.count * plane.stride / 4)) {
+      if (plane.type == Private) {
+        Ticket ticket;
+        memcpy(&ticket, plan.inputs[i], sizeof(ticket));
+        if (!p->child || ticket.generation != p->child->generation || epoch != plan.private_epoch)
+        {
+          return reject("STALE_RESOURCE");
+        }
+        memcpy(dst, &ticket, sizeof(ticket));
+      }
+      else if (!copy_finite(dst, plan.inputs[i], plane.count * plane.stride / 4)) {
         return reject("NON_FINITE_INPUT");
       }
     }
@@ -1138,6 +1234,24 @@ static std::string attempt(const Module &p,
                                   (gpu ? ColorBatchGPU : ColorBatch);
   task.header.reserved = b.mesh ? b.mesh->domain : b.width;
   task.reserved = b.mesh ? shape.input : b.height;
+  if (b.plan && b.plan->private_output) {
+    auto resources = std::make_shared<ResourceLease>();
+    resources->owner = p;
+    resources->event.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    HANDLE remote = nullptr;
+    if (!resources->event.h || !DuplicateHandle(GetCurrentProcess(),
+                                                resources->event.h,
+                                                p->child->process.h,
+                                                &remote,
+                                                SYNCHRONIZE,
+                                                FALSE,
+                                                0))
+    {
+      return fail("RESOURCE_EVENT_FAILED");
+    }
+    task.release_event = uint64_t(uintptr_t(remote));
+    out.resources = std::move(resources);
+  }
   task.input = p->child->grant(input, FILE_MAP_READ);
   task.output = p->child->grant(output, FILE_MAP_WRITE);
   if (!task.input || !task.output) {
@@ -1179,8 +1293,45 @@ static std::string attempt(const Module &p,
   {
     return fail("BAD_OUTPUT_LAYOUT");
   }
-  const bool finite = copy_finite(
-      out.data.get(), static_cast<const float *>(output.data), bytes / 4);
+  /* Never validate mutable worker storage and then read it again. Copy tickets
+   * once into the candidate. Numeric outputs retain the SIMD finite check. */
+  bool finite = true;
+  if (out.resources) {
+    uint64_t total = 0;
+    for (size_t i = 0; i < b.plan->planes.size(); i++) {
+      const auto &plane = b.plan->planes[i];
+      if (plane.access != 2) {
+        continue;
+      }
+      const auto *src = static_cast<const float *>(output.data) + plane.offset / 4;
+      auto *dst = out.data.get() + plane.offset / 4;
+      if (plane.type != Private) {
+        finite &= copy_finite(dst, src, plane.count * plane.stride / 4);
+        continue;
+      }
+      Ticket ticket;
+      memcpy(&ticket, src, sizeof(ticket));
+      if (ticket.generation != task.header.generation || ticket.request != task.header.request ||
+          ticket.plane != i || !ticket.bytes)
+      {
+        return fail("BAD_RESOURCE_TICKET");
+      }
+      if (ticket.bytes > p->worker_memory - total) {
+        return fail("RESOURCE_BUDGET_EXCEEDED");
+      }
+      total += ticket.bytes;
+      memcpy(dst, &ticket, sizeof(ticket));
+    }
+    /* Package lane serializes additions. Retiring evaluations only subtract. */
+    if (p->live_bytes.load() > p->worker_memory - total) {
+      return fail("RESOURCE_BUDGET_EXCEEDED");
+    }
+    p->live_bytes.fetch_add(total);
+    out.resources->bytes = total;
+  }
+  else {
+    finite = copy_finite(out.data.get(), static_cast<const float *>(output.data), bytes / 4);
+  }
   for (size_t i = 0; i < guard_size; i++) {
     if (static_cast<const uint8_t *>(output.data)[bytes + i] != 0xa5) {
       return fail("OUTPUT_OVERRUN");
@@ -1297,6 +1448,12 @@ Evaluation *Evaluation::get(const void *call)
   std::lock_guard lock(evaluations_lock);
   auto it = evaluations.find(call);
   return it == evaluations.end() ? nullptr : it->second;
+}
+
+void Evaluation::retain(const std::shared_ptr<ResourceLease> &resources)
+{
+  std::lock_guard lock(evaluations_lock);
+  resources_.push_back(resources);
 }
 
 void Evaluation::fail(const void *call)

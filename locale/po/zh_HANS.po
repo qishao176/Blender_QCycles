@@ -168280,6 +168280,25 @@ msgctxt "QX"
 msgid "NON_FINITE"
 msgstr "输出含非有限数值（NON_FINITE）"
 
+msgid "Missing or incompatible private node resource"
+msgstr "节点私有资源缺失或类型不兼容"
+
+msgctxt "QX"
+msgid "BAD_RESOURCE_TICKET"
+msgstr "私有资源引用无效（BAD_RESOURCE_TICKET）"
+
+msgctxt "QX"
+msgid "STALE_RESOURCE"
+msgstr "私有资源已失效（STALE_RESOURCE）"
+
+msgctxt "QX"
+msgid "RESOURCE_BUDGET_EXCEEDED"
+msgstr "私有资源超出内存预算（RESOURCE_BUDGET_EXCEEDED）"
+
+msgctxt "QX"
+msgid "RESOURCE_EVENT_FAILED"
+msgstr "无法创建资源回收事件（RESOURCE_EVENT_FAILED）"
+
 msgctxt "QX"
 msgid "UNSUPPORTED_PLATFORM"
 msgstr "当前平台不受支持（UNSUPPORTED_PLATFORM）"

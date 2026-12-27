@@ -89,6 +89,75 @@ def request(tree, ob):
     return coords(ob)
 
 
+def zones():
+    """A transform updates a stopped timeline. Re-evaluation is not a simulation tick."""
+    install("qx_schema")
+    key = "qx_schema@0.1.0"
+    ob, tree, inp, out = make()
+    control = bpy.data.objects.new("Grab target", None)
+    bpy.context.collection.objects.link(control)
+    info = tree.nodes.new("GeometryNodeObjectInfo")
+    info.inputs["Object"].default_value = control
+    move = api.new(tree, key, "offset")
+    tree.links.new(info.outputs["Location"], move.inputs[1])
+    chain(tree, inp, move, out)
+    frame = bpy.context.scene.frame_current
+    for x in (1, 4, -2, 1):
+        control.location.x = x
+        assert coords(ob) == (1 + x, 2 + x, 3 + x)
+        before = api.status(key)["requests"]
+        assert coords(ob) == (1 + x, 2 + x, 3 + x)
+        assert api.status(key)["requests"] == before and bpy.context.scene.frame_current == frame
+    log("paused transform and clean graph PASS")
+
+    def zone(graph, kind):
+        entry = graph.nodes.new("GeometryNode" + kind + "Input")
+        end = graph.nodes.new("GeometryNode" + kind + "Output")
+        assert entry.pair_with_output(end)
+        return entry, end
+
+    entry, end = zone(tree, "Repeat")
+    entry.inputs["Iterations"].default_value = 3
+    tree.links.new(inp.outputs[0], entry.inputs["Geometry"])
+    tree.links.new(entry.outputs["Geometry"], move.inputs[0])
+    chain(tree, move, end, out)
+    assert coords(ob) == (4, 5, 6), api.status(key)
+    assert api.status(key)["requests"] - before == 3
+    log("three stateless repeat steps PASS")
+    tree.nodes.remove(entry)
+    tree.nodes.remove(end)
+    chain(tree, inp, move, out)
+
+    entry, end = zone(tree, "Simulation")
+    tree.links.new(inp.outputs[0], entry.inputs["Geometry"])
+    tree.links.new(entry.outputs["Geometry"], end.inputs["Geometry"])
+    chain(tree, end, move, out)
+    before = api.status(key)["requests"]
+    assert coords(ob) == (1, 2, 3) and api.status(key)["requests"] == before
+    tree.links.new(entry.outputs["Geometry"], move.inputs[0])
+    chain(tree, move, end, out)
+    assert coords(ob) == (1, 2, 3) and api.status(key)["requests"] == before
+    log("same modifier inside and outside simulation blocked PASS")
+
+    tree.nodes.remove(entry)
+    tree.nodes.remove(end)
+    chain(tree, inp, move, out)
+    sim = bpy.data.node_groups.new("Native only", "GeometryNodeTree")
+    for direction in ("INPUT", "OUTPUT"):
+        sim.interface.new_socket(name="Geometry", in_out=direction, socket_type="NodeSocketGeometry")
+    entry, end = zone(sim, "Simulation")
+    sim.links.new(sim.nodes.new("NodeGroupInput").outputs[0], entry.inputs["Geometry"])
+    sim.links.new(entry.outputs["Geometry"], end.inputs["Geometry"])
+    sim.links.new(end.outputs[0], sim.nodes.new("NodeGroupOutput").inputs[0])
+    ob.modifiers.new("Native simulation", "NODES").node_group = sim
+    ob.modifiers.move(1, 0)
+    for x in (2, 3):
+        control.location.x = x
+        assert coords(ob) == (1 + x, 2 + x, 3 + x), api.status(key)
+    assert bpy.context.scene.frame_current == frame
+    log("separate upstream simulation and paused downstream control PASS")
+
+
 def v0():
     assert not api.packages()
     prefs = bpy.context.preferences
@@ -289,6 +358,23 @@ def v0():
     before = api.status(A)
     lnode.inputs["Bindings"].default_value = "f@bar"
     assert coords(large)[0] == 12 and api.status(A)["input_maps"] == before["input_maps"] + 1
+    # A cached 1.7 MB input must yield to another package at a 1 MiB global limit.
+    small, graph, left, right = make(22000)
+    fit = ext(graph, B, "recover", 1)
+    chain(graph, left, fit, right)
+    previous = os.environ.get("QCYCLES_NODE_STAGING_MB")
+    try:
+        os.environ["QCYCLES_NODE_STAGING_MB"] = "1"
+        assert coords(small) == (2, 3, 4) and not api.status(A)["idle_bytes"]
+        before = api.status(B)
+        fit.inputs["Offset"].default_value.x = 2
+        assert coords(small) == (3, 4, 5) and api.status(B)["input_hits"] == before["input_hits"] + 1
+    finally:
+        if previous is None:
+            os.environ.pop("QCYCLES_NODE_STAGING_MB")
+        else:
+            os.environ["QCYCLES_NODE_STAGING_MB"] = previous
+    log("shared staging pressure and reservation transfer PASS")
     repo_index = next(i for i, r in enumerate(bpy.context.preferences.extensions.repos)
                       if r.module == "user_default")
     for ident in ("qx_demo", "qx_fault"):
@@ -406,7 +492,9 @@ def wrangle():
     text.clear()
     log("clear", coords(ob), api.status(key))
     assert coords(ob) == (1, 2, 3) and "INVALID_PROGRAM" in api.status(key)["message"]
-    for invalid in ("@unknown = 2;", "@P.x = 1 / 0;", "__import__('os');", "@P.x+=1;" * 65):
+    text.from_string("@P.x+=1;" * 65)
+    assert coords(ob) == (66, 67, 68)
+    for invalid in ("@unknown = 2;", "@P.x = 1 / 0;", "__import__('os');", "@P.x+=1;" * 513):
         text.from_string(invalid)
         assert coords(ob) == (1, 2, 3) and not api.status(key)["pid"]
     text.from_string("@P.x += @ptnum; @result = @P.x * 3;")
@@ -1120,6 +1208,12 @@ elif "--gpu-memory" in __import__("sys").argv:
     compositor("GPU", memory_only=True)
 elif "--image" in __import__("sys").argv:
     compositor("CPU")
+elif "--zones" in __import__("sys").argv:
+    zones()
+elif "--private" in __import__("sys").argv:
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name("test_private.py")))["run"](
+        install, make, coords, handles, profile.parent)
 elif "--chains" in __import__("sys").argv:
     import runpy
     import sys

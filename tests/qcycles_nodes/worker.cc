@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <windows.h>
 
 #ifdef QX_IMAGE
@@ -346,6 +347,65 @@ static void process(const Task &t, Reply &r)
 }
 #else
 #  ifdef QX_SCHEMA
+#    ifdef QX_PRIVATE
+/* Only this worker knows the sample representation. Readers never mutate it.
+ * Reap retired storage before any further allocation, including after fan-out. */
+static uint32_t samples(const Task &t, const float *input, float *output)
+{
+  struct Block {
+    Ticket ticket;
+    HANDLE retired;
+    std::vector<float> values;
+  };
+  static std::vector<Block> blocks;
+  for (auto it = blocks.begin(); it != blocks.end();) {
+    if (WaitForSingleObject(it->retired, 0) == WAIT_OBJECT_0) {
+      CloseHandle(it->retired);
+      it = blocks.erase(it);
+    }
+    else {
+      ++it;
+    }
+  }
+  constexpr size_t count = 16384;
+  if (t.release_event) {
+    const HANDLE retired = HANDLE(uintptr_t(t.release_event));
+    if (WaitForSingleObject(retired, 0) != WAIT_TIMEOUT) {
+      return ComputationFailed;
+    }
+    Ticket ticket{t.header.generation, t.header.request, 1, count * sizeof(float)};
+    blocks.push_back({ticket, retired, std::vector<float>(count, *input)});
+#      ifdef QX_PRIVATE_FAULT
+    if (!strcmp(t.effect, "bad_ticket")) {
+      ticket.request--;
+    }
+    if (!strcmp(t.effect, "oversized_ticket")) {
+      ticket.bytes = UINT64_MAX;
+    }
+#      endif
+    memcpy(output, &ticket, sizeof(ticket));
+    return Ok;
+  }
+  Ticket ticket;
+  memcpy(&ticket, input, sizeof(ticket));
+  for (const Block &block : blocks) {
+    if (!memcmp(&ticket, &block.ticket, sizeof(ticket))) {
+#      ifdef QX_PRIVATE_FAULT
+      if (!strcmp(t.effect, "crash_read")) {
+        ExitProcess(91);
+      }
+      if (!strcmp(t.effect, "hang_read")) {
+        Sleep(INFINITE);
+      }
+#      endif
+      *output = block.values.back();
+      return Ok;
+    }
+  }
+  return ComputationFailed;
+}
+#    endif
+
 /* A fixture for independent layouts on one transport. All destination
  * ranges are fixed by the host, never returned as pointers or inferred from pixels. */
 static void process_sockets(const Task &t, Reply &r)
@@ -374,12 +434,16 @@ static void process_sockets(const Task &t, Reply &r)
     float *out;
     size_t step;
   } b[10]{};
-  const bool points = !strcmp(t.effect, "blend_points");
-#    ifdef QX_FAULTS
-  const bool planes = !strncmp(t.effect, "planes_", 7);
+#    ifdef QX_PRIVATE
+  constexpr bool comp = false;
+  const char *types = t.release_event ? "fR" : "rF";
 #    else
+  const bool points = !strcmp(t.effect, "blend_points");
+#      ifdef QX_FAULTS
+  const bool planes = !strncmp(t.effect, "planes_", 7);
+#      else
   const bool planes = !strcmp(t.effect, "blend_planes");
-#    endif
+#      endif
   const bool combine = !strcmp(t.effect, "combine_planes");
   const bool offset = !strcmp(t.effect, "offset");
   const bool number = !strcmp(t.effect, "double");
@@ -392,6 +456,7 @@ static void process_sockets(const Task &t, Reply &r)
                       offset  ? "pvP" :
                       number  ? "fF" :
                                 "";
+#    endif
   bool valid = t.column == strlen(types) &&
                (comp ? uint64_t(t.header.reserved) * t.reserved == t.count :
                        !t.header.reserved && !t.reserved);
@@ -399,12 +464,13 @@ static void process_sockets(const Task &t, Reply &r)
     const SocketPlane &p = table[i];
     const char code = types[i] | 32;
     const bool output = types[i] != code;
-    const uint32_t type = code == 'p' ? Positions :
+    const uint32_t type = code == 'r' ? Private :
+                          code == 'p' ? Positions :
                           code == 'v' ? Vec3 :
                           code == 'c' ? RGBA :
                                         Scalar;
-    const uint32_t width = type == Positions ? 3 : type;
-    const bool single = code == 'f' || (!comp && type == Vec3);
+    const uint32_t width = type == Private ? sizeof(Ticket) / 4 : type == Positions ? 3 : type;
+    const bool single = code == 'r' || code == 'f' || (!comp && type == Vec3);
     if (p.type != type || p.stride != 4 * width || !memchr(p.id, 0, sizeof(p.id)) ||
         (single ? p.shape != Single :
          comp   ? (p.shape != Single && p.shape != ImagePlane) :
@@ -453,6 +519,9 @@ static void process_sockets(const Task &t, Reply &r)
       }
       b[i].step = p.shape == Single ? 0 : p.stride / 4;
     }
+#    ifdef QX_PRIVATE
+    r.status = samples(t, b[0].in, b[1].out);
+#    else
     if (points) {
       if (b[5].out) {
         *b[5].out = *b[0].in;
@@ -505,6 +574,7 @@ static void process_sockets(const Task &t, Reply &r)
       *b[1].out = *b[0].in * 2;
     }
     r.status = Ok;
+#    endif
     r.format = SocketPlanes;
     r.stride = 4;
     r.count = bytes[1] / 4;

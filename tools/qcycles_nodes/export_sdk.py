@@ -33,6 +33,7 @@ scripts/modules/bpy/qcycles_nodes.py
 scripts/startup/bl_ui/node_add_menu_compositor.py
 scripts/startup/bl_ui/space_node.py
 scripts/startup/bl_ui/space_userpref.py
+source/blender/blenkernel/intern/node_tree_update.cc
 source/blender/blenkernel/intern/text.cc
 source/blender/compositor/COM_context.hh
 source/blender/compositor/COM_render_context.hh
@@ -61,6 +62,7 @@ source/blender/nodes/composite/nodes/node_composite_qx_external.cc
 source/blender/nodes/geometry/CMakeLists.txt
 source/blender/nodes/geometry/nodes/node_geo_qx_external.cc
 source/blender/nodes/intern/compositor_gizmos.cc
+source/blender/nodes/intern/geometry_nodes_lazy_function.cc
 source/blender/nodes/intern/qx_worker.cc
 source/blender/python/intern/bpy.cc
 source/blender/render/intern/compositor.cc
@@ -74,6 +76,7 @@ tests/qcycles_nodes/test_gpu_memory.py
 tests/qcycles_nodes/reject.py
 tests/qcycles_nodes/run_windows.ps1
 tests/qcycles_nodes/test_chains.py
+tests/qcycles_nodes/test_private.py
 tests/qcycles_nodes/test_compositor_policy.py
 tests/qcycles_nodes/test_curve.py
 tests/qcycles_nodes/test_drop.py
