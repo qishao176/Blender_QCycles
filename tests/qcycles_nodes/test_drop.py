@@ -104,6 +104,8 @@ def localized(keys, nodes):
     tr = bpy.app.translations
     iface = tr.pgettext_iface
     renamed = bpy.qcycles_nodes.new(nodes[1].id_data, keys["qx_image"], "gain")
+    assert renamed.name == "增益.001", renamed.name
+    renamed.name = "用户命名"
     renamed.label = "GPU Gain"  # Another effect's registered label must not override a custom name.
     for lang in ("zh_HANS", "en_US", "zh_HANS"):
         view.language = lang
@@ -113,7 +115,8 @@ def localized(keys, nodes):
             context = "QX." + keys[name]
             menu, raw, title = ZH[name]
             assert iface(label, context) == (menu if zh else label)
-            assert node.label == raw and node["qx_effect"] == effect
+            assert node.name == title and node.label == raw and node["qx_effect"] == effect, node.name
+            assert renamed.name == "用户命名"
             assert iface(raw, context + "." + effect) == (title if zh else raw)
         legacy = "Point Wrangle (Legacy)"
         assert iface(legacy, "QX." + keys["qx_wrangle"] + ".point_wrangle") == ("点属性运算（旧版）" if zh else legacy)
@@ -126,7 +129,8 @@ def localized(keys, nodes):
         paths, labels, op = [], [], SimpleNamespace()
         row = SimpleNamespace(context_string_set=lambda k, v: paths.append((k, v)),
                               menu=lambda _id, **kw: labels.append(kw["text"]))
-        layout = SimpleNamespace(row=lambda: row, operator=lambda _id, **kw: labels.append(kw["text"]) or op)
+        layout = SimpleNamespace(row=lambda: row, separator=lambda: None,
+                                 operator=lambda _id, **kw: labels.append(kw["text"]) or op)
         key = keys["qx_image"]
         ctx = SimpleNamespace(qx_path=key, space_data=SimpleNamespace(tree_type="CompositorNodeTree"))
         menu = SimpleNamespace(layout=layout)
@@ -135,7 +139,20 @@ def localized(keys, nodes):
         ctx.qx_path = key + "/Channels/RGB"
         space_node.NODE_MT_qcycles.draw(menu, ctx)
         assert labels[-1] == ("反转 RGB" if zh else "Invert RGB") and (op.package, op.effect) == (key, "invert_rgb")
+        labels.clear()
+        space_node._qcycles_roots(layout, ctx.space_data.tree_type)
+        assert labels == (["QCycles 颜色", "QCycles 图层"] if zh else ["QCycles Color", "QCycles Layers"])
+        labels.clear()
+        space_node._qcycles_roots(layout, ctx.space_data.tree_type, is_search=True)
+        assert ("QCycles 颜色 ▸ 通道 ▸ RGB ▸ 反转 RGB" if zh else
+                "QCycles Color ▸ Channels ▸ RGB ▸ Invert RGB") in labels, labels
+        assert ("QCycles 图层 ▸ 深度混合" if zh else "QCycles Layers ▸ Depth Mix") in labels
         assert renamed.label == iface(renamed.label, "QX." + key + ".gain") == "GPU Gain"
+    view.use_translate_new_dataname = False
+    untranslated = bpy.qcycles_nodes.new(nodes[1].id_data, key, "gain")
+    assert untranslated.name == "Gain", untranslated.name
+    untranslated.id_data.nodes.remove(untranslated)
+    view.use_translate_new_dataname = True
     renamed.id_data.nodes.remove(renamed)
     owner = "bl_ext.user_default.qx_image"
     assert bpy.ops.preferences.addon_disable(module=owner) == {"FINISHED"}
@@ -153,7 +170,8 @@ def editor_capture(folder, node, *, trusted):
     area.ui_type = 'GeometryNodeTree'
     area.spaces.active.show_region_ui = False
     node.inputs[0].links[0].from_node.location = (-250, 0)
-    node.outputs[0].links[0].to_node.location = (300, 0)
+    node.outputs[0].links[0].to_node.location = (node.width + 90, 0)
+    assert node.name == ("网格点属性运算" if trusted else "点属性运算（旧版）"), node.name
     if trusted:
         node.source.from_string("@unknown = 2;")
     yield 0.4
@@ -176,6 +194,113 @@ def editor_capture(folder, node, *, trusted):
         print("QX untrusted legacy Wrangle refused before dispatch", flush=True)
     with bpy.context.temp_override(area=area, region=region):
         assert bpy.ops.screen.screenshot_area(filepath=str(folder / "wrangle.png")) == {"FINISHED"}
+    if trusted:
+        yield from inline_edit(folder, node, area, region)
+
+
+def inline_edit(folder, node, area, region):
+    # Use a point in the first two lines beneath the header and ID selector.
+    scale = bpy.context.preferences.system.ui_scale
+    x, y = region.view2d.view_to_region((node.location.x + 50) * scale, (node.location.y - 78) * scale)
+    window = bpy.context.window
+    pos = dict(x=region.x + x, y=region.y + y)
+
+    def key(event, char=None, **mods):
+        window.event_simulate(type=event, value="PRESS", **pos, **mods, **({"unicode": char} if char else {}))
+        window.event_simulate(type=event, value="RELEASE", **pos, **mods)
+
+    def program():
+        return bpy.data.texts["Program"].as_string()
+
+    original = program()
+    code = "@P.x += 4;\n@P.x += 1;"
+    with bpy.context.temp_override(area=area, region=region):
+        bpy.ops.ed.undo_push(message="Before inline edit")
+    for finish in ("ESC", "RET"):
+        window.event_simulate(type="MOUSEMOVE", value="NOTHING", **pos)
+        yield 0.15
+        key("LEFTMOUSE")
+        yield 0.15
+        key("A", ctrl=True)
+        for ch in code:
+            if ch == "\n":
+                key("RET", shift=True)
+            else:
+                key("A", char=ch)
+        yield 0.25
+        assert program() == original, program()
+        key(finish)
+        yield 0.3
+        assert program() == (code if finish == "RET" else original), (finish, program())
+    ob = bpy.context.scene.objects["Cube"]
+    data = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    assert [v.co.x for v in data.vertices] == [v.co.x + 5 for v in ob.data.vertices]
+    with bpy.context.temp_override(area=area, region=region):
+        assert bpy.ops.screen.screenshot_area(filepath=str(folder / "inline.png")) == {"FINISHED"}
+    key("Z", ctrl=True)
+    yield 0.4
+    assert program() == original, program()
+    key("Z", ctrl=True, shift=True)
+    yield 0.4
+    assert program() == code, program()
+    print("QX inline Wrangle cancel, multiline, commit, geometry, undo and redo", flush=True)
+
+    # Search an old node whose data name does not contain its translated title.
+    tree = bpy.data.node_groups["Wrangle"]
+    target = next(n for n in tree.nodes if n.bl_idname == "GeometryNodeQXExternal")
+    target.name = "Existing name"
+    pos.update(x=region.x + region.width // 2, y=region.y + region.height // 2)
+    for query in ("网格点属性运算", "Mesh Point Wrangle"):
+        for n in tree.nodes:
+            n.select = False
+        tree.nodes.active = None
+        window.event_simulate(type="MOUSEMOVE", value="NOTHING", **pos)
+        yield 0.15
+        key("F", ctrl=True)
+        yield 0.25
+        key("A", ctrl=True)
+        for ch in query:
+            key("A", char=ch)
+        yield 0.25
+        key("RET")
+        yield 0.3
+        assert target.select and target.name == "Existing name", query
+    print("QX node find translated and original title", flush=True)
+    key("F3")
+    yield 0.35
+    key("A", ctrl=True)
+    for ch in "面角属性运算":
+        key("A", char=ch)
+    yield 0.3
+    key("RET")
+    yield 0.35
+    corner = tree.nodes.active
+    assert corner and corner.get("qx_effect") == "corner_wrangle" and corner.name == "面角属性运算", corner
+    key("LEFTMOUSE")
+    yield 0.25
+    print("QX menu search translated node creation", flush=True)
+
+    # Exercise the native New button with two independent programs visible.
+    assert corner.source is None
+    corner.location = (target.location.x, target.location.y - 375)
+    yield 0.2
+    with bpy.context.temp_override(area=area, region=region):
+        bpy.ops.node.view_all()
+    yield 0.45
+    for dy in (36, 78):
+        x, y = region.view2d.view_to_region((corner.location.x + 105) * scale, (corner.location.y - dy) * scale)
+        pos.update(x=region.x + x, y=region.y + y)
+        window.event_simulate(type="MOUSEMOVE", value="NOTHING", **pos)
+        yield 0.15
+        key("LEFTMOUSE")
+        yield 0.25
+        assert corner.source and corner.source != target.source and corner.source.as_string() == ""
+    for ch in "@weight = @vtxnum;":
+        key("A", char=ch)
+    key("RET")
+    yield 0.3
+    assert corner.source.as_string() == "@weight = @vtxnum;" and program() == code
+    print("QX new Text, independent inline sources PASS", flush=True)
 
 
 def drop(path):
@@ -205,6 +330,7 @@ def steps(folder):
     assert bpy.ops.extensions.package_install_files.poll()
     prefs.view.language = "zh_HANS"
     prefs.view.use_translate_interface = prefs.view.use_translate_tooltips = True
+    prefs.view.use_translate_new_dataname = True
     keys = {}
     for name, (editor, label, effect) in PACKAGES.items():
         path = folder / ("节点 测试 " + name + ".zip")

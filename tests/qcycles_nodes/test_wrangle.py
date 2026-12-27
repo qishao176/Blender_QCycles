@@ -94,6 +94,121 @@ def run(make, ext, chain, evaluated):
     assert api.status(key)["pid"] and api.status(key)["generation"] > status["generation"]
     print("QX Point expressions PASS", len(cases), "invalid programs and recovery", flush=True)
     _mesh_domains(make, ext, chain, evaluated, key)
+    _inline_source(make, ext, chain, evaluated, key)
+
+
+def _inline_source(make, ext, chain, evaluated, key):
+    import os
+    from pathlib import Path
+
+    import bpy
+
+    directory = Path(os.environ["BLENDER_USER_EXTENSIONS"]).resolve().parent
+    api = bpy.qcycles_nodes
+    text = bpy.data.texts.new("Shared inline source")
+    text.use_fake_user = False
+    code = "// 共享源码\n@P.x += @offset.x;\n@weight += @ptnum;\n\n"
+    text.qx_source = code
+    assert text.qx_source == text.as_string() == code
+    assert [line.body for line in text.lines] == code.split("\n")
+    text.cursor_set(1, character=2)
+    text.qx_source = code
+    assert (text.current_line_index, text.current_character) == (1, 2)
+    objects = []
+    for offset in (2, 7):
+        ob, tree, inp, out = make()
+        node = ext(tree, key, "mesh_wrangle", offset)
+        node.name = "Inline"
+        node.source = text
+        node.inputs["Bindings"].default_value = "f@weight"
+        chain(tree, inp, node, out)
+        objects.append(ob.name)
+    text_name = text.name
+
+    def check(program, factor):
+        # Do not tag either tree manually. The Text edit must invalidate both.
+        source = bpy.data.texts[text_name]
+        assert source.users == 2 and source.qx_source == source.as_string() == program
+        for name, offset in zip(objects, (2, 7)):
+            obj = bpy.data.objects[name]
+            bound = obj.modifiers["qx_modifier"].node_group.nodes["Inline"]
+            assert bound.source == source
+            mesh = evaluated(obj)
+            assert [v.co.x for v in mesh.vertices] == [x + offset * factor for x in (1, 2, 3)]
+            assert [v.value for v in mesh.attributes["weight"].data] == [2, 1, 2]
+            assert [v.co.x for v in obj.data.vertices] == [1, 2, 3]
+            assert [v.value for v in obj.data.attributes["weight"].data] == [2, 0, 0]
+
+    check(code, 1)
+    baseline = api.status(key)
+    changed = code.replace("@offset.x", "@offset.x * 3")
+    text.qx_source = changed
+    check(changed, 3)
+    info = api.status(key)
+    assert info["pid"] == baseline["pid"] != 0 and info["compilations"] == baseline["compilations"] + 1, info
+    text.from_string(code)
+    check(code, 1)
+    text.qx_source = changed
+    check(changed, 3)
+    assert api.status(key)["compilations"] == info["compilations"]
+
+    # The wire includes one extra LF. Check UTF-8 bytes, not Python character counts.
+    limit = changed.replace(" * 3", " * 5") + "//" + "x" * (65535 - len(changed.encode()) - 2)
+    assert len(limit.encode()) == 65535 and len(limit) < 65535
+    text.qx_source = limit
+    check(limit, 5)
+    assert api.status(key)["compilations"] == info["compilations"] + 1
+    text.qx_source = limit.replace(" * 5", " * 4") + "x"
+    check(limit, 5)
+    assert api.status(key)["compilations"] == info["compilations"] + 1
+    text.qx_source = changed
+    check(changed, 3)
+    path = str(directory / "inline_source.blend")
+    assert bpy.ops.wm.save_as_mainfile(filepath=path) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True) == {'FINISHED'}
+    check(changed, 3)
+    bpy.data.texts[text_name].qx_source = code
+    check(code, 1)
+
+    def readonly(source):
+        original = source.as_string()
+        assert source.is_property_readonly("qx_source")
+        try:
+            source.qx_source = "replacement"
+        except AttributeError as exc:
+            assert "qx_source" in str(exc)
+        else:
+            raise AssertionError("Read-only source accepted a write")
+        assert source.as_string() == original
+
+    other = bpy.data.texts.new("Protected source")
+    other.from_string("# Protected\n")
+    other.use_module = True
+    readonly(other)
+    other.use_module = False
+    # Oversized Text created outside the inline control must survive unchanged.
+    oversized = "//\n" + "界" * 21844 + "\n"
+    assert len(oversized.encode()) == 65536
+    other.from_string(oversized)
+    assert other.as_string() == oversized
+    readonly(other)
+    other.clear()
+    assert other.qx_source == "" and not other.is_property_readonly("qx_source")
+    other.qx_source = code
+    other.qx_source = ""
+    assert other.as_string() == ""
+    other.write(code)
+    assert other.qx_source == code
+    path = str(directory / "inline_library.blend")
+    name = other.name
+    bpy.data.libraries.write(path, {other}, fake_user=True)
+    bpy.data.texts.remove(other)
+    with bpy.data.libraries.load(path, link=True) as (_, dest):
+        dest.texts = [name]
+    linked = dest.texts[0]
+    assert linked.library and linked.qx_source == code
+    readonly(linked)
+    print("QX inline Text UTF-8, size limits, read-only, shared evaluation, cache and reopen PASS", flush=True)
 
 
 def _mesh_domains(make, ext, chain, evaluated, key):

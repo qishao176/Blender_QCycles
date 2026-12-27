@@ -131,6 +131,10 @@ platforms = ["windows-x64"]
         init = entry.replace("REQUIRED_TEMPLATES", "set(" + repr(required) + ")")
         zip_file.writestr("__init__.py", init.replace("HAS_TRANSLATIONS", str("translations" in spec)))
         zip_file.writestr("nodes.json", json.dumps(spec, indent=2))
+        if ident == "qx_wrangle":
+            zip_file.writestr("examples/Wrangle_Ripples.vfl",
+                              "float r = length(set(@P.x, @P.y, 0));\n"
+                              "@P.z += 0.25 * sin(5 * r + @offset.x);")
         zip_file.write(exe, "worker.exe")
     if ident in {"qx_wrangle", "qx_image", "qx_layers"}:
         # Keep destructive fault fixtures and intermediate files out of the user-facing folder.
