@@ -776,7 +776,7 @@ static PyObject *qx_status(PyObject *, PyObject *arg)
     return nullptr;
   }
   const auto s = nodes::qx::status(key);
-  return Py_BuildValue("{sO,sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss,sK,sK,sK,sK,sK,sK,sK,sK,sK,sK}",
+  return Py_BuildValue("{sO,sK,sK,sK,sK,sK,ss,ss,sI,sI,sO,ss,ss,sK,sK,sK,sK,sK,sK,sK,sK,sK,sK,sK}",
                        "preview_ready",
                        s.preview_ready ? Py_True : Py_False,
                        "pid",
@@ -809,6 +809,8 @@ static PyObject *qx_status(PyObject *, PyObject *arg)
                        s.output_maps,
                        "input_hits",
                        s.input_hits,
+                       "geometry_hits",
+                       s.geometry_hits,
                        "idle_bytes",
                        s.idle_bytes,
                        "input_bytes_total",

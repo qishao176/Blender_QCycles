@@ -44,6 +44,12 @@ std::shared_ptr<const T> get(const GenericKey &key, FunctionRef<std::unique_ptr<
 std::shared_ptr<CachedValue> get_base(const GenericKey &key,
                                       FunctionRef<std::unique_ptr<CachedValue>()> compute_fn);
 
+/** Look up an existing value without creating a placeholder on a miss. */
+std::shared_ptr<CachedValue> lookup(const GenericKey &key);
+
+/** Current approximate cache budget in bytes. */
+int64_t approximate_size_limit();
+
 /**
  * Set how much memory the cache is allowed to use. This is only an approximation because counting
  * the memory is not 100% accurate, and for some types the memory usage may even change over time.

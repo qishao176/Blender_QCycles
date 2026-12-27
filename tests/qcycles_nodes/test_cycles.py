@@ -80,10 +80,10 @@ def _prepare(scene, ob):
     tree.links.new(emit.outputs["Emission"], output.inputs["Surface"])
 
 
-def _measure(path, frame, opacity=1.0):
+def _measure(path, frame, opacity=1.0, side=SIDE):
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
-        assert tuple(image.size) == (SIDE, SIDE) and image.channels == 4 and image.is_float
+        assert tuple(image.size) == (side, side) and image.channels == 4 and image.is_float
         pixels = image.pixels[:]
     finally:
         bpy.data.images.remove(image)
@@ -92,17 +92,17 @@ def _measure(path, frame, opacity=1.0):
     area = sum(alpha)
     # The orthographic triangle has a 2-unit base, 1-unit height and
     # vertices (frame-1, 0), (frame, 1), (frame+1, 0) in world space.
-    scale = SIDE / SCALE
+    scale = side / SCALE
     assert abs(area - opacity * scale ** 2) < 0.08 * scale ** 2, (path, area)
-    x = sum((i % SIDE + 0.5) * a for i, a in enumerate(alpha)) / area
-    y = sum((i // SIDE + 0.5) * a for i, a in enumerate(alpha)) / area
+    x = sum((i % side + 0.5) * a for i, a in enumerate(alpha)) / area
+    y = sum((i // side + 0.5) * a for i, a in enumerate(alpha)) / area
     # EXR is linear and premultiplied. The mean of linearly interpolated
     # vertex weights across the triangle equals the weight at its centroid.
     strength = sum(pixels[::4]) / area
     print("QX Cycles", path.name, "area, centroid x/y, mean weight",
           tuple(round(v, 4) for v in (area, x, y, strength)), flush=True)
-    assert abs(x - (SIDE / 2 + (frame - 2) * scale)) < 0.75, (path, x)
-    assert abs(y - (SIDE / 2 - scale / 6)) < 0.75, (path, y)
+    assert abs(x - (side / 2 + (frame - 2) * scale)) < 0.75, (path, x)
+    assert abs(y - (side / 2 - scale / 6)) < 0.75, (path, y)
     assert abs(strength - frame) < 0.12, (path, strength)
 
 
@@ -178,6 +178,71 @@ def _composite(scene, directory, device):
         layer.use_pass_z = False
 
 
+def _motion(scene, directory, device, node=None, program=None):
+    """Exercise real resampling, including a fault away from the center frame."""
+    r, c = scene.render, scene.cycles
+    layer = scene.view_layers[0]
+    phase = "packed" if node is None else "live"
+    r.use_persistent_data = True
+    modes = ["vector", "blur"]
+    if device == "OPTIX" and hasattr(c, "dlss_render_density"):
+        modes.append("dlss")
+    try:
+        for mode in modes:
+            layer.use_pass_vector = mode == "vector"
+            r.use_motion_blur = mode == "blur"
+            r.motion_blur_shutter = 0.5
+            c.use_denoising = mode == "dlss"
+            # Keep enough interior pixels to measure a filtered DLSS silhouette.
+            side = 384 if c.use_denoising else SIDE
+            r.resolution_x = r.resolution_y = side
+            if c.use_denoising:
+                c.denoiser = "DLSS"
+                c.dlss_render_density = 65
+                c.dlss_animation_first_samples = 8
+                c.dlss_animation_next_samples = 4
+            if node is not None:
+                # Only time 2.0 divides by zero. Also test a shifted shutter center
+                # that fails on the very first frame change, before the motion loop.
+                fraction = 0.75 if mode == "blur" else 0.0
+                r.motion_blur_position = "START" if mode == "blur" else "CENTER"
+                node.source.from_string(program + "\n@P.x += 1 / @offset.x + 1;")
+                scene.frame_set(1, subframe=fraction)
+                path = directory / f"{device}_{mode}_failed.exr"
+                r.filepath = str(path)
+                writes = []
+
+                def written(*_):
+                    writes.append(True)
+
+                bpy.app.handlers.render_write.append(written)
+                try:
+                    try:
+                        result = bpy.ops.render.render(write_still=True)
+                    except RuntimeError as error:
+                        assert "QCycles solve failed at motion sample 2." in str(error), error
+                    else:
+                        assert result == {'CANCELLED'}, result
+                    assert not writes and not path.exists()
+                    assert scene.frame_current == 1 and scene.frame_subframe == fraction
+                finally:
+                    r.motion_blur_position = "CENTER"
+                    bpy.app.handlers.render_write.remove(written)
+                    node.source.from_string(program)
+            scene.frame_set(2)
+            path = directory / f"{device}_{mode}_{phase}.exr"
+            r.filepath = str(path)
+            assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
+            assert scene.frame_current == 2 and scene.frame_subframe == 0
+            _measure(path, 2, side=side)
+            if mode == "vector" and node is not None:
+                _render(scene, directory, device, "vector")
+            print("QX Cycles", device, phase, mode, "resampling PASS", flush=True)
+    finally:
+        r.resolution_x = r.resolution_y = SIDE
+        layer.use_pass_vector = r.use_motion_blur = r.use_persistent_data = c.use_denoising = False
+
+
 def live(scene, ob, node, program, directory):
     api = bpy.qcycles_nodes
     assert node["qx_effect"] == "mesh_wrangle" and api.status(KEY)["pid"]
@@ -187,6 +252,8 @@ def live(scene, ob, node, program, directory):
         for device in _devices():
             _configure(scene, device)
             scene.frame_set(1)
+            # Require three real requests even if other tests already seeded these samples.
+            api.cancel(KEY)
             before = api.status(KEY)
             _render(scene, directory, device, "live")
             after = api.status(KEY)
@@ -203,6 +270,7 @@ def live(scene, ob, node, program, directory):
             recovered = api.status(KEY)
             assert recovered["generation"] > after["generation"] and recovered["pid"], recovered
             print("QX Cycles", device, "live, frame 2 stop and recovery PASS", flush=True)
+            _motion(scene, directory, device, node, program)
     finally:
         # Restore the settings used by the shared 16x16 render-order probe.
         scene.render.engine = previous
@@ -218,6 +286,7 @@ def baked(scene, ob, directory):
         for device in _devices():
             _configure(scene, device)
             _render(scene, directory, device, "packed")
+            _motion(scene, directory, device)
             assert not api.status(KEY)["pid"] and all(item["key"] != KEY for item in api.packages())
             print("QX Cycles", device, "reopened packed Bake without package PASS", flush=True)
     finally:

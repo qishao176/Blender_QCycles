@@ -1836,6 +1836,12 @@ static void modifyGeometry(ModifierData *md,
   nodes::qx::Evaluation evaluation(usage.external ? &call_data : nullptr);
   bke::GeometrySet original;
   if (usage.external) {
+    /* Bake runs its own transaction. Never read or seed live samples during that job. */
+    if (DEG_get_mode(ctx->depsgraph) == DAG_EVAL_RENDER ||
+        (DEG_is_active(ctx->depsgraph) && !nodes::qx::Evaluation::get(ctx->depsgraph)))
+    {
+      evaluation.geometry_owner = nmd->runtime->cache;
+    }
     original = geometry_set;
   }
   geometry_set = nodes::execute_geometry_nodes_on_geometry(

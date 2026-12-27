@@ -14,6 +14,7 @@
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_object_types.h"
+#include "DNA_scene_types.h"
 #include "DNA_text_types.h"
 #include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_qx.hh"
@@ -503,13 +504,21 @@ static void execute(GeoNodeExecParams params)
     return fail("An earlier node failed in this modifier");
   }
   const Depsgraph *graph = params.user_data()->call_data->modifier_data->depsgraph;
-  if (graph && DEG_get_mode(graph) == DAG_EVAL_RENDER) {
-    const auto *phase = qx::Evaluation::get(graph);
-    if (!phase || !phase->allow_solve) {
-      return fail("Render-time resampling requires precomputed geometry");
-    }
+  const bool render = graph && DEG_get_mode(graph) == DAG_EVAL_RENDER;
+  if (render && !qx::Evaluation::get(graph)) {
+    return fail("Render evaluation requires a guarded dependency graph");
   }
   qx::Batch batch{};
+  if (graph && !scope->geometry_owner.expired()) {
+    const ComputeContextHash &hash = params.user_data()->compute_context->hash();
+    batch.sample.owner = scope->geometry_owner;
+    batch.sample.context[0] = hash.v1;
+    batch.sample.context[1] = hash.v2;
+    batch.sample.node = node.identifier;
+    batch.sample.scene = DEG_get_input_scene(graph)->id.session_uid;
+    batch.sample.time = DEG_get_ctime(graph);
+    batch.sample.render = render;
+  }
   batch.effect = qx::binding(node, "qx_effect");
   bool program = false;
   const qx::Effect *descriptor = nullptr;

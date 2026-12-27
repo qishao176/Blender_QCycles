@@ -4,6 +4,8 @@
 #include "BKE_idprop.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
+#include "BLI_memory_cache.hh"
+#include "BLI_memory_counter.hh"
 #include "BLI_simd.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_string_utf8.hh"
@@ -996,6 +998,60 @@ void Reservation::release()
   bytes = 0;
 }
 
+#ifdef _WIN32
+/* Store only numeric inputs and validated outputs. Native attributes, materials and
+ * instances always come from this evaluation. The Blender memory cache owns eviction.
+ * A worker generation is unique across packages. Its lane serializes access to a slot. */
+struct SampleKey final : GenericKey {
+  GeometrySample sample;
+  uint64_t generation, epoch, count, triangles, input_size, output_size, prefix_size;
+  bool sockets;
+
+  uint64_t hash() const override
+  {
+    return get_default_hash(
+        sample.context[0], sample.node, sample.scene, sample.time, generation, epoch);
+  }
+
+  bool equal_to(const GenericKey &other) const override
+  {
+    const auto *key = dynamic_cast<const SampleKey *>(&other);
+    if (!key) {
+      return false;
+    }
+    const GeometrySample &s = key->sample;
+    return generation == key->generation && epoch == key->epoch && count == key->count &&
+           triangles == key->triangles && sockets == key->sockets &&
+           input_size == key->input_size && prefix_size == key->prefix_size &&
+           output_size == key->output_size && sample.scene == s.scene && sample.time == s.time &&
+           sample.node == s.node && sample.context[0] == s.context[0] &&
+           sample.context[1] == s.context[1] && !sample.owner.owner_before(s.owner) &&
+           !s.owner.owner_before(sample.owner);
+  }
+
+  std::unique_ptr<GenericKey> to_storable() const override
+  {
+    return std::make_unique<SampleKey>(*this);
+  }
+};
+
+struct GeometryResult final : memory_cache::CachedValue {
+  uint64_t size;
+  std::unique_ptr<char[]> data;
+  std::string warning;
+
+  GeometryResult(const uint64_t size, std::unique_ptr<char[]> data)
+      : size(size), data(std::move(data))
+  {
+  }
+
+  void count_memory(MemoryCounter &memory) const override
+  {
+    memory.add(sizeof(SampleKey) + sizeof(*this) + size + sizeof(Reply::diagnostic));
+  }
+};
+#endif
+
 static bool admit(const Module &module, const uint64_t bytes, Reservation *lease)
 {
   if (bytes > module->budget) {
@@ -1026,6 +1082,15 @@ static bool admit(const Module &module, const uint64_t bytes, Reservation *lease
       return false;
     }
     limit = mb << 20;
+  }
+  if (bytes <= limit && bytes > std::min(status.ullAvailPhys, status.ullAvailPageFile) / 2) {
+    /* Give active solves priority over old samples. Evict only our own data and do it
+     * outside the registry lock, before checking available memory again. */
+    memory_cache::remove_if(
+        [](const GenericKey &key) { return dynamic_cast<const SampleKey *>(&key) != nullptr; });
+    if (!GlobalMemoryStatusEx(&status)) {
+      return false;
+    }
   }
   std::lock_guard lock(registry_lock);
   /* Claim an idle allocation and its existing charge together. A queued
@@ -1295,7 +1360,7 @@ static std::string attempt(const Module &p,
   Region &input = slot->region;
   Region output;
   out.data.reset(new (std::nothrow) float[bytes / 4]);
-  if (!out.data || !output.create(bytes + guard_size)) {
+  if (!out.data) {
     return reject("HOST_CPU_OOM");
   }
   const auto allocated = Clock::now();
@@ -1367,6 +1432,76 @@ static std::string attempt(const Module &p,
   }
   if (!image && !b.plan) {
     memcpy(static_cast<char *>(input.data) + payload, b.selection, b.count);
+  }
+  /* Called under the registry lock, including on a geometry cache hit. */
+  auto recycle_input = [&]() {
+    if (WaitForSingleObject(p->child->process.h, 0) == WAIT_TIMEOUT) {
+      slot->bytes = input_bytes;
+      slot->generation = p->child->generation;
+      slot->epoch = epoch;
+      slot->count = b.count;
+      slot->width = b.width;
+      slot->height = b.height;
+      slot->flags = b.layers ? b.layers->singles : uint32_t(b.single_color);
+      memcpy(slot->effect, b.effect.c_str(), b.effect.size() + 1);
+      p->idle.release();
+      p->idle.input = std::move(slot);
+      p->idle.bytes = input_bytes;
+      lease.bytes -= input_bytes;
+    }
+  };
+  /* Time alone cannot identify a solve. Frame callbacks can change the mesh, selection,
+   * fields, reference columns, output demand or code even at the same subframe. Compare
+   * the complete worker input, including the extra arguments outside its input mapping.
+   * Never store shared mappings, private resource tickets or transient preview state. */
+  std::shared_ptr<GeometryResult> cached;
+  const uint64_t prefix_size = sizeof(b.offset) + b.effect.size() + 1 + b.source.size();
+  const uint64_t sample_size = prefix_size + input_bytes + bytes;
+  const bool cacheable = !image && !b.preview.session && !b.sample.owner.expired() &&
+                         (!b.plan || (!b.plan->private_output && !b.plan->private_epoch)) &&
+                         int64_t(sample_size + sizeof(SampleKey) + sizeof(GeometryResult) +
+                                 sizeof(Reply::diagnostic)) <= memory_cache::approximate_size_limit();
+  auto sample_key = [&]() {
+    SampleKey key;
+    key.sample = b.sample;
+    key.generation = p->child->generation;
+    key.epoch = epoch;
+    key.input_size = input_bytes;
+    key.count = b.count;
+    key.triangles = b.triangle_count;
+    key.sockets = b.plan != nullptr;
+    key.output_size = bytes;
+    key.prefix_size = prefix_size;
+    return key;
+  };
+  if (cacheable && p->child) {
+    cached = std::static_pointer_cast<GeometryResult>(memory_cache::lookup(sample_key()));
+    const char *data = cached ? cached->data.get() : nullptr;
+    /* Explicit viewport updates still execute the worker. Their successful results can seed
+     * a subsequent render, even when the renderer uses a separate dependency graph. */
+    if (data && b.sample.render && !memcmp(data, b.offset, sizeof(b.offset)) &&
+        !memcmp(data + sizeof(b.offset), b.effect.c_str(), b.effect.size() + 1) &&
+        !memcmp(data + prefix_size - b.source.size(), b.source.data(), b.source.size()) &&
+        !memcmp(data + prefix_size, input.data, input_bytes))
+    {
+      memcpy(out.data.get(), data + prefix_size + input_bytes, bytes);
+      out.epoch = epoch;
+      out.warning = cached->warning;
+      {
+        std::lock_guard lock(registry_lock);
+        if (!current(p, epoch)) {
+          return "CANCELLED";
+        }
+        recycle_input();
+      }
+      std::lock_guard guard(p->diagnostics);
+      ++p->info.geometry_hits;
+      p->info.message = b.effect + " " + (out.warning.empty() ? "OK" : out.warning);
+      return {};
+    }
+  }
+  if (!output.create(bytes + guard_size)) {
+    return reject("HOST_CPU_OOM");
   }
   memset(static_cast<uint8_t *>(output.data) + bytes, 0xa5, guard_size);
   memset(output.data, 0xff, bytes); /* Unwritten floats fail finite validation. */
@@ -1532,6 +1667,37 @@ static std::string attempt(const Module &p,
   }
   out.epoch = epoch;
   const auto checked = Clock::now();
+  const std::string detail = reply_diagnostic(reply);
+  if (detail.starts_with("WARNING ") && detail.size() > 8) {
+    out.warning = detail;
+  }
+  if (cacheable) {
+    /* Only admit a slot after validating the reply. An allocation failure is a cache miss. */
+    if (!cached) {
+      MEMORYSTATUSEX memory{};
+      memory.dwLength = sizeof(memory);
+      if (GlobalMemoryStatusEx(&memory) &&
+          sample_size <= std::min(memory.ullAvailPhys, memory.ullAvailPageFile) / 2)
+      {
+        std::unique_ptr<char[]> data(new (std::nothrow) char[sample_size]);
+        if (data) {
+          cached = std::static_pointer_cast<GeometryResult>(
+              memory_cache::get_base(sample_key(), [&]() {
+                return std::make_unique<GeometryResult>(sample_size, std::move(data));
+              }));
+        }
+      }
+    }
+    if (cached && cached.use_count() > 1) {
+      char *data = cached->data.get();
+      memcpy(data, b.offset, sizeof(b.offset));
+      memcpy(data + sizeof(b.offset), b.effect.c_str(), b.effect.size() + 1);
+      memcpy(data + prefix_size - b.source.size(), b.source.data(), b.source.size());
+      memcpy(data + prefix_size, input.data, input_bytes);
+      memcpy(data + prefix_size + input_bytes, out.data.get(), bytes);
+      cached->warning = out.warning;
+    }
+  }
   {
     std::lock_guard lock(registry_lock);
     if (!current(p, epoch)) {
@@ -1544,20 +1710,7 @@ static std::string attempt(const Module &p,
       p->preview_generation = p->child->generation;
       p->info.preview_ready = true;
     }
-    if (WaitForSingleObject(p->child->process.h, 0) == WAIT_TIMEOUT) {
-      slot->bytes = input_bytes;
-      slot->generation = p->child->generation;
-      slot->epoch = epoch;
-      slot->count = b.count;
-      slot->width = b.width;
-      slot->height = b.height;
-      slot->flags = b.layers ? b.layers->singles : uint32_t(b.single_color);
-      memcpy(slot->effect, b.effect.c_str(), b.effect.size() + 1);
-      p->idle.release();
-      p->idle.input = std::move(slot);
-      p->idle.bytes = input_bytes;
-      lease.bytes -= input_bytes;
-    }
+    recycle_input();
   }
   std::lock_guard guard(p->diagnostics);
   using Ns = std::chrono::nanoseconds;
@@ -1568,10 +1721,8 @@ static std::string attempt(const Module &p,
   p->info.compilations = reply.compilations;
   /* Attach a warning to this request, never to another instance of the same effect.
    * Only a validated successful reply may keep its output and report a warning. */
-  const std::string detail = reply_diagnostic(reply);
-  if (detail.starts_with("WARNING ") && detail.size() > 8) {
-    out.warning = detail;
-    p->info.message = b.effect + " " + detail;
+  if (!out.warning.empty()) {
+    p->info.message = b.effect + " " + out.warning;
   }
   else {
     p->info.message = b.effect + " OK";
@@ -1625,7 +1776,7 @@ std::string run(const Module &p, const Batch &b, Reservation &lease, Candidate &
 
 static std::mutex evaluations_lock;
 static std::map<const void *, Evaluation *> evaluations;
-Evaluation::Evaluation(const void *call, bool allow) : call_(call), allow_solve(allow)
+Evaluation::Evaluation(const void *call) : call_(call)
 {
   if (call_) {
     std::lock_guard lock(evaluations_lock);

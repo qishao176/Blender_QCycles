@@ -40,6 +40,8 @@ scripts/startup/bl_ui/space_userpref.py
 source/blender/blenkernel/BKE_callbacks.hh
 source/blender/blenkernel/intern/node_tree_update.cc
 source/blender/blenkernel/intern/text.cc
+source/blender/blenlib/BLI_memory_cache.hh
+source/blender/blenlib/intern/memory_cache.cc
 source/blender/compositor/COM_context.hh
 source/blender/compositor/COM_render_context.hh
 source/blender/compositor/intern/context.cc
