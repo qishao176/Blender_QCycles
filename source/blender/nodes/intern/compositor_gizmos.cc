@@ -29,6 +29,8 @@
 #include "DNA_space_types.h"
 #include "DNA_windowmanager_types.h"
 
+#include "DEG_depsgraph_query.hh"
+
 #include "ED_gizmo_library.hh"
 #include "ED_image.hh"
 
@@ -40,10 +42,13 @@
 #include "RNA_access.hh"
 #include "RNA_prototypes.hh"
 
+#include "UI_resources.hh"
+
 #include "WM_api.hh"
 #include "WM_types.hh"
 
 #include "NOD_compositor_gizmos.hh" /* Own include. */
+#include "NOD_compositor_curve.hh"
 #include "NOD_eval_log.hh"
 #include "NOD_qx.hh"
 
@@ -319,19 +324,23 @@ void bbox_draw_prepare_space_image(const bContext *C, wmGizmoGroup *gzgroup)
 /* One native gizmo per editor, regardless of the number of Bezier points.
  * The overlay is independent of the compositor result and of Worker execution. */
 struct CurveTarget {
-  uint tree, curve;
+  uint tree, curve, binding;
   int node, count;
+  CurvePixelTransform transform;
   bool operator==(const CurveTarget &) const = default;
 };
 
 struct CurveDrag {
   CurveTarget target;
-  int index;
+  int index, part;
   int2 mouse;
-  float3 initial[3];
+  BezTriple initial;
 };
 
-static const Nurb *active_path(const bContext *C, CurveTarget *target = nullptr, ID **owner = nullptr)
+static const Nurb *active_path(const bContext *C,
+                               CurveTarget *target = nullptr,
+                               ID **owner = nullptr,
+                               CurvePixelTransform *display = nullptr)
 {
   SpaceNode *snode = CTX_wm_space_node(C);
   if (snode) {
@@ -348,16 +357,47 @@ static const Nurb *active_path(const bContext *C, CurveTarget *target = nullptr,
   }
   bNodeTree *tree = snode ? snode->edittree : nullptr;
   bNode *node = tree ? bke::node_get_active(*tree) : nullptr;
-  if (!node || !qx::has_curve_gizmo(*node)) {
+  if (!node || node->is_muted() || !(node->custom2 & 2)) {
     return nullptr;
   }
-  const Nurb *nu = qx::bezier_2d(node->id);
+  ID *data = node->id;
+  CurvePixelTransform transform;
+  if (node->is_type("CompositorNodeBezierPath"_ustr)) {
+    if (!data || data->id_type() != ID_OB || ID_MISSING(data)) {
+      return nullptr;
+    }
+    Object *object = id_cast<Object *>(data);
+    if (object->type != OB_CURVES_LEGACY || (target && ID_IS_OVERRIDE_LIBRARY(data))) {
+      return nullptr;
+    }
+    if (target || display) {
+      const Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
+      const ID *eval = depsgraph ? DEG_get_evaluated_id(depsgraph, data) : nullptr;
+      if (!eval) {
+        return nullptr;
+      }
+      transform = CurvePixelTransform(*id_cast<const Object *>(eval));
+      if ((target && !transform.editable()) || !std::isfinite(transform.determinant()) ||
+          !std::isfinite(transform.origin.x) || !std::isfinite(transform.origin.y))
+      {
+        return nullptr;
+      }
+    }
+    data = object->data;
+  }
+  else if (!qx::has_curve_gizmo(*node)) {
+    return nullptr;
+  }
+  if (display) {
+    *display = transform;
+  }
+  const Nurb *nu = qx::bezier_2d(data);
   if (!nu) {
     return nullptr;
   }
   /* Only the progress socket is meant to be animated during direct manipulation.
    * Never edit an evaluated ID or compete with another source of point positions. */
-  const Curve *cu = id_cast<const Curve *>(node->id);
+  const Curve *cu = id_cast<const Curve *>(data);
   if (cu->key || (cu->adt && (cu->adt->action || cu->adt->drivers.first() ||
                               cu->adt->nla_tracks.first())))
   {
@@ -366,26 +406,44 @@ static const Nurb *active_path(const bContext *C, CurveTarget *target = nullptr,
   if (target) {
     Main *main = CTX_data_main(C);
     if (!BKE_id_is_editable(main, &tree->id) || !BKE_id_is_editable(main, node->id) ||
-        ID_IS_OVERRIDE_LIBRARY(node->id))
+        !BKE_id_is_editable(main, data) || ID_IS_OVERRIDE_LIBRARY(data))
     {
       return nullptr;
     }
-    *target = {tree->id.session_uid, node->id->session_uid, node->identifier, nu->pntsu};
+    *target = {tree->id.session_uid,
+               data->session_uid,
+               node->id->session_uid,
+               node->identifier,
+               nu->pntsu,
+               transform};
   }
   if (owner) {
-    *owner = node->id;
+    *owner = data;
   }
   return nu;
 }
 
-static float2 path_screen(const wmGizmo &gz, const float *co)
+static float2 path_screen(const wmGizmo &gz, const CurvePixelTransform &transform, const float *co)
 {
-  return float2(gz.matrix_space[3]) + float2(co) * gz.matrix_space[0][0];
+  return float2(gz.matrix_space[3]) + float2(transform.project(co)) * gz.matrix_space[0][0];
+}
+
+static void path_handle_color(const eBezTriple_Handle type)
+{
+  /* The active path is edited over arbitrary footage. Use the brighter
+   * selected colors from the native curve editor, with a dark outline. */
+  const int theme = type == HD_FREE ? TH_HANDLE_SEL_FREE :
+                    type == HD_VECT ? TH_HANDLE_SEL_VECT :
+                    ELEM(type, HD_AUTO, HD_AUTO_ANIM) ? TH_HANDLE_SEL_AUTO : TH_HANDLE_SEL_ALIGN;
+  float color[3];
+  ui::theme::get_color_type_3fv(theme, SPACE_VIEW3D, color);
+  immUniformColor3fv(color);
 }
 
 static void path_draw(const bContext *C, wmGizmo *gz)
 {
-  const Nurb *nu = active_path(C);
+  CurvePixelTransform transform;
+  const Nurb *nu = active_path(C, nullptr, nullptr, &transform);
   if (!nu) {
     return;
   }
@@ -405,18 +463,40 @@ static void path_draw(const bContext *C, wmGizmo *gz)
     immUniformColor3f(0.2f, 0.95f, 1.0f);
     immBegin(GPU_PRIM_LINE_STRIP, steps + 1);
     for (const float2 &co : points) {
-      immVertex2fv(pos, path_screen(*gz, co));
+      immVertex2fv(pos, path_screen(*gz, transform, co));
     }
     immEnd();
   }
-  for (const int i : IndexRange(nu->pntsu)) {
-    const float2 p = path_screen(*gz, nu->bezt[i].vec[1]);
-    const bool hot = (gz->state & (WM_GIZMO_STATE_HIGHLIGHT | WM_GIZMO_STATE_MODAL)) &&
-                     gz->highlight_part == i;
-    immUniformColor3f(0.03f, 0.06f, 0.10f);
-    imm_draw_circle_fill_2d(pos, p.x, p.y, 6 * U.pixelsize, 20);
-    immUniformColor3f(1.0f, hot ? 0.5f : 1.0f, hot ? 0.04f : 1.0f);
-    imm_draw_circle_fill_2d(pos, p.x, p.y, 4 * U.pixelsize, 20);
+  /* A part is a BezTriple index and one of its three native coordinates.
+   * Draw anchors last so coincident handles never cover the anchor. */
+  const bool active = gz->state & (WM_GIZMO_STATE_HIGHLIGHT | WM_GIZMO_STATE_MODAL);
+  for (const int part : {0, 2, 1}) {
+    for (const int i : IndexRange(nu->pntsu)) {
+      const BezTriple &point = nu->bezt[i];
+      if (point.hide) {
+        continue;
+      }
+      const float2 p = path_screen(*gz, transform, point.vec[part]);
+      const bool hot = active && gz->highlight_part == 3 * i + part;
+      const eBezTriple_Handle type = part == 0 ? point.h1 : point.h2;
+      if (part != 1) {
+        path_handle_color(type);
+        immBegin(GPU_PRIM_LINES, 2);
+        immVertex2fv(pos, path_screen(*gz, transform, point.vec[1]));
+        immVertex2fv(pos, p);
+        immEnd();
+      }
+      const float size = part == 1 ? 4.0f : 3.5f;
+      immUniformColor3f(0.03f, 0.06f, 0.10f);
+      imm_draw_circle_fill_2d(pos, p.x, p.y, (size + 1.5f) * U.pixelsize, 16);
+      if (hot || part == 1) {
+        immUniformColor3f(1.0f, hot ? 0.5f : 1.0f, hot ? 0.04f : 1.0f);
+      }
+      else {
+        path_handle_color(type);
+      }
+      imm_draw_circle_fill_2d(pos, p.x, p.y, size * U.pixelsize, 16);
+    }
   }
   immUnbindProgram();
 }
@@ -428,12 +508,17 @@ static int path_select(bContext *C, wmGizmo *gz, const int mouse[2])
   int best = -1;
   float radius = 10 * U.pixelsize;
   if (nu) {
-    for (const int i : IndexRange(nu->pntsu)) {
-      const float2 p = path_screen(*gz, nu->bezt[i].vec[1]);
-      const float distance = math::distance(float2(int2(mouse)), p);
-      if (distance < radius) {
-        radius = distance;
-        best = i;
+    for (const int part : {1, 0, 2}) {
+      for (const int i : IndexRange(nu->pntsu)) {
+        if (nu->bezt[i].hide) {
+          continue;
+        }
+        const float2 p = path_screen(*gz, target.transform, nu->bezt[i].vec[part]);
+        const float distance = math::distance(float2(int2(mouse)), p);
+        if (distance < radius) {
+          radius = distance;
+          best = 3 * i + part;
+        }
       }
     }
   }
@@ -444,17 +529,18 @@ static wmOperatorStatus path_invoke(bContext *C, wmGizmo *gz, const wmEvent *eve
 {
   CurveTarget target;
   const Nurb *nu = active_path(C, &target);
-  const int index = gz->highlight_part;
-  if (!nu || index < 0 || index >= nu->pntsu || !(gz->matrix_space[0][0] > 0.0f)) {
+  const int index = gz->highlight_part / 3;
+  if (!nu || gz->highlight_part < 0 || index >= nu->pntsu || nu->bezt[index].hide ||
+      !(gz->matrix_space[0][0] > 0.0f))
+  {
     return OPERATOR_CANCELLED;
   }
   auto *drag = MEM_new<CurveDrag>(__func__);
   drag->target = target;
   drag->index = index;
+  drag->part = gz->highlight_part % 3;
   WM_event_drag_start_mval(event, CTX_wm_region(C), drag->mouse);
-  for (const int i : IndexRange(3)) {
-    drag->initial[i] = float3(nu->bezt[index].vec[i]);
-  }
+  drag->initial = nu->bezt[index];
   gz->interaction_data = drag;
   return OPERATOR_RUNNING_MODAL;
 }
@@ -469,21 +555,40 @@ static bool path_move(bContext *C, const CurveDrag &drag, const float2 delta)
   }
   BezTriple &point = nu->bezt[drag.index];
   PointerRNA ptr = RNA_pointer_create_discrete(id, RNA_BezierSplinePoint, &point);
-  PropertyRNA *prop = RNA_struct_find_property(&ptr, "co");
-  if (!prop || !RNA_property_editable(&ptr, prop)) {
+  const char *names[] = {"handle_left", "co", "handle_right"};
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, names[drag.part]);
+  if (!prop || !RNA_property_editable(&ptr, prop) || point.hide) {
     return false;
   }
-  float3 moved[3];
-  for (const int i : IndexRange(3)) {
-    moved[i] = drag.initial[i] + float3(delta, 0.0f);
-    if (!is_finite_v3(moved[i])) {
+  BezTriple candidate = drag.initial;
+  const float3 offset(target.transform.local_delta(delta), 0.0f);
+  if (drag.part == 1) {
+    for (float *co : candidate.vec) {
+      add_v3_v3(co, offset);
+    }
+  }
+  else if (!math::is_zero(delta)) {
+    /* Use the same partial-selection test and alignment order as a native
+     * curve transform. Do not modify the 3D editor's selection flags. */
+    BEZT_DESEL_ALL(&candidate);
+    (drag.part == 0 ? candidate.f1 : candidate.f3) |= BEZT_FLAG_SELECT;
+    BKE_nurb_bezt_handle_test(&candidate, BEZT_FLAG_SELECT, NURB_HANDLE_TEST_EACH, false);
+    add_v3_v3(candidate.vec[drag.part], offset);
+    const bool cyclic = nu->flagu & CU_NURB_CYCLIC;
+    BezTriple *prev = drag.index ? &point - 1 : cyclic ? &nu->bezt[nu->pntsu - 1] : nullptr;
+    BezTriple *next = drag.index + 1 < nu->pntsu ? &point + 1 : cyclic ? nu->bezt : nullptr;
+    BKE_nurb_handle_calc(&candidate, prev, next, false, 0);
+  }
+  for (const float *co : candidate.vec) {
+    if (!is_finite_v3(co)) {
       return false;
     }
   }
+  point.h1 = candidate.h1;
+  point.h2 = candidate.h2;
   for (const int i : IndexRange(3)) {
-    copy_v3_v3(point.vec[i], moved[i]);
+    copy_v3_v3(point.vec[i], candidate.vec[i]);
   }
-  /* Recalculate AUTO and VECTOR handles via the native Curve RNA update. */
   RNA_property_update(C, &ptr, prop);
   WM_event_add_notifier(C, NC_NODE | NA_EDITED, nullptr);
   return true;

@@ -168014,6 +168014,27 @@ msgstr "QCycles 图像扩展"
 msgid "Process a color or image in an enabled QCycles package"
 msgstr "使用已启用的 QCycles 扩展处理颜色或图像"
 
+msgid "Sample a curve object in XY pixels and edit its Bezier points and handles in the Viewer"
+msgstr "按 XY 像素采样曲线物体，在查看器中编辑贝塞尔锚点和控制柄"
+
+msgid "Sample one 2D Bezier spline in transformed XY pixel coordinates"
+msgstr "按物体变换后的 XY 像素坐标采样一条二维贝塞尔样条"
+
+msgctxt "QX"
+msgid "Select a 2D curve object with one Bezier spline and at least two points"
+msgstr "请选择仅含一条贝塞尔样条且至少有两个控制点的二维曲线物体"
+
+msgctxt "Operator"
+msgid "New Bezier Path"
+msgstr "新建贝塞尔路径"
+
+msgid "Create a 2D Bezier curve for this compositor node"
+msgstr "为此合成节点创建二维贝塞尔曲线"
+
+msgctxt "QX"
+msgid "Sample Curve requires finite coordinates and one finite input"
+msgstr "采样曲线需要有限坐标和单个有限输入值"
+
 msgid "Curve Position"
 msgstr "曲线位置"
 

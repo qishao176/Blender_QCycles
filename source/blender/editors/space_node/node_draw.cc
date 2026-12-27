@@ -2261,7 +2261,7 @@ static void node_add_error_message_button(const TreeDrawContext &tree_draw_ctx,
     if (is_qx_extension(node)) {
       context = "QX.Diagnostic." + nodes::qx::binding(node, "qx_package");
     }
-    else if (STREQ(node.idname, "CompositorNodeQXCurvePosition")) {
+    else if (STR_ELEM(node.idname, "CompositorNodeQXCurvePosition", "CompositorNodeBezierPath")) {
       context = "QX";
     }
     button_func_quick_tooltip_set(

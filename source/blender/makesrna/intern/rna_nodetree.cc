@@ -3858,6 +3858,12 @@ static void rna_NodeCryptomatte_image_set(PointerRNA *ptr,
   }
 }
 
+static bool rna_Node_sample_curve_object_poll(PointerRNA * /*ptr*/, PointerRNA value)
+{
+  const Object *object = value.data_as<Object>();
+  return object && object->type == OB_CURVES_LEGACY;
+}
+
 static bool rna_NodeCryptomatte_image_poll(PointerRNA * /*ptr*/, PointerRNA value)
 {
   Image *image = reinterpret_cast<Image *>(value.owner_id);
@@ -5266,15 +5272,23 @@ static void def_qx_schema(StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
-static void def_qx_color(BlenderRNA * /*brna*/, StructRNA *srna)
+static void def_bezier_path(StructRNA *srna, const bool use_object)
 {
-  def_qx_schema(srna);
-  PropertyRNA *prop = RNA_def_property(srna, "curve", PROP_POINTER, PROP_NONE);
+  PropertyRNA *prop = RNA_def_property(
+      srna, use_object ? "object" : "curve", PROP_POINTER, PROP_NONE);
   RNA_def_property_pointer_sdna(prop, nullptr, "id");
-  RNA_def_property_struct_type(prop, "Curve");
+  RNA_def_property_struct_type(prop, use_object ? "Object" : "Curve");
   RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_ui_text(prop, "Curve", "One 2D Bezier spline in pixel coordinates");
+  if (use_object) {
+    RNA_def_property_pointer_funcs(
+        prop, nullptr, nullptr, nullptr, "rna_Node_sample_curve_object_poll");
+    RNA_def_property_ui_text(
+        prop, "Curve Object", "Sample one 2D Bezier spline in transformed XY pixel coordinates");
+  }
+  else {
+    RNA_def_property_ui_text(prop, "Curve", "One 2D Bezier spline in pixel coordinates");
+  }
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update_relations");
 
   prop = RNA_def_property(srna, "show_curve_gizmo", PROP_BOOLEAN, PROP_NONE);
@@ -5282,8 +5296,37 @@ static void def_qx_color(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_ui_text(prop, "Show Curve Gizmo", "Edit the active path on the Viewer image");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+}
 
-  prop = RNA_def_property(srna, "qx_translate", PROP_BOOLEAN, PROP_NONE);
+static void def_compositor_sample_path(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  def_bezier_path(srna, true);
+  static const EnumPropertyItem mode_items[] = {
+      {GEO_NODE_CURVE_SAMPLE_FACTOR,
+       "FACTOR",
+       0,
+       "Factor",
+       "Find sample positions on the curve using a factor of its total length"},
+      {GEO_NODE_CURVE_SAMPLE_LENGTH,
+       "LENGTH",
+       0,
+       "Length",
+       "Find sample positions on the curve using a distance from its beginning"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  PropertyRNA *prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "custom1");
+  RNA_def_property_enum_items(prop, mode_items);
+  RNA_def_property_ui_text(prop, "Mode", "Method for sampling input");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_socket_update");
+}
+
+static void def_qx_color(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  def_qx_schema(srna);
+  def_bezier_path(srna, false);
+  PropertyRNA *prop = RNA_def_property(srna, "qx_translate", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "custom1", 1);
   RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
@@ -11695,6 +11738,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("CompositorNode", "CompositorNodeNormalize");
   define("CompositorNode", "CompositorNodeOutputFile", def_cmp_file_output);
   define("CompositorNode", "CompositorNodePixelate");
+  define("CompositorNode", "CompositorNodeBezierPath", def_compositor_sample_path);
   define("CompositorNode", "CompositorNodeQXCurvePosition", def_qx_curve_position);
   define("CompositorNode", "CompositorNodeQXExternal", def_qx_color);
   define("CompositorNode", "CompositorNodePlaneTrackDeform", def_cmp_planetrackdeform);
