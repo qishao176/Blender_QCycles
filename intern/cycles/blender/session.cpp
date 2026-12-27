@@ -716,7 +716,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
                     height,
                     session_params.denoise_device);
 
-    if (check_and_report_session_error()) {
+    if (check_and_report_session_error() || session->progress.get_cancel()) {
       break;
     }
 

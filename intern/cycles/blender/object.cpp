@@ -776,6 +776,10 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
     const int frame = (int)floorf(time);
     const float subframe = time - frame;
     set_motion_frame(frame, subframe);
+    if (progress.get_cancel()) {
+      set_motion_frame(frame_center, subframe_center);
+      return;
+    }
     if (b_cam) {
       sync_camera_motion(b_render, b_cam, width, height, 0.0f);
     }
@@ -843,8 +847,12 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
     const int frame = (int)floorf(time);
     const float subframe = time - frame;
 
-    /* change frame */
+    /* Never sync rolled-back geometry from a failed sample. Still restore the original
+     * time below, including the subframe and any non-centered shutter offset. */
     set_motion_frame(frame, subframe);
+    if (progress.get_cancel()) {
+      break;
+    }
 
     /* Syncs camera motion if relative_time is one of the camera's motion times. */
     sync_camera_motion(b_render, b_cam, width, height, relative_time);

@@ -492,6 +492,10 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
   /* Shader sync done at the end, since object sync uses it.
    * false = don't delete unused shaders, not supported. */
   shader_map.post_sync(false);
+  if (background && progress.get_cancel()) {
+    has_updates_ = true;
+    return;
+  }
   /* Sampling the previous and next frames can rebuild the evaluated view layer
    * and its ID properties. Never dereference the pre-motion layer here. */
   blender::ViewLayer &current_layer = *DEG_get_evaluated_view_layer(&b_depsgraph);
