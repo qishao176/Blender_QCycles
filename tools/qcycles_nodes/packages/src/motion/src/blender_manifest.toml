@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_motion_shapes"
-version = "0.3.0"
+version = "0.3.1"
 name = "Motion Graphics · Shapes"
 tagline = "Draw editable Bezier shapes with animated strokes and gradients"
 maintainer = "Motion Shapes"

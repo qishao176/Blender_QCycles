@@ -14,6 +14,42 @@ _drag = {}
 # Only opt-in Image Editor spaces forward clicks. Keep no RNA pointers across undo.
 _canvases = {}
 _draft = {}
+_alt_windows = set()
+_picked = {}
+
+
+def point_target(ctx, n):
+    return (ctx.area.as_pointer(), n.as_pointer(), n.curve.session_uid, K.selected(n.curve))
+
+
+class NODE_OT_mg_hint(bpy.types.Operator):
+    """只在按住 Alt 时显示钢笔操作提示"""
+    bl_idname = 'node.mg_hint'
+    bl_label = '钢笔快捷提示'
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, ctx, event):
+        self.window_id = ctx.window.as_pointer()
+        if self.window_id in _alt_windows or not basis(ctx):
+            return {'PASS_THROUGH'}
+        _alt_windows.add(self.window_id)
+        redraw(ctx)
+        ctx.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL', 'PASS_THROUGH'}
+
+    def cancel(self, ctx):
+        _alt_windows.discard(self.window_id)
+        if ctx.screen:
+            redraw(ctx)
+
+    def modal(self, ctx, event):
+        # Watch only until release, even when the pointer leaves the original area.
+        if (self.window_id not in _alt_windows or event.type == 'WINDOW_DEACTIVATE' or
+                (event.type in {'LEFT_ALT', 'RIGHT_ALT'} and event.value == 'RELEASE') or
+                (event.type == 'MOUSEMOVE' and not event.alt)):
+            self.cancel(ctx)
+            return {'CANCELLED', 'PASS_THROUGH'}
+        return {'PASS_THROUGH'}
 
 
 def source_space(space):
@@ -329,7 +365,10 @@ class NODE_OT_mg_action(bpy.types.Operator):
 
     def invoke(self,ctx,event):
         if event.type == 'DEL' and ctx.area.type == 'NODE_EDITOR':
-            return {'PASS_THROUGH'}
+            # Preserve Blender's normal node deletion unless the pen picked a point here.
+            n = binding(ctx.space_data)
+            if not n or (not sketching(n) and _picked.get(ctx.window.as_pointer()) != point_target(ctx, n)):
+                return {'PASS_THROUGH'}
         if event.type in {'K','DEL','BACK_SPACE','ESC','RET','NUMPAD_ENTER'} and not basis(ctx):
             return {'PASS_THROUGH'}
         if event.type in {'ESC','BACK_SPACE','RET','NUMPAD_ENTER'} and not sketching(binding(ctx.space_data)):
@@ -360,7 +399,7 @@ class NODE_OT_mg_action(bpy.types.Operator):
                 n['mg_pen'], n.show_curve_gizmo = True, False
                 if op == 'SKETCH':
                     _draft.clear()
-                    _draft.update(target=(n.id_data.session_uid,n.as_pointer(),c.session_uid), points=[])
+                    _draft.update(target=(n.id_data.session_uid,n.as_pointer(),c.session_uid), points=[], history=[])
                 elif not sketching(n):
                     ensure_object(ctx, c)
                 redraw(ctx)
@@ -369,8 +408,12 @@ class NODE_OT_mg_action(bpy.types.Operator):
                 if op in {'CLOSE','FINISH'}:
                     finish(ctx,n,op=='CLOSE')
                 elif op in {'POP','DELETE'}:
-                    if _draft['points']:
-                        _draft['points'].pop()
+                    if _draft['history']:
+                        i, handles = _draft['history'].pop()
+                        points = _draft['points']
+                        points.pop(i)
+                        if handles:
+                            points[i-1][2], points[i][0] = handles
                 elif op == 'ABORT':
                     _draft.clear()
                 else:
@@ -459,6 +502,7 @@ class NODE_OT_mg_pen(bpy.types.Operator):
         self.tangent = False
         self.close = False
         if self.drawing:
+            self.restore_handles = None
             data = list(_draft['points'])
             if len(data) >= 3 and self.distance(data[0][1],pos) <= radius:
                 self.close = True
@@ -467,7 +511,16 @@ class NODE_OT_mg_pen(bpy.types.Operator):
                 if data and self.distance(data[-1][1],pos) < 3:
                     return {'CANCELLED'}
                 i,part = len(data),2
-                data.append([pos.copy() for _ in range(3)])
+                if self.add and len(data) >= 2:
+                    seg,t,_ = locate(data,False,pos,radius/min(self.scale))
+                    if t is not None:
+                        # Split private copies. Esc during the drag must leave both tangents intact.
+                        i = seg+1
+                        self.restore_handles = (data[seg][2], data[i][0])
+                        data[seg], data[i] = list(data[seg]), list(data[i])
+                        K.split(data,seg,t)
+                if self.restore_handles is None:
+                    data.append([pos.copy() for _ in range(3)])
         else:
             active = K.selected(c)
             # A handle is draggable only if actually drawn and separated from its knot.
@@ -504,6 +557,8 @@ class NODE_OT_mg_pen(bpy.types.Operator):
             ctx.area.tag_redraw()
 
     def modal(self,ctx,event):
+        if event.type in {'LEFT_ALT','RIGHT_ALT'}:
+            return {'PASS_THROUGH'}
         if not _drag or event.type in {'RIGHTMOUSE','ESC','WINDOW_DEACTIVATE'}:
             self.cancel(ctx)
             return {'CANCELLED'}
@@ -539,6 +594,7 @@ class NODE_OT_mg_pen(bpy.types.Operator):
                     finish(ctx, n, True)
                 else:
                     _draft['points'] = data
+                    _draft['history'].append((i, self.restore_handles))
                 self.cancel(ctx)
                 redraw(ctx)
                 # Draft anchors are transient. Only closing/finishing edits the .blend.
@@ -551,6 +607,7 @@ class NODE_OT_mg_pen(bpy.types.Operator):
                     data[i] = [p[1].copy() for _ in range(3)]
                 commit(ctx,n,obj,data)
             K.mark(c,i)
+            _picked[ctx.window.as_pointer()] = point_target(ctx, n)
             refresh(ctx,n)
             self.cancel(ctx)
             return {'FINISHED'}
@@ -572,7 +629,7 @@ def draw():
             data,idx = _drag['data'],_drag['index']
         elif sketching(n):
             data = _draft['points']
-            idx = len(data)-1
+            idx = _draft['history'][-1][0] if data else -1
         else:
             data,idx = K.pose(c),K.selected(c)
     except (ValueError,RuntimeError,ReferenceError):
@@ -617,18 +674,28 @@ def draw():
                     x,y = center.x+z.x*w/2,center.y+z.y*h/2
                     plot('TRIS',[(a,b,0),(x,b,0),(x,y,0),(a,b,0),(x,y,0),(a,y,0)],(.25,.25,.25,1))
                     plot('LINE_STRIP',[(a,b,0),(x,b,0),(x,y,0),(a,y,0),(a,b,0)],(.48,.48,.48,1))
+        alt = ctx.window.as_pointer() in _alt_windows
+        if ctx.area.type == 'IMAGE_EDITOR' or alt:
             import blf
-            msg = ('单击落点   拖出切线   点首点闭合   Enter 完成   Esc 取消' if sketching(n) else
-                   '拖动顶点或手柄   Alt 单击加点   Alt 拖顶点拉出切线   K 打帧')
-            if ctx.region.width < 430*scale:
-                msg = 'Enter 完成 · Esc 取消' if sketching(n) else 'Alt 加点 · K 打帧'
+            if sketching(n):
+                lines = (['Alt + 左键加点 · 点曲线插点 · 拖出手柄', '点首点闭合 · Enter 完成 · Esc 取消'] if alt else
+                         ['单击落点 · 拖出手柄 · 点首点闭合', 'Enter 完成 · Backspace 撤点 · Esc 取消'])
+            elif alt:
+                lines = ['Alt + 左键加点 · 点曲线在原位插点', '按住拖动拉出手柄 · 拖手柄单独调整一侧']
+            else:
+                lines = ['左键选点 · 拖动顶点或手柄 · Delete 删点', '按住 Alt 查看加点操作 · K 打帧']
             blf.size(0,round(13*scale))
-            blf.position(0,18*scale,22*scale,0)
-            blf.color(0,1,1,1,1)
             blf.enable(0,blf.SHADOW)
-            blf.shadow(0,5,0,0,0,1)
-            blf.draw(0,msg)
-            blf.disable(0,blf.SHADOW)
+            try:
+                blf.shadow(0,5,0,0,0,1)
+                for i, msg in enumerate(reversed(lines)):
+                    if blf.dimensions(0,msg)[0] > ctx.region.width-32*scale:
+                        msg = msg.split(' · ')[0]
+                    blf.position(0,16*scale,(20+i*19)*scale,0)
+                    blf.color(0,1,.8 if alt else 1,.35 if alt else 1,1)
+                    blf.draw(0,msg)
+            finally:
+                blf.disable(0,blf.SHADOW)
         gpu.state.line_width_set(3*scale)
         plot('LINE_STRIP',line,dark)
         gpu.state.line_width_set(1.5*scale)
@@ -676,8 +743,8 @@ def panel(layout,ctx,n):
     button(row,'PEN','钢笔','GREASEPENCIL',editing(n))
     button(row,'FOCUS','选中物体','RESTRICT_SELECT_OFF')
     if editing(n):
-        box.label(text='Alt + 左键加点 · 拖点拉切线')
-        box.label(text='K 打帧 · Delete 删除顶点' if image else 'K 打帧 · 下方按钮删除顶点')
+        box.label(text='Alt 单击加点 · Alt 拖动拉手柄')
+        box.label(text='左键选点 · Delete 删点 · K 打帧')
     if image:
         button(box,'DETACH','退出画布编辑','X')
     row = box.row(align=True)
@@ -755,6 +822,8 @@ def clear_state(*_):
     _draft.clear()
     _drag.clear()
     _seen.clear()
+    _picked.clear()
+    _alt_windows.clear()
 
 
 @bpy.app.handlers.persistent
@@ -772,8 +841,10 @@ def register():
             km = kc.keymaps.new(name=name,space_type=space,tool=name.startswith('Image Editor Tool'))
             shortcuts = [('K','KEY'), ('RET','FINISH'), ('NUMPAD_ENTER','FINISH'),
                          ('ESC','ABORT'), ('BACK_SPACE','POP')]
-            if space == 'IMAGE_EDITOR':
-                shortcuts.append(('DEL','DELETE'))
+            shortcuts.append(('DEL','DELETE'))
+            for key in ('LEFT_ALT', 'RIGHT_ALT'):
+                item = km.keymap_items.new('node.mg_hint', key, 'PRESS', any=True, head=True)
+                _maps.append((km, item))
             for key,action in shortcuts:
                 item = km.keymap_items.new('node.mg_action',key,'PRESS',head=True)
                 item.properties.action = action
