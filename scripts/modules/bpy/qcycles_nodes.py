@@ -15,7 +15,7 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
-                      "surface_preview_v1", "simulation_zone_v1"})
+                      "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -418,7 +418,8 @@ def register_node_module(owner, filename):
     effects = {}
     for node in data["nodes"]:
         layout = "schema" if "schema" in node else "template"
-        _check(set(node) - {"description", "submenu", "compute", "gpu_compositor", "gizmo", "preview", "simulation"} == {"id", "label", layout}
+        _check(set(node) - {"description", "submenu", "compute", "gpu_compositor", "gizmo",
+                            "preview", "simulation", "dynamic_gizmos"} == {"id", "label", layout}
                and _identifier(node["id"]) and node["id"] not in effects, "node identity")
         _check(_label(node["label"]), "node label")
         if "description" in node:
@@ -432,6 +433,9 @@ def register_node_module(owner, filename):
         else:
             _check("simulation" not in node and "preview" not in node and node["template"] in _TEMPLATES, "node template")
             kind, node["tree"], _ = _TEMPLATES[node["template"]]
+        if "dynamic_gizmos" in node:
+            from . import qx_gizmos
+            qx_gizmos.validate(node)
         if kind in {2, 7, 9}:
             _check(isinstance(node.get("compute"), str) and node["compute"] in _COMPUTE,
                    "compositor requires compute cpu, gpu or prefer_gpu")
@@ -454,6 +458,8 @@ def register_node_module(owner, filename):
             bpy.app.translations.register("QX." + key, messages)
             registered = True
         data["key"] = key
+        if any("dynamic_gizmos" in n for n in data["nodes"]):
+            qx_gizmos.ensure_registered()
         _modules[owner] = data
         _schedule_update()
     except BaseException:

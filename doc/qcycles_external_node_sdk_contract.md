@@ -1,10 +1,10 @@
-# QCycles 节点 SDK 约定 1.17-draft
+# QCycles 节点 SDK 约定 1.18-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[开发指引与验收](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 声明速查
 
-初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.17、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
+初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.18、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
 
 ### nodes.json 根对象
 
@@ -33,6 +33,7 @@
 | `description` | 可选，节点工具提示，使用时检查 `node_description_v1`。详见[节点说明](#节点说明) |
 | `submenu` | 可选，相对包根的标题数组，默认空。树类型由声明决定，无需再填顶层 tree |
 | `compute`、`gpu_compositor` | 所有合成节点必填，几何禁止。见[设备策略](#合成器设备策略与-color-模板) |
+| `dynamic_gizmos` | 几何 schema 可选。检查 `dynamic_gizmo_v1`，见[动态视口操控器](#动态视口操控器) |
 | `gizmo` | 仅合成。省略时无操控器。schema 用绑定对象，color 模板用字符串，详见下文。按类型检查 `translate_v1` 或 `curve_2d_v1` |
 | `preview` | 可选，只用于符合[预览约束](#求解与工具)的几何 schema，检查 `mesh_preview_v1` |
 
@@ -94,7 +95,7 @@
 - 普通几何适配只处理非空直接 Mesh 的位置，多个输入按点索引等长。辅助网格与边域预览的例外见[求解与工具](#求解与工具)。FIELD 只按第一份 Mesh 的 Point 域求值，要求至少一份几何输入。位置更新不隐式 realize，不改其他组件、命名属性、材质或 UV。需要多域命名列或 Text 的 Wrangle 继续使用 MeshBatch。几何 SINGLE 描述的是一个 GeometrySet，线上只取位置视图。
 - 合成要求 compute 和 gpu_compositor，设备规则与下文相同。DYNAMIC 输入是原生单值或经过操作域对齐的二维平面。DYNAMIC 输出在全单值时返回单值，有图像时与操作域一致。SINGLE 只收发单值。Mask 使用 Float，向量保留三分量，Color 为场景线性预乘 RGBA。禁止将数值平面按颜色管理处理。
 - 目前不支持 List、Grid、其他原生类型、外部 Field 输出、独立输出域或任意绘制。可先查 `api.SOCKET_SCHEMA`，不匹配在注册阶段报 UNSUPPORTED，整包不启用。单值与数组、1×1 图像和单值严格区分。
-- 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何用原生连线和 pin_gizmo，见开发指引。Worker 只接收参数值。
+- 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何可用原生连线和 pin_gizmo，也可使用独立的 dynamic_gizmos。Worker 只接收参数值。
 - `qx_schema` 是宿主保存的声明快照，脚本不应改写。匹配时核对精确包版本、效果、快照、实际 ID、顺序和类型。缺包时只重建原生端口。更新不自动迁移动画索引或链接，不能把旧 ID 改作新用途。
 
 ### 数值输入界面
@@ -434,3 +435,31 @@ f@weight = dot(v@P, set(1, 0, 0));
 - 同帧同输入重复求值、并行请求、回放或重试允许重算相同候选。参数变化必须从前一有效状态重算，禁止把请求数当作步数。历史相关的全步节点须自行验证输入历史和检查点，缺少有效历史时明确失败。SDK 没有私有状态提交通知。缓存只能是可丢弃的派生数据，不能依赖 Worker 常驻，不能将私有票据、设备指针或未提交的结果当作正式历史。要持久化的状态经 Blender 可烘焙数据和显式连线传递。
 - 开启物体的逐帧模拟缓存。同一外部几何节点修改器中所有被求值的模拟区共享提交边界。修改器失败时保留历史和修改器输入。编辑时替换当前帧并失效其后历史。原生跳帧仍最多给出一帧增量，并可能标记缓存无效。需要每帧历史时使用逐帧播放或新建 Packed Bake。只读渲染在范围内必须有目标缓存或可插值的相邻缓存。新建的受保护打包任务一起成功或取消，保留原有模拟历史。禁止替换已有打包结果、磁盘写入和破坏性 Calculate to Frame。不同修改器的普通视口提交彼此独立。
 - 临时预览与私有资源不能写入模拟历史。含这类节点的同一修改器不开放模拟区，活动预览物体也不写入本物体其他修改器的模拟区。不要把临时预览经其他物体间接作为正式输入。正式抓取应通过可重放的关键帧、物体轨迹或已烘焙输入进入原生求值。实时鼠标事件不自动录制。
+
+
+## 动态视口操控器
+
+宿主能力 `dynamic_gizmo_v1`。几何 schema 节点可在与 `schema` 同级的位置放置非空的 `dynamic_gizmos` 数组。宿主从已注册的包描述解析绑定，普通 Worker 只见几何与输入值。该能力无需新的 Wire 字段。桌面界面中使用 Blender 原生 GizmoGroup，后台模式只执行节点计算。
+
+```json
+"dynamic_gizmos": [
+  {"id":"each","style":"MOVE","attribute":"position","ids":"id","size":0.115},
+  {"id":"grab","style":"BALL","input":"center","size":0.78},
+  {"id":"angle","style":"DIAL","input":"angle","origin":"center","size":1.03}
+]
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| id | 声明内唯一 ID，遵循包标识符规则。不可用显示名作为端口引用 |
+| style | MOVE 是原生移动圆环。BALL 组合中心圆环和主题色 XYZ 三轴。ARROW 是沿轴增减标量的箭头，SCALE 是控制一个标量的方头杆，DIAL 是以弧度写回的视向旋转环 |
+| input 或 attribute | 只能指定一个。MOVE 和 BALL 写 Vector，其他三种写 Float。input 指向同节点 SINGLE 端口，attribute 指向活动物体原始 Mesh 的 POINT 域 FLOAT_VECTOR 或 FLOAT。position 会直接改原始顶点，想保留原始位置时可改写自建的偏移列 |
+| ids、mask | 只用于 attribute。ids 必填，指向唯一 INT 点属性。mask 可选，指向 BOOLEAN 点属性，仅为真的行显示。不做点序回退或自动生成 ID。列名遵循标识符规则 |
+| origin | 可选局部三元组，默认零。也可指向同节点 SINGLE 向量端口或同网格的向量属性，取决于绑定来源。向量目标加到原点上。ARROW 的位置还沿轴叠加标量值，SCALE 与 DIAL 以原点为中心 |
+| axis | ARROW 或 SCALE 的局部非零方向，分别默认 +Z 和 −X。按物体变换换算位移。SCALE 的方头样式本身不缩放几何 |
+| color、size | 可选 RGB 三元组，分量 0 到 1。BALL 的三条轴沿用用户主题。size 为大于等于 1e-7 且不超过 1e7 的世界空间显示尺寸，默认 1 |
+| enable | 可选，指定未连线的 SINGLE Float 开关，非零显示。插件决定何时启用和哪些行可用。没有基于点数、鼠标距离的自动激活 |
+
+一次批量读取每组声明的点列。以物体、修改器、树、节点、声明 ID 和稳定点 ID 区分目标，保留原生控件实例，按变化更新。原生控件分别参与 Blender 绘制和拾取，不保证单次 GPU 绘制。重叠时由 Blender 决定命中次序。重复区内按声明显示一次，不为每轮复制同一写入目标。若需逐轮操控，先把各轮的可编辑值存到控制网格的独立 ID 上。不会反向编辑求值副本、实例引用或模拟缓存。
+
+目前只扫描活动且选中的物体在对象模式下可见的几何节点修改器顶层树，包括树内的区，不递归子组。总操控器和修改器操控器开关必须开启。静音、失配、缺包、禁用信任、渲染期间不可操作。只读、已连线、对应动画或驱动控制的目标禁止写入。NLA 轨保守禁用，Mesh 带动画、形态键或多用户时不开放点编辑。共享节点树的输入仍然共享。数据重复、缺失或非有限时相应组不显示。稳定 ID 须由插件或作者在增删、重排后维护。拖动期间不应更换数据所有者。Esc 恢复仍有效的目标，确认后可撤销，值沿用 Blender 保存机制，不自动录制事件。交互用于正式动画时仍需按模拟契约将输入显式关键帧化或烘焙。

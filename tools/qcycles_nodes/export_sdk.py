@@ -31,6 +31,7 @@ scripts/addons_core/bl_pkg/bl_extension_ops.py
 scripts/modules/addon_utils.py
 scripts/modules/bpy/__init__.py
 scripts/modules/bpy/qcycles_nodes.py
+scripts/modules/bpy/qx_gizmos.py
 scripts/startup/bl_operators/node.py
 scripts/startup/bl_ui/node_add_menu_compositor.py
 scripts/startup/bl_ui/space_node.py
@@ -78,6 +79,13 @@ source/blender/render/intern/compositor.cc
 source/blender/render/intern/engine.cc
 source/blender/render/intern/pipeline.cc
 tools/qcycles_nodes/example_worker.hh
+tools/qcycles_nodes/controls/__init__.py
+tools/qcycles_nodes/controls/blender_manifest.toml
+tools/qcycles_nodes/controls/build.py
+tools/qcycles_nodes/controls/example.py
+tools/qcycles_nodes/controls/launch.py
+tools/qcycles_nodes/controls/nodes.json
+tools/qcycles_nodes/controls/worker.cc
 tools/qcycles_nodes/trajectory/__init__.py
 tools/qcycles_nodes/trajectory/blender_manifest.toml
 tools/qcycles_nodes/trajectory/nodes.json
@@ -104,6 +112,7 @@ tests/qcycles_nodes/test_curve.py
 tests/qcycles_nodes/test_path2d.py
 tests/qcycles_nodes/test_sample_curve.py
 tests/qcycles_nodes/test_drop.py
+tests/qcycles_nodes/test_dynamic_gizmos.py
 tests/qcycles_nodes/test_cycles.py
 tests/qcycles_nodes/test_schema.py
 tests/qcycles_nodes/test_simulation.py

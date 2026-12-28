@@ -1,4 +1,4 @@
-# QCycles 外部节点 SDK 设计 RFC 1.17
+# QCycles 外部节点 SDK 设计 RFC 1.18
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。扩展作者从[完整双节点包](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)开始，普通接入无需构建 Blender。
 
@@ -133,3 +133,8 @@ Blender 的内存缓存可以保留普通修改器求值时已校验的数值结
 MOD_nodes 在启用外部节点的模拟修改器里记录每个区应保留的帧前缀、状态和至多一个候选帧。读历史仅切片，store_fn 在原有互斥锁内暂存原生 BakeValues。所有下游节点返回且未取消后才预留容量并统一发布，随后写回数据块映射。失败直接丢弃候选。未保护的 prev_cache 移动路径不开放。该组合不使用跨求值的几何结果缓存。普通几何修改器沿用已有行为。
 
 打包期间按请求暂存原有 SimulationNodeCache，使用全新的原生缓存进行逐帧序列化。所有目标均完整后才发布 Packed 数据，失败恢复之前的模拟缓存与场景时间。该机制不提供跨独立视口修改器的全局撤销，不能替外部库回滚文件、设备或网络副作用。可恢复的 Worker OOM 与宿主进程本身耗尽内存是不同的边界。
+
+
+## 几何视口的动态操控器
+
+几何节点原生连线继续可用。`dynamic_gizmo_v1` 改由宿主对已信任包的声明批量解析稳定点 ID 或未连线输入，独立于原生区域操控器传播。使用 GIZMO_GT_move_3d、GIZMO_GT_arrow_3d 和 GIZMO_GT_dial_3d。Blender 负责绘制、命中、交互与撤销。宿主只持久化原生数据，刷新时只保留数值快照和会话内身份。控件写回前重新检查包注册、数据归属、可编辑性与原值。包提供遮罩、开关和输入语义，Worker 无权回调绘制或执行任意 RNA 路径。滑块如何影响树木、解算器或其他效果由插件实现。详见[控件契约](qcycles_external_node_sdk_contract.md#动态视口操控器)。

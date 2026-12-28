@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.17
+# QCycles 节点 SDK 开发指引与验收 1.18
 
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
 
@@ -508,6 +508,18 @@ $env:BLENDER_USER_DATAFILES = "$dir/datafiles"
 ~~~
 
 脚本覆盖端点、分段中点、闭合回绕、分辨率 1 与 64、坐标修改、单独请求各输出、动画、错误帧不落盘、禁用后重开再启用。预期打印 `PATH2D PASS`。另用窗口验证两个编辑器的拖动、图标开关、取消、撤销、重做、静音、已动画曲线和关闭信任。用 CPU 与 GPU 合成器各渲染第 1、49、97 帧，标记中心相对于画面中心应为 (−296, −96)、(0, 0)、(290, 92)。检查导线没有写入 EXR。此例 Worker 始终用 CPU，GPU 合成器只消费单值。此测试不覆盖 Worker 设备分配或显存不足。
+
+### 批量创建原生几何操控器
+
+[示例包](../tools/qcycles_nodes/controls/nodes.json)在原始网格的每个点上声明一个移动圆环，再用一个向量输入控制三轴中心，三个标量输入控制范围、方向和高度。[独立 Worker](../tools/qcycles_nodes/controls/worker.cc)计算高度衰减，下游使用原生 Instance on Points。开发包和测试入口均需带 `dynamic_gizmo_v1` 的 Blender。Windows x64 Native Tools 终端在仓库根目录执行下面的命令，替换 Blender 路径。示例创建工厂配置的临时会话，请勿在已有工程直接运行 example.py。
+
+```powershell
+python tools/qcycles_nodes/controls/build.py .
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test
+```
+
+[界面测试](../tests/qcycles_nodes/test_dynamic_gizmos.py)用真实窗口事件拖动树旁圆环、中心圆环、三轴、方头杆、旋转环和单轴箭头。核对另七棵树不动、撤销重做、保存重开、三轮重复区、4,225 个点中仅 ID 4224 变化、命名属性和可见性。密集测试将目标点与其余点错开，未评估重叠控件的挑选精度。最后故意传空 Mesh 并关闭扩展信任，预期出现两条修改器回滚提示。行为与限制详见[控件契约](qcycles_external_node_sdk_contract.md#动态视口操控器)。
 
 ### 在原生界面控制 Gizmo
 
