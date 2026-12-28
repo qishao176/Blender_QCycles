@@ -334,7 +334,8 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
       BKE_scene_graph_update_for_newframe(job.depsgraph);
       clear_requested_bakes_in_modifier_cache(job);
       if (solve.failed) {
-        job.error_message = "QCycles solve failed on bake frame " + std::to_string(frame.frame());
+        job.error_message = "QCycles solve failed on bake frame " + std::to_string(frame.frame()) +
+                            ": " + solve.error;
         break;
       }
     }

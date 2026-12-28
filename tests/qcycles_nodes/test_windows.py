@@ -235,12 +235,11 @@ def preview():
     scene.render.engine = 'BLENDER_WORKBENCH'
     pulse = begin()
     assert pulse() and coords(ob) == (2, 3, 4)
-    try:
-        assert bpy.ops.render.render(write_still=True) == {'CANCELLED'}
-    except RuntimeError as error:
-        assert "QCycles solve failed" in str(error), error
-    assert not Path(scene.render.filepath).exists()
-    assert "STOP_PREVIEW_BEFORE_OUTPUT" in api.status(key)["message"], api.status(key)
+    # Output passes through the input with a warning. It cannot consume a live preview.
+    assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
+    assert Path(scene.render.filepath).is_file()
+    assert api.preview_matches(ob, mod, node)
+    log("preview render passthrough PASS")
     bake_node = tree.nodes.new("GeometryNodeBake")
     if not bake_node.bake_items:
         bake_node.bake_items.new('GEOMETRY', "Geometry")
@@ -501,6 +500,14 @@ def v0():
     except RuntimeError as error:
         assert "QCycles" in str(error)
     assert ob.modifiers.get("qx_modifier")
+    # Applying an earlier native modifier must not be blocked by a disabled extension.
+    external = ob.modifiers["qx_modifier"]
+    external.show_viewport = external.show_render = False
+    native = ob.modifiers.new("Native", "TRIANGULATE")
+    ob.modifiers.move(len(ob.modifiers) - 1, 0)
+    assert bpy.ops.object.modifier_apply(modifier=native.name) == {'FINISHED'}
+    assert len(ob.modifiers) == 1 and ob.modifiers[0] == external
+    external.show_viewport = external.show_render = True
     for node in tree.nodes:
         if node.bl_idname == "GeometryNodeQXExternal":
             node.mute = True

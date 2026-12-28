@@ -212,6 +212,64 @@ def run(install, make, coords, evaluated, chain, log, directory):
     bpy.data.objects.remove(ob, do_unlink=True)
     scene.frame_set(1)
 
+    # Render a gap and a falsely exact timestamp without treating either as a
+    # committed simulation. The render graph must not write any history.
+    ob, tree, inp, out = make()
+    bpy.context.view_layer.objects.active = ob
+    a, z = zone(tree)
+    step = solver(tree, "step", 24, a.outputs["Delta Time"])
+    tree.links.new(inp.outputs[0], a.inputs["Geometry"])
+    tree.links.new(a.outputs["Geometry"], step.inputs[0])
+    tree.links.new(step.outputs[0], z.inputs["Geometry"])
+    chain(tree, z, out)
+    install("qx_preview")
+    unused = api.new(tree, "qx_preview@0.1.0", "preview_offset")
+    check(ob, 1, 1)
+    check(ob, 4, 2)
+    seen.clear()
+    bpy.utils.register_class(Probe)
+    try:
+        scene.render.engine = Probe.bl_idname
+        for frame in (4, 3):
+            scene.frame_set(frame)
+            assert bpy.ops.render.render() == {'FINISHED'}
+        assert seen == [1, 1], seen
+        check(ob, 4, 2)
+        assert not api.status("qx_preview@0.1.0")["requests"]
+        tree.nodes.remove(unused)
+        # Only the final Bake is packed. Reopen without an upstream simulation
+        # history and sample the actual result, including motion subframes.
+        final = tree.nodes.new("GeometryNodeBake")
+        if not final.bake_items:
+            final.bake_items.new("GEOMETRY", "Geometry")
+        chain(tree, z, final, out)
+        check(ob, 1, 1)
+        mod = ob.modifiers[0]
+        mod.bake_target = 'PACKED'
+        target = next(item for item in mod.bakes if item.node == final)
+        target.bake_mode = 'ANIMATION'
+        assert bpy.ops.object.geometry_node_bake_single(
+            session_uid=ob.session_uid, modifier_name=mod.name, bake_id=target.bake_id) == {'FINISHED'}
+        path = str(directory / "downstream.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        bpy.ops.wm.open_mainfile(filepath=path, use_scripts=True)
+        scene = bpy.context.scene
+        ob = scene.objects["qx_object"]
+        scene.render.engine = Probe.bl_idname
+        seen.clear()
+        samples.clear()
+        before = api.status(key)["requests"]
+        scene.frame_set(2)
+        assert bpy.ops.render.render() == {'FINISHED'}
+        assert seen == [2] and samples == [2.5, 4, 2.5, 2], (seen, samples)
+        assert api.status(key)["requests"] == before
+        log("gap warnings, unlinked preview and downstream-only packed Bake PASS")
+    finally:
+        scene.render.engine = previous
+        bpy.utils.unregister_class(Probe)
+    bpy.data.objects.remove(ob, do_unlink=True)
+    scene.frame_set(1)
+
     # Split real topology once. The next step must inherit the split geometry
     # after the selection is turned off, including through an uncommitted fault.
     ob, tree, inp, out = make()

@@ -276,7 +276,17 @@ static std::string execute_schema(GeoNodeExecParams &params,
     const auto *data = params.user_data()->call_data->modifier_data;
     const auto *context = dynamic_cast<const bke::GeometryNodesModifierComputeContext *>(
         params.user_data()->compute_context);
-    if (context && data && data->self_object) {
+    const bool render = DEG_get_mode(params.depsgraph()) == DAG_EVAL_RENDER;
+    if (render) {
+      /* Never sample or stop an interactive session on behalf of a render. */
+      const std::string owner = data && data->self_object ? data->self_object->id.name + 2 : "";
+      qx::Evaluation::warn(params.depsgraph(),
+                           owner + "/" + params.node().name + " " +
+                               qx::binding(params.node(), "qx_package") + " at " +
+                               std::to_string(DEG_get_ctime(params.depsgraph())) +
+                               ": PREVIEW_ONLY. Using input geometry.");
+    }
+    else if (context && data && data->self_object) {
       batch.preview = qx::preview_for(
           package,
           int(DEG_get_original_id(&data->self_object->id)->session_uid),
@@ -284,6 +294,9 @@ static std::string execute_schema(GeoNodeExecParams &params,
           params.node());
     }
     if (!batch.preview.session) {
+      if (!render && batch.protected_output) {
+        return "PREVIEW_ONLY: cannot bake an inactive preview as solver output";
+      }
       for (const auto &port : ports) {
         if (port.output) {
           params.set_output(UString(port.id),
@@ -636,7 +649,17 @@ static void execute(GeoNodeExecParams params)
   auto *scope = qx::Evaluation::get(params.user_data()->call_data);
   auto fail = [&](const std::string &message) {
     if (scope) {
-      scope->failed = true;
+      std::string path = node.name;
+      for (const ComputeContext *ctx = params.user_data()->compute_context; ctx;
+           ctx = ctx->parent())
+      {
+        if (const auto *group = dynamic_cast<const bke::GroupNodeComputeContext *>(ctx)) {
+          path = std::to_string(group->node_id()) + "/" + path;
+        }
+      }
+      qx::Evaluation::fail(params.user_data()->call_data,
+                           qx::binding(node, "qx_package") + " " + qx::binding(node, "qx_effect") +
+                               " [" + path + "] " + message);
     }
     params.error_message_add(NodeWarningType::Error, message);
     if (!(node.custom2 & 1)) {
@@ -673,6 +696,7 @@ static void execute(GeoNodeExecParams params)
     return fail("Render evaluation requires a guarded dependency graph");
   }
   qx::Batch batch{};
+  batch.protected_output = render || qx::Evaluation::get(graph);
   if (graph && !scope->geometry_owner.expired()) {
     const ComputeContextHash &hash = params.user_data()->compute_context->hash();
     batch.sample.owner = scope->geometry_owner;
