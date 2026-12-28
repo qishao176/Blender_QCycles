@@ -1,4 +1,4 @@
-# QCycles 外部节点 SDK 设计 RFC 1.18
+# QCycles 外部节点 SDK 设计 RFC 1.19
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。扩展作者从[完整双节点包](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)开始，普通接入无需构建 Blender。
 
@@ -138,3 +138,5 @@ MOD_nodes 在启用外部节点的模拟修改器里记录每个区应保留的�
 ## 几何视口的动态操控器
 
 几何节点原生连线继续可用。`dynamic_gizmo_v1` 改由宿主对已信任包的声明批量解析稳定点 ID 或未连线输入，独立于原生区域操控器传播。使用 GIZMO_GT_move_3d、GIZMO_GT_arrow_3d 和 GIZMO_GT_dial_3d。Blender 负责绘制、命中、交互与撤销。宿主只持久化原生数据，刷新时只保留数值快照和会话内身份。控件写回前重新检查包注册、数据归属、可编辑性与原值。包提供遮罩、开关和输入语义，Worker 无权回调绘制或执行任意 RNA 路径。滑块如何影响树木、解算器或其他效果由插件实现。详见[控件契约](qcycles_external_node_sdk_contract.md#动态视口操控器)。
+
+`gizmo_interaction_v1` 以原生点击与拖动为入口。选择以稳定目标 ID 存在宿主会话里，控件数量、展开样式、联动及动作由扩展声明。受信任的扩展可查询和替换临时选集，并取走有界事件队列。普通 Worker 不需要了解控件。纯点选只触发视图重绘，真实数值编辑复用原生撤销。加载、撤销、重做时失效旧绑定，避免被恢复或替换的 RNA 数据继续接收旧手势。

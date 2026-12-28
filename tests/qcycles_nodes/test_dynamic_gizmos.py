@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import sys
 import traceback
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def run():
         with ctx.temp_override(area=viewport, region=region):
             bpy.ops.screen.screenshot_area(filepath=str(Path.cwd() / (name + '.png')))
 
-    def drag(pos, dx, dy, cancel=False):
+    def drag(pos, dx, dy, cancel=False, undo_held=False):
         area = next(a for a in ctx.screen.areas if a.type == 'VIEW_3D')
         region = next(q for q in area.regions if q.type == 'WINDOW')
         xy = location_3d_to_region_2d(region, area.spaces.active.region_3d, Vector(pos))
@@ -45,6 +46,11 @@ def run():
         for j in range(1, 6):
             event('MOUSEMOVE', 'NOTHING', j)
             yield .08
+        if undo_held:
+            for value in ('PRESS', 'RELEASE'):
+                ctx.window.event_simulate(type='Z', value=value, ctrl=True, x=x + dx, y=y + dy)
+            event('LEFT_CTRL', 'RELEASE', 5)
+            yield .25
         if cancel:
             event('ESC', 'PRESS', 5)
             event('ESC', 'RELEASE', 5)
@@ -52,21 +58,150 @@ def run():
         event('LEFTMOUSE', 'RELEASE', 5)
         yield .35
 
+    def click(pos, shift=False):
+        xy = location_3d_to_region_2d(region, viewport.spaces.active.region_3d, Vector(pos))
+        x, y = round(region.x + xy.x), round(region.y + xy.y)
+        for kind, value in [('MOUSEMOVE', 'NOTHING'), ('LEFTMOUSE', 'PRESS'), ('LEFTMOUSE', 'RELEASE')]:
+            ctx.window.event_simulate(type=kind, value=value, x=x, y=y, shift=shift)
+            yield .14
+        if shift:
+            ctx.window.event_simulate(type='LEFT_SHIFT', value='RELEASE', x=x, y=y)
+        yield .2
+
+    def events():
+        owner = next(name for name, pkg in api._modules.items() if pkg['key'] == key)
+        return [(e['phase'], e['target'], e['part'], e['selected']) for e in api.gizmo_events(owner)]
+
     with ctx.temp_override(area=viewport, region=region):
         streams = list(gz._streams(ctx))
         assert [len(s.ids) for s in streams] == [8, 1, 1, 1, 1]
+    def verify(expected):
+        assert all(np.array_equal(x, y) for x, y in zip(state(), expected))
+
+    def shortcut(redo=False):
+        for value in ('PRESS', 'RELEASE'):
+            ctx.window.event_simulate(type='Z', value=value, ctrl=True, shift=redo,
+                                      x=region.x + region.width // 2, y=region.y + region.height // 2)
+        # event_simulate retains modifier state until the corresponding key-up.
+        if redo:
+            ctx.window.event_simulate(type='LEFT_SHIFT', value='RELEASE', ctrl=True)
+        ctx.window.event_simulate(type='LEFT_CTRL', value='RELEASE')
+        yield .32
+        for _ in range(100):
+            if not gz._selected:
+                break
+            yield .1
+        assert not gz._selected and not events()
+
+    def selected():
+        return set().union(*gz._selected.values())
+
+    if sys.argv[-1] == '--test-ipr':
+        import runpy
+        stress = runpy.run_path(str(Path(__file__).with_name('test_gizmo_ipr.py')))
+        yield from stress['stress'](viewport, region, click, drag, shortcut, events, capture)
+        return
+
     capture('Grove')
     bpy.ops.wm.save_as_mainfile(filepath=str(Path.cwd() / 'Grove.blend'), copy=True)
     bpy.ops.ed.undo_push(message='Initial grove')
     a, b, c = state()
+
+    if sys.argv[-1] == '--test-undo':
+        # Each step includes a selection change and a real native axis drag.
+        # One Ctrl-Z must undo the edit even if the user clicked a new target.
+        history = [(a, b, c)]
+        for j in range(8):
+            point = history[-1][0][j]
+            yield from click(point)
+            assert selected() == {101 + j}, (j, events())
+            verify(history[-1])
+            yield from drag(point + (.68, 0, 0), 32, 0)
+            moved = state()
+            assert np.argwhere(moved[0] != history[-1][0]).tolist() == [[j, 0]], j
+            assert np.flatnonzero((moved[2] != history[-1][2]).any(axis=(1, 2))).tolist() == [j]
+            assert events()[-1] == ('release', 101 + j, 'X', True)
+            history.append(moved)
+        print('PASS eight independent X edits', flush=True)
+        yield from click(history[-1][0][1])
+        yield from drag(history[-1][0][2], -30, 14, cancel=True)
+        assert selected() == {102} and events()[-1][0] == 'cancel'
+        verify(history[-1])
+        for j in range(7, -1, -1):
+            yield from shortcut()
+            verify(history[j])
+            print('PASS Ctrl-Z', j, flush=True)
+        for j in range(1, 9):
+            yield from shortcut(True)
+            verify(history[j])
+            print('PASS Ctrl-Shift-Z', j, flush=True)
+        for j in range(12):
+            yield from click(history[-1][0][j % 8])
+            yield from shortcut()
+            verify(history[-2])
+            yield from click(history[-2][0][(j + 1) % 8])
+            yield from shortcut(True)
+            verify(history[-1])
+        print('PASS 12 more undo/redo cycles interleaved with clicks', flush=True)
+        yield from shortcut()
+        yield from drag(history[-2][0][0], -28, 21)
+        edited = state()
+        assert np.flatnonzero((edited[0] != history[-2][0]).any(axis=1)).tolist() == [0]
+        yield from shortcut()
+        verify(history[-2])
+        yield from shortcut(True)
+        verify(edited)
+        yield from drag(edited[0][3], 40, 0, cancel=True, undo_held=True)
+        verify(edited)
+        assert events()[-1][0] == 'cancel'
+        print('PASS Ctrl-Z while dragging followed by Esc', flush=True)
+        # Remove the owner with its controls expanded, restore it and edit again.
+        yield from click(edited[0][3])
+        ctx.view_layer.objects.active = bpy.data.objects['Grove']
+        assert bpy.ops.object.delete(use_global=False) == {'FINISHED'}
+        bpy.ops.ed.undo_push(message='Remove grove')
+        yield .4
+        assert 'Grove' not in bpy.data.objects
+        yield from shortcut()
+        verify(edited)
+        yield from click(edited[0][5])
+        assert events() == [('click', 106, 'MOVE', True)]
+        yield from drag(edited[0][5] + (.68, 0, 0), 28, 0)
+        assert np.argwhere(state()[0] != edited[0]).tolist() == [[5, 0]]
+        assert events()[-1] == ('release', 106, 'X', True)
+        yield from shortcut()
+        verify(edited)
+        print('PASS delete owner, undo, rebind, edit, undo', flush=True)
+        print('PASS undo stress', flush=True)
+        return
+
+    requests = api.status(key)['requests']
+    yield from click(a[0])
+    assert selected() == {101} and events() == [('click', 101, 'MOVE', True)]
+    capture('Selected')
+    yield from click(a[1])
+    assert selected() == {102} and events() == [('click', 102, 'MOVE', True)]
+    yield from click(a[0], shift=True)
+    assert selected() == {101, 102} and events() == [('shift_click', 101, 'MOVE', True)]
+    yield from click(a[1], shift=True)
+    assert selected() == {101} and events() == [('shift_click', 102, 'MOVE', False)]
+    yield from click((4.4, 1.5, 0))
+    assert not selected() and ctx.active_object.select_get()
+    assert events() == [('outside', None, None, False)]
+    verify((a, b, c))
+    assert api.status(key)['requests'] == requests
+    print('PASS selection: zero additional worker requests', flush=True)
+    print('PASS single, switch, toggle, empty click, unchanged mesh, inputs and evaluated trees', flush=True)
     yield from drag(a[0], -55, 15)
+    assert events() == [('drag', 101, 'MOVE', True), ('release', 101, 'MOVE', True)]
     d, e, f = state()
     print('DRAG TREE', d[0], a[0], np.max(abs(c - f), axis=(1, 2)), flush=True)
     assert np.array_equal(a[1:], d[1:]) and np.array_equal(e, b) and np.array_equal(c[1:], f[1:])
     assert d[0, 0] < a[0, 0] - .1 and np.max(abs(c[0] - f[0])) > .1
     yield from drag(d[1], -35, 21, cancel=True)
     assert np.array_equal(state()[0], d)
-    print('PASS cancel', flush=True)
+    assert selected() == {101} and events() == [('drag', 102, 'MOVE', True), ('cancel', 102, 'MOVE', False)]
+    print('PASS cancel and previous selection restored', flush=True)
     bpy.ops.ed.undo()
     yield .6
     assert np.array_equal(state()[0], a)
@@ -86,6 +221,8 @@ def run():
         assert np.flatnonzero(v2 != v).tolist() == [axis], (axis, v, v2)
         v, r = v2, r2
     print('PASS native X Y Z arrows', v[:3], flush=True)
+    yield from click(v[:3])
+    assert selected() == {0}
     for name, i, offset, delta in [('SCALE', 3, (-.68, 0, 0), (-35, 0)),
                                   ('DIAL', 4, tuple(viewport.spaces.active.region_3d.view_rotation @
                                                     Vector((0, -1.03, 0))), (45, 15)),
@@ -102,7 +239,8 @@ def run():
     bpy.ops.wm.open_mainfile(filepath=name, load_ui=False)
     yield 1
     assert all(np.array_equal(x, y) for x, y in zip(state(), (p, v, r)))
-    print('PASS persistence', flush=True)
+    assert not selected() and not events()
+    print('PASS persistence, transient selection cleared', flush=True)
     area = next(a for a in ctx.screen.areas if a.type == 'VIEW_3D')
     reg = next(q for q in area.regions if q.type == 'WINDOW')
     ob = bpy.data.objects['Grove']
@@ -118,6 +256,36 @@ def run():
         with ctx.temp_override(area=area, region=reg):
             return gz._resolve(ctx, identity)
 
+    owner = next(name for name, pkg in api._modules.items() if pkg['key'] == key)
+
+    def selection(ids=None, name='tree'):
+        with ctx.temp_override(area=area, region=reg):
+            return api.gizmo_selection(owner, mod, n, name, ids=ids)
+
+    assert selection([101, 103]) == {101, 103}
+    for bad, control in [([101, 500], 'tree'), ([True], 'tree'), ([0], 'extent'), ([0], 'missing')]:
+        try:
+            selection(bad, control)
+        except ValueError:
+            continue
+        raise AssertionError((bad, control))
+    assert selection() == {101, 103}
+    other = ob.copy()
+    other.data = ob.data.copy()
+    ctx.scene.collection.objects.link(other)
+    other.location.x = 20
+    other.select_set(True)
+    ctx.view_layer.objects.active = other
+    with ctx.temp_override(area=area, region=reg):
+        other_mod = other.modifiers['Controls']
+        assert not api.gizmo_selection(owner, other_mod, n, 'tree')
+        assert api.gizmo_selection(owner, other_mod, n, 'tree', ids=[102]) == {102}
+    ctx.view_layer.objects.active = ob
+    assert selection() == {101, 103}
+    bpy.data.objects.remove(other, do_unlink=True)
+    assert selection([]) == set()
+    print('PASS per-object selection with shared node tree and identical point IDs', flush=True)
+    print('PASS package selection API, invalid IDs rejected atomically', flush=True)
     ident = streams()[0].key, 101
     ids = ob.data.attributes['id'].data
     ids[0].value = 102
@@ -206,7 +374,11 @@ def run():
     spec = next(p for p in api.packages() if p['key'] == key)['nodes'][0]
     for bad in [dict(style='GPU'), dict(size=float('nan')), dict(id='field'), dict(ids=''),
                 dict(attribute='position', style='SCALE'), dict(input='center'), dict(axis=[0, 0, 0]),
-                dict(color=[1, 2, 1]), dict(origin=[0, 1]), dict(callback='eval')]:
+                dict(color=[1, 2, 1]), dict(origin=[0, 1]), dict(callback='eval'),
+                dict(interaction={'click': 'RUN'}), dict(interaction={'active': {'style': 'DIAL'}}),
+                dict(interaction={'click': {}}), dict(interaction={'active': {'input': 'other'}}),
+                dict(interaction={'follow': 'tree'}), dict(interaction={'follow': 'field'}),
+                dict(interaction={'outside': 'TOGGLE'}), dict(interaction={'events': 1})]:
         sample = copy.deepcopy(spec)
         sample['dynamic_gizmos'][0].update(bad)
         try:
@@ -219,6 +391,7 @@ def run():
     ctx.preferences.extensions.use_node_extensions = False
     yield .5
     assert not streams() and not any(p['key'] == key for p in api.packages())
+    assert not gz._selected and not gz._events
     print('PASS disable', flush=True)
 
     print('PASS dynamic', flush=True)

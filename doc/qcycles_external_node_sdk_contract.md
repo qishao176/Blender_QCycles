@@ -1,10 +1,10 @@
-# QCycles 节点 SDK 约定 1.18-draft
+# QCycles 节点 SDK 约定 1.19-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[开发指引与验收](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 声明速查
 
-初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.18、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
+初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.19、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
 
 ### nodes.json 根对象
 
@@ -33,7 +33,7 @@
 | `description` | 可选，节点工具提示，使用时检查 `node_description_v1`。详见[节点说明](#节点说明) |
 | `submenu` | 可选，相对包根的标题数组，默认空。树类型由声明决定，无需再填顶层 tree |
 | `compute`、`gpu_compositor` | 所有合成节点必填，几何禁止。见[设备策略](#合成器设备策略与-color-模板) |
-| `dynamic_gizmos` | 几何 schema 可选。检查 `dynamic_gizmo_v1`，见[动态视口操控器](#动态视口操控器) |
+| `dynamic_gizmos` | 几何 schema 可选。检查 `dynamic_gizmo_v1`，带交互策略时还检查 `gizmo_interaction_v1`。见[动态视口操控器](#动态视口操控器) |
 | `gizmo` | 仅合成。省略时无操控器。schema 用绑定对象，color 模板用字符串，详见下文。按类型检查 `translate_v1` 或 `curve_2d_v1` |
 | `preview` | 可选，只用于符合[预览约束](#求解与工具)的几何 schema，检查 `mesh_preview_v1` |
 
@@ -463,3 +463,28 @@ f@weight = dot(v@P, set(1, 0, 0));
 一次批量读取每组声明的点列。以物体、修改器、树、节点、声明 ID 和稳定点 ID 区分目标，保留原生控件实例，按变化更新。原生控件分别参与 Blender 绘制和拾取，不保证单次 GPU 绘制。重叠时由 Blender 决定命中次序。重复区内按声明显示一次，不为每轮复制同一写入目标。若需逐轮操控，先把各轮的可编辑值存到控制网格的独立 ID 上。不会反向编辑求值副本、实例引用或模拟缓存。
 
 目前只扫描活动且选中的物体在对象模式下可见的几何节点修改器顶层树，包括树内的区，不递归子组。总操控器和修改器操控器开关必须开启。静音、失配、缺包、禁用信任、渲染期间不可操作。只读、已连线、对应动画或驱动控制的目标禁止写入。NLA 轨保守禁用，Mesh 带动画、形态键或多用户时不开放点编辑。共享节点树的输入仍然共享。数据重复、缺失或非有限时相应组不显示。稳定 ID 须由插件或作者在增删、重排后维护。拖动期间不应更换数据所有者。Esc 恢复仍有效的目标，确认后可撤销，值沿用 Blender 保存机制，不自动录制事件。交互用于正式动画时仍需按模拟契约将输入显式关键帧化或烘焙。
+
+### 临时选择与显示策略
+
+在 `dynamic_gizmo_v1` 基础上协商 `gizmo_interaction_v1`。由包按控件声明是否需要交互状态。以下示例始终保留中心移动控件，点击单个点才展开它的 XYZ。点击中心可显示额外的旋转环。
+
+```json
+"dynamic_gizmos": [
+  {"id":"point","style":"MOVE","attribute":"position","ids":"id","size":0.115,
+   "interaction":{"click":"SELECT","shift_click":"TOGGLE","drag":"SELECT",
+                  "outside":"CLEAR","active":{"style":"BALL","size":0.78},"events":true}},
+  {"id":"center_handle","style":"BALL","input":"center","size":0.78,
+   "interaction":{"click":"TOGGLE","outside":"CLEAR"}},
+  {"id":"turn","style":"DIAL","input":"angle","origin":"center",
+   "interaction":{"follow":"center_handle","visible":false}}
+]
+```
+
+- `interaction` 为可选非空对象。宿主用原生 CLICK 和 CLICK_DRAG 区分点击与拖动，拖动沿用 Blender 的命中、阈值、吸附、取消和撤销。没有自定义绘制、执行表达式或 Worker 回调。
+- `click`、`shift_click`、`drag`、`release`、`cancel` 分别对应单击、Shift 单击、开始拖动、拖动后值发生变化、取消或最终值未变。结束时按原生控件退出后的目标数值判定，拖回原位和 Esc 都算 cancel。只提供手势边界，不逐像素通知。目标失效时不保证结束通知。使用 SELECT 替换本控件的选集，ADD 追加，TOGGLE 切换，REMOVE 移除，CLEAR 清空，KEEP 不变。缺省 KEEP，shift_click 缺省沿用 click，cancel 缺省 RESTORE 恢复拖动之前的选集。多个 ID 同时展开时仍逐个编辑。
+- `outside` 缺省 KEEP，可设 CLEAR。仅有此类活动选集时，在 3D 视图的普通左键单击中用场景射线判断空白。命中表面时交还原生选择，未命中则消费本次单击，保留物体选择。射线不代表所有非网格对象、线框和叠加元素的可拾取范围。
+- `visible` 是未选中时是否可见，`active.visible` 是选中时是否可见，均默认 true。可在 `active` 中覆写 size、color、style。允许 MOVE 与 BALL 切换，或 ARROW 与 SCALE 切换，沿用声明的轴和数据绑定。DIAL 保持 DIAL。显示策略不会越过 mask、enable 或原生数据写入检查。
+- `follow` 引用同节点另一个具有 interaction 的独立控件，按相同点 ID 列关联，或在两个输入控件之间关联。跟随者没有自己的选集，不能再声明动作，禁止链式和循环引用。没有来源时按未选中显示。
+- 选集区分物体、修改器、树、节点、包、控件和实际数据，在同一会话的视图间共享。纯选择只请求重绘，不改场景数据、不创建撤销步骤、不写 .blend。切换物体保留各自状态。撤销、重做、读入文件会清空选集和事件，旧绑定不能写回。注销时清理该包。重新绑定、重命名或目标不再可用时不保证保留选择。
+- 可信扩展可以在主线程 3D 视图上下文调用 `api.gizmo_selection(__name__, modifier, node, "point", ids=[101, 104])` 替换临时选集，省略 ids 查询，空序列清空，返回 frozenset。使用登记时的模块名。点使用稳定整数，输入只有 0。未知、遮罩外或类型不符的 ID 会整批拒绝。不要在计算、绘制或依赖图回调中修改选集。
+- 显式启用 `events: true` 后，主线程 `api.gizmo_events(__name__)` 取走该包最近至多 256 个事件并清空队列。每项仅含 object_uid、modifier_uid、tree_uid、node（当时的节点名称）、effect、control、target（稳定 ID）、part（原生部件）、phase、selected。outside 的 target 与 part 为空。脚本直接设置选集不生成鼠标事件。这些通知供临时工具使用，不能作为动画、状态重建或模拟时钟。后台模式不提供视口交互。

@@ -15,7 +15,7 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
-                      "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1"})
+                      "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1", "gizmo_interaction_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -475,10 +475,28 @@ def unregister_node_module(owner):
     data = _modules.pop(owner, None)
     if data:
         import bpy
+        if any("dynamic_gizmos" in n for n in data["nodes"]):
+            from . import qx_gizmos
+            qx_gizmos.discard(data["key"])
         stop_preview(data["key"])
         _bpy._qx_remove(data["key"])
         bpy.app.translations.unregister("QX." + data["key"])
         _schedule_update()
+
+
+def gizmo_events(owner):
+    """Drain this enabled extension's recent UI events on the main thread."""
+    if not is_trusted() or owner not in _modules:
+        return ()
+    from . import qx_gizmos
+    return qx_gizmos.drain(_modules[owner]["key"])
+
+
+def gizmo_selection(owner, modifier, node, control, *, ids=None):
+    """Query or replace a control's transient set of stable IDs in the active 3D view."""
+    _check(is_trusted() and owner in _modules, "gizmo package unavailable")
+    from . import qx_gizmos
+    return qx_gizmos.selection(_modules[owner]["key"], modifier, node, control, ids)
 
 
 def packages():

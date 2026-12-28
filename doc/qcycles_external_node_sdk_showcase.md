@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.18
+# QCycles 节点 SDK 开发指引与验收 1.19
 
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
 
@@ -511,15 +511,29 @@ $env:BLENDER_USER_DATAFILES = "$dir/datafiles"
 
 ### 批量创建原生几何操控器
 
-[示例包](../tools/qcycles_nodes/controls/nodes.json)在原始网格的每个点上声明一个移动圆环，再用一个向量输入控制三轴中心，三个标量输入控制范围、方向和高度。[独立 Worker](../tools/qcycles_nodes/controls/worker.cc)计算高度衰减，下游使用原生 Instance on Points。开发包和测试入口均需带 `dynamic_gizmo_v1` 的 Blender。Windows x64 Native Tools 终端在仓库根目录执行下面的命令，替换 Blender 路径。示例创建工厂配置的临时会话，请勿在已有工程直接运行 example.py。
+[示例包](../tools/qcycles_nodes/controls/nodes.json)在原始网格的每个点上声明一个移动圆环，再用一个向量输入控制三轴中心，三个标量输入控制范围、方向和高度。[独立 Worker](../tools/qcycles_nodes/controls/worker.cc)计算高度衰减，下游使用原生 Instance on Points。示例需同时支持 `dynamic_gizmo_v1` 与 `gizmo_interaction_v1`。点树脚小圈可展开原生三轴。Shift 单击切换多选，点空白收起。点击中心圆环可切换附属的范围、旋转与高度工具。Windows x64 Native Tools 终端在仓库根目录执行下面的命令，替换 Blender 路径。示例创建工厂配置的临时会话，请勿在已有工程直接运行 example.py。
 
 ```powershell
 python tools/qcycles_nodes/controls/build.py .
 python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip
 python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test-undo
 ```
 
-[界面测试](../tests/qcycles_nodes/test_dynamic_gizmos.py)用真实窗口事件拖动树旁圆环、中心圆环、三轴、方头杆、旋转环和单轴箭头。核对另七棵树不动、撤销重做、保存重开、三轮重复区、4,225 个点中仅 ID 4224 变化、命名属性和可见性。密集测试将目标点与其余点错开，未评估重叠控件的挑选精度。最后故意传空 Mesh 并关闭扩展信任，预期出现两条修改器回滚提示。行为与限制详见[控件契约](qcycles_external_node_sdk_contract.md#动态视口操控器)。
+[界面测试](../tests/qcycles_nodes/test_dynamic_gizmos.py)用真实窗口事件拖动树旁圆环、中心圆环、三轴、方头杆、旋转环和单轴箭头。核对另七棵树不动、撤销重做、保存重开、三轮重复区、4,225 个点中仅 ID 4224 变化、命名属性和可见性。密集测试将目标点与其余点错开，未评估重叠控件的挑选精度。最后故意传空 Mesh 并关闭扩展信任，预期出现两条修改器回滚提示。单独的 --test-undo 进程模拟 Ctrl+Z 和 Ctrl+Shift+Z，逐步核对网格、节点值和求值结果，覆盖取消、删除物体后恢复和重绑。行为与限制详见[控件契约](qcycles_external_node_sdk_contract.md#动态视口操控器)。
+
+可选的[高负载 IPR 回归](../tests/qcycles_nodes/test_gizmo_ipr.py)需要带 DLSS RR 视口读回探针的 QCycles、支持 OptiX 的设备和可用的 DLSS 驱动。使用临时工厂配置、合成场景和真实窗口事件。以下两种负载分别运行。请先确认机器有足够的空闲内存和显存。
+
+```powershell
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test-ipr
+$env:QX_IPR_DISTINCT = '1'
+$env:QX_IPR_OBJECTS = '8192'
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test-ipr
+```
+
+默认 128×128 个原生点手柄，2048×2048 面网格和 1024 个共享网格的额外物体。可用 QX_IPR_SIDE、QX_IPR_GRID、QX_IPR_OBJECTS 改变规模。QX_IPR_DISTINCT=1 时改用独立网格数据块，停用大平面作为光源的采样，单独考察大量网格的负担。两种负载不作等量性能对比。手柄全部显示，单独移开被测试的点以免遮挡。密集区的点选精度不在验收范围。
+
+在两个视图层间切换，分别检查红蓝表面。连续快速发出切换请求后只验最终层。日志要有 OptiX 设备、DLSS RR progressive 与 realtime 成功记录，逐轮检查 64 样本的渐进重建 RGBA 尺寸、有限值与主色。测试在 IPR 中拖动、撤销、重做、取消和重启预览。以 Blender 退出码、日志和实际几何共同判断。计时包含依赖图同步、GPU 读回与测试轮询，并非渲染帧率。此用例不测试单独的 DLSS 5 NR 合成节点。
 
 ### 在原生界面控制 Gizmo
 

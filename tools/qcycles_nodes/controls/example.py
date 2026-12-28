@@ -119,7 +119,7 @@ space.overlay.show_axis_x = space.overlay.show_axis_y = False
 ctx.view_layer.update()
 print('TREES', len(obj.evaluated_get(ctx.evaluated_depsgraph_get()).data.vertices), flush=True)
 
-if sys.argv[-1] == '--test':
+if sys.argv[-1] in {'--test', '--test-undo', '--test-ipr'}:
     test = Path(__file__).with_name('test_dynamic_gizmos.py')
     if not test.exists():
         test = test.parents[3] / 'tests/qcycles_nodes/test_dynamic_gizmos.py'
