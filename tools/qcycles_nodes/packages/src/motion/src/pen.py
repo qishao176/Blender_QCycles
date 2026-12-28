@@ -132,7 +132,9 @@ def attach(ctx):
 
 
 def sketching(n):
-    return bool(n and _draft.get('target') == (n.id_data.session_uid, n.as_pointer(), n.curve.session_uid))
+    if not n or not n.curve:
+        return False
+    return _draft.get('target') == (n.id_data.session_uid, n.as_pointer(), n.curve.session_uid)
 
 
 def blank_preview(n):
