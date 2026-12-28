@@ -511,7 +511,13 @@ $env:BLENDER_USER_DATAFILES = "$dir/datafiles"
 
 ### 批量创建原生几何操控器
 
-[示例包](../tools/qcycles_nodes/controls/nodes.json)在原始网格的每个点上声明一个移动圆环，再用一个向量输入控制三轴中心，三个标量输入控制范围、方向和高度。[独立 Worker](../tools/qcycles_nodes/controls/worker.cc)计算高度衰减，下游使用原生 Instance on Points。示例需同时支持 `dynamic_gizmo_v1` 与 `gizmo_interaction_v1`。点树脚小圈可展开原生三轴。Shift 单击切换多选，点空白收起。点击中心圆环可切换附属的范围、旋转与高度工具。Windows x64 Native Tools 终端在仓库根目录执行下面的命令，替换 Blender 路径。示例创建工厂配置的临时会话，请勿在已有工程直接运行 example.py。
+[示例包](../tools/qcycles_nodes/controls/nodes.json)在原始网格的每个点上声明一个移动圆环，再用一个向量输入控制三轴中心，三个标量输入控制范围、方向和高度。[独立 Worker](../tools/qcycles_nodes/controls/worker.cc)计算高度衰减，下游使用原生 Instance on Points。示例需同时支持 `dynamic_gizmo_v1` 与 `gizmo_interaction_v1`。点树脚小圈可展开原生三轴。Shift 单击切换多选，点空白收起。点击中心圆环可切换附属的范围、旋转与高度工具。
+
+本例按物体管理显示，复用宿主对活动物体的筛选。选中 Grove 时可在视口直接编辑树木，取消选择 Grove 或切换到其他活动物体后，Grove 的整组控件隐藏。仅取消选择 Scatter 节点仍能编辑树木。点空白收起三轴与取消选择物体是两个操作。
+
+按[显示约定](qcycles_external_node_sdk_contract.md#插件的-gizmo-显示责任)，若改用插件一键开关，可让 tree、field、extent、direction、height 五项都声明 `"enable":"show_handles"`，并在同一节点提供未连线的 SINGLE Float 输入 `show_handles`。插件面板按钮一次把该值切换到 0 或 1。验证关闭后连已展开的工具也无法拾取，其他插件的控件和几何结果保持不变。
+
+Windows x64 Native Tools 终端在仓库根目录执行下面的命令，替换 Blender 路径。示例创建工厂配置的临时会话，请勿在已有工程直接运行 example.py。
 
 ```powershell
 python tools/qcycles_nodes/controls/build.py .
