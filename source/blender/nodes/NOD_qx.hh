@@ -42,7 +42,7 @@ struct Effect {
   std::string schema, description;
   std::vector<Port> ports;
   std::vector<qx_wire::SocketPlane> layout;
-  bool preview = false, triangles = false, curve_2d = false;
+  bool preview = false, triangles = false, curve_2d = false, curve_splines = false;
 };
 struct Status {
   uint64_t pid = 0, generation = 0, requests = 0, bytes = 0, compilations = 0;
@@ -80,11 +80,13 @@ Module lookup(const std::string &key,
 bool valid_private_link(const bNodeLink &link);
 bool matches(const bNode &node, const Effect &effect);
 const Nurb *bezier_2d(const ID *id);
+int bezier_point_count(const ID *id, bool multiple, int &splines);
 /* Read the evaluated Curve before modifiers. Without shape keys, positions stays null
  * and the original BezTriple coordinates can be used directly. */
 const char *bezier_shape_keys(const ID &id,
-                              const Nurb &spline,
-                              std::unique_ptr<float[]> &positions);
+                              const int point_count,
+                              std::unique_ptr<float[]> &positions,
+                              float *radii = nullptr);
 bool has_curve_gizmo(const bNode &node);
 bool has_translate_gizmo(const bNode &node, std::string *bindings = nullptr);
 struct Layers {

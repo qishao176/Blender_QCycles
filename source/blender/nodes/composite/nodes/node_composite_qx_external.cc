@@ -5,6 +5,7 @@
 
 #include "BLI_implicit_sharing.hh"
 #include "BLI_implicit_sharing_ptr.hh"
+#include "BLI_listbase_iterator.hh"
 #include "BLI_math_half.hh"
 
 #include "BKE_curve.hh"
@@ -308,20 +309,24 @@ class ExternalOperation : public NodeOperation {
     }
     uint64_t scratch_bytes = 0;
     if (effect.curve_2d) {
-      const Nurb *nu = qx::bezier_2d(node().id);
-      if (!nu) {
-        return "Select a 2D Curve with one Bezier spline and at least two points";
+      int splines;
+      const int points = qx::bezier_point_count(node().id, effect.curve_splines, splines);
+      if (!points) {
+        return effect.curve_splines ? "Select a 2D Bezier Curve with at least two points per spline" :
+                                      "Select a 2D Curve with one Bezier spline and at least two points";
       }
-      const bool cyclic = nu->flagu & CU_NURB_CYCLIC;
-      if (!plan.add(cyclic ? qx_wire::BezierCyclic : qx_wire::BezierOpen,
-                    3 * uint64_t(nu->pntsu),
-                    true))
+      const Curve &cu = *id_cast<const Curve *>(node().id);
+      const uint32_t shape = effect.curve_splines ? uint32_t(qx_wire::BezierSplines) :
+                             (cu.nurb.first()->flagu & CU_NURB_CYCLIC) ? qx_wire::BezierCyclic :
+                                                                       qx_wire::BezierOpen;
+      if (!plan.add(shape, 3 * uint64_t(points), true) ||
+          (effect.curve_splines && (!plan.add(qx_wire::SplineSizes, splines, true) ||
+                                    !plan.add(qx_wire::BezierRadii, points, true))))
       {
         return "BAD_CURVE_LAYOUT";
       }
-      if (id_cast<const Curve *>(node().id)->key) {
-        /* The plan already reserves nine packed floats per point. */
-        scratch_bytes = uint64_t(nu->pntsu) * (KEYELEM_FLOAT_LEN_BEZTRIPLE - 9) * sizeof(float);
+      if (cu.key) {
+        scratch_bytes = uint64_t(points) * (KEYELEM_FLOAT_LEN_BEZTRIPLE - 9) * sizeof(float);
       }
     }
     return plan.reserve(package, lease_, context().use_gpu(), scratch_bytes) ?
@@ -395,25 +400,57 @@ class ExternalOperation : public NodeOperation {
         plan.inputs[i] = static_cast<const float *>(input.cpu_data().data());
       }
     }
-    std::unique_ptr<float[]> curve;
+    std::unique_ptr<float[]> curve, sizes, radii;
     if (effect.curve_2d) {
-      const Nurb *nu = qx::bezier_2d(node().id);
-      if (!nu || plan.planes.back().count != 3 * uint64_t(nu->pntsu)) {
+      int splines;
+      const int points = qx::bezier_point_count(node().id, effect.curve_splines, splines);
+      if (!points || plan.planes[ports.size()].count != 3 * uint64_t(points) ||
+          (effect.curve_splines && (plan.planes[ports.size() + 1].count != uint64_t(splines) ||
+                                    plan.planes.back().count != uint64_t(points))))
+      {
         return "BAD_CURVE_LAYOUT";
       }
-      if (const char *error = qx::bezier_shape_keys(*node().id, *nu, curve)) {
-        return error;
-      }
-      if (!curve) {
-        curve.reset(new (std::nothrow) float[9 * size_t(nu->pntsu)]);
-        if (!curve) {
+      if (effect.curve_splines) {
+        sizes.reset(new (std::nothrow) float[splines]);
+        radii.reset(new (std::nothrow) float[points]);
+        if (!sizes || !radii) {
           return "HOST_CPU_CURVE_OOM";
         }
-        for (const int i : IndexRange(nu->pntsu)) {
-          memcpy(&curve[9 * size_t(i)], nu->bezt[i].vec, 9 * sizeof(float));
+        plan.inputs[ports.size() + 1] = sizes.get();
+        plan.inputs[ports.size() + 2] = radii.get();
+      }
+      if (const char *error = qx::bezier_shape_keys(*node().id, points, curve, radii.get())) {
+        return error;
+      }
+      const bool keyed = bool(curve);
+      if (!keyed) {
+        curve.reset(new (std::nothrow) float[9 * size_t(points)]);
+      }
+      if (!curve) {
+        return "HOST_CPU_CURVE_OOM";
+      }
+      int offset = 0, index = 0;
+      for (const Nurb &nu : id_cast<const Curve *>(node().id)->nurb) {
+        if (sizes) {
+          sizes[index++] = float((nu.flagu & CU_NURB_CYCLIC) ? -nu.pntsu : nu.pntsu);
+        }
+        if (!keyed) {
+          for (const int i : IndexRange(nu.pntsu)) {
+            if (radii) {
+              radii[offset] = nu.bezt[i].radius;
+            }
+            memcpy(&curve[9 * size_t(offset++)], nu.bezt[i].vec, 9 * sizeof(float));
+          }
         }
       }
-      plan.inputs.back() = curve.get();
+      if (radii) {
+        for (const int i : IndexRange(points)) {
+          if (!std::isfinite(radii[i])) {
+            return "Non-finite Bezier radius";
+          }
+        }
+      }
+      plan.inputs[ports.size()] = curve.get();
     }
     qx::Candidate result;
     if (auto error = qx::run(package, batch, lease_, result); !error.empty()) {
