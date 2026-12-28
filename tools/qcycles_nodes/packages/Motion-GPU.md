@@ -1,6 +1,6 @@
 # Motion Shapes 0.5.0 · CUDA 性能和画面检查
 
-0.5.1 更新了钢笔面板，随包的 CUDA Worker 与下方测试的 0.5.0 逐字节相同。
+0.6.0 更新了钢笔交互和中英文界面，随包的 CUDA Worker 与下方测试的 0.5.0 逐字节相同。
 
 Windows x64，QCycles 5.3.1 Release，RTX 5070，CUDA Toolkit 12.9 构建。包的 SHA-256 为 `553f8f427b0263059c6990655f852e40d037611624278dd38a568a710cd49cdb`。
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One explicit Viewer action. Do not force composition or change execution settings."""
 import bpy
+from .i18n import tr
 from bpy.props import IntProperty
 
 from .shapes import KEY
@@ -44,17 +45,17 @@ def preview(tree, output=0):
     """Activate an existing exact Viewer branch or add one to an unused input."""
     node = source(tree)
     if not node or output < 0 or output >= len(node.outputs):
-        raise ValueError('请选择运动图形节点的有效输出')
+        raise ValueError(tr('Select a valid Motion Graphics output'))
     socket = node.outputs[output]
     if not socket.enabled or socket.type not in {'RGBA', 'VALUE'}:
-        raise ValueError('此输出不能接入查看器')
+        raise ValueError(tr('This output cannot connect to the Viewer'))
     links = socket.links
     viewer = next((link.to_node for link in links
                    if link.is_valid and not link.is_muted and not link.to_node.mute
                    and link.to_node.bl_idname == 'CompositorNodeViewer'
                    and link.to_socket == link.to_node.inputs[0]), None)
     if not viewer and len(links) >= socket.link_limit:
-        raise ValueError('此输出已达到连线数量上限')
+        raise ValueError(tr('Output link limit reached'))
     nodes = tree.nodes
     selected = {n.as_pointer() for n in nodes if n.select}
     created = None
@@ -65,7 +66,7 @@ def preview(tree, output=0):
             viewer.location = xy
             # Never let Blender remove a pre-existing output link to make room.
             if not tree.links.new(socket, viewer.inputs[0], verify_limits=False):
-                raise RuntimeError('未能连接查看器')
+                raise RuntimeError(tr('Could not connect the Viewer'))
         # Blender keeps the active output when focus returns to a normal node.
         nodes.active = viewer
         tree.update_tag()
@@ -95,9 +96,9 @@ def editor(ctx):
 
 
 class NODE_OT_mg_preview(bpy.types.Operator):
-    """在合成背板预览所选输出。保留已有连线和选择，不改变自动运行设置"""
+    """Connect the output to a Viewer and preserve backdrop, selection and auto-run settings"""
     bl_idname = 'node.mg_preview'
-    bl_label = '预览此节点'
+    bl_label = 'Preview Node'
     bl_options = {'UNDO'}
 
     output: IntProperty(default=0, min=0, options={'HIDDEN', 'SKIP_SAVE'})
@@ -106,7 +107,7 @@ class NODE_OT_mg_preview(bpy.types.Operator):
     def poll(cls, ctx):
         if source(editor(ctx)) is not None:
             return True
-        cls.poll_message_set('请选择已启用预览的活动场景合成效果中的运动图形节点')
+        cls.poll_message_set(tr('Select a Motion Graphics node in the active preview-enabled scene effect'))
         return False
 
     def execute(self, ctx):
@@ -115,15 +116,14 @@ class NODE_OT_mg_preview(bpy.types.Operator):
         except (ValueError, RuntimeError) as exc:
             self.report({'WARNING'}, str(exc))
             return {'CANCELLED'}
-        ctx.space_data.show_backdrop = True
         if not getattr(ctx.scene.render, 'use_auto_compositing', True):
-            self.report({'INFO'}, '已连接查看器，点击合成器的「运行」手动更新')
+            self.report({'INFO'}, tr('Viewer connected. Click Run in the compositor to update'))
         return {'FINISHED'}
 
 
 class NODE_MT_mg_preview(bpy.types.Menu):
     bl_idname = 'NODE_MT_mg_preview'
-    bl_label = '选择预览输出'
+    bl_label = 'Choose Preview Output'
 
     def draw(self, ctx):
         node = source(editor(ctx))

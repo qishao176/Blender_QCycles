@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Animation tools. Build native compositor graphs, never run per-frame Python callbacks."""
 import bpy
+from .i18n import tr
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from .shapes import KEY, active_shape, create, select, size, usable, curve_source, object_for
 
@@ -26,9 +27,9 @@ def curve_branch(tree, scene, effect):
     """Share the original curve, including its shape keys, never the rendered pixels."""
     source = active_shape(tree)
     if not source or not source.select or not usable(source.curve):
-        raise ValueError('请先选择贝塞尔形状')
+        raise ValueError(tr('Select a Bezier shape first'))
     if effect not in {'path_fx', 'vector_stack', 'stroke_style'}:
-        raise ValueError('未知的曲线效果')
+        raise ValueError(tr('Unknown curve effect'))
     selected = [n for n in tree.nodes if n.select]
     node = bpy.qcycles_nodes.new(tree, KEY, effect, initialize_curve=False)
     try:
@@ -63,7 +64,7 @@ def add_effect(tree, effect, scene=None):
     source = tree.nodes.active
     if (effect != 'repeater' or not source or not source.select or not source.outputs
             or source.outputs[0].type != 'RGBA'):
-        raise ValueError('请先选择具有图像输出的节点')
+        raise ValueError(tr('Select a node with an image output'))
     node = bpy.qcycles_nodes.new(tree, KEY, effect, initialize_curve=False)
     try:
         place(tree, source, node)
@@ -77,12 +78,12 @@ def add_effect(tree, effect, scene=None):
 
 
 class NODE_OT_mg_effect(bpy.types.Operator):
-    """创建独立效果分支，保留原来的输出连线"""
+    """Create a separate effect branch and keep existing output links"""
     bl_idname = 'node.mg_effect'
-    bl_label = '添加运动效果'
+    bl_label = 'Add Motion Effect'
     bl_options = {'UNDO'}
-    effect: EnumProperty(items=[('path_fx','路径效果','共享曲线和已连接的输入'),
-                                ('repeater','重复器','复制图像并逐次变换')])
+    effect: EnumProperty(items=[('path_fx','Path Effects','Share the curve and connected inputs'),
+                                ('repeater','Repeater','Duplicate the image with incremental transforms')])
 
     @classmethod
     def poll(cls,ctx):
@@ -120,14 +121,14 @@ def _controls(group, text, capacity, path, unit, selectors, columns, seed):
         return port(name, value, limits=(0, 1), **kwargs)
 
     def panel(label):
-        return group.interface.new_panel(label, default_closed=True)
+        return group.interface.new_panel(tr(label), default_closed=True)
 
     section = None
     port('文字', text, 'String')
     port('字体', None, 'Font')
     port('字号', unit*.14, limits=(1., 4096.))
     port('文字颜色', (1., 1., 1., 1.), 'Color')
-    factor('进度', tip='与起点共同限定可见文字范围')
+    factor('进度', tip='Sets the visible range together with Start')
     section = panel('排版')
     if path:
         port('路径中心', .5)
@@ -135,28 +136,28 @@ def _controls(group, text, capacity, path, unit, selectors, columns, seed):
         factor('跟随切线')
     else:
         port('字距', unit*.105)
-        port('每行字数', columns, 'Int', limits=(0, capacity), tip='0 为单行，换行按字符槽计数')
+        port('每行字数', columns, 'Int', limits=(0, capacity), tip='Zero for a single line. Line breaks count character slots')
         port('行距', unit*.18)
-        port('行对齐', 0., limits=(-1., 1.), tip='末行较短时，-1 左对齐，0 居中，1 右对齐')
+        port('行对齐', 0., limits=(-1., 1.), tip='Short last line alignment from -1 (left) to 1 (right)')
     port('位置 X')
     port('位置 Y')
     section = panel('入场与顺序')
     factor('起点', 0.)
     port('过渡字数', 1., limits=(.01, 64.))
     port('反向', False, 'Bool')
-    port('随机种子', seed, 'Int', limits=(0, 65535), tip='0 按字符位置，正整数打乱顺序，不重复')
+    port('随机种子', seed, 'Int', limits=(0, 65535), tip='Zero keeps character order. Positive values shuffle without repeats')
     port('入场水平')
     port('入场高度', -unit*.09)
     port('入场旋转', -.28, angle=True)
     port('入场缩放', .6, limits=(0., 32.))
     for tag in selectors:
-        section = panel('选择器 ' + tag)
+        section = panel(tr('Selector ') + tag)
         prefix = tag + ' '
         factor(prefix+'起点', 0.)
         factor(prefix+'终点')
-        port(prefix+'偏移', limits=(-1., 1.), tip='按总长度平移选择范围，超出部分裁切')
+        port(prefix+'偏移', limits=(-1., 1.), tip='Shift the range as a fraction of total length and clip the excess')
         port(prefix+'过渡字数', 1., limits=(.01, 64.))
-        port(prefix+'跟随入场', False, 'Bool', tip='跟随反向和随机种子指定的顺序')
+        port(prefix+'跟随入场', False, 'Bool', tip='Use the order set by Reverse and Random Seed')
         port(prefix+'反选', False, 'Bool')
         factor(prefix+'强度')
         port(prefix+'位移 X')
@@ -164,7 +165,7 @@ def _controls(group, text, capacity, path, unit, selectors, columns, seed):
         port(prefix+'旋转', angle=True)
         port(prefix+'缩放', 1., limits=(0., 32.))
         factor(prefix+'不透明度')
-        factor(prefix+'着色', 0., tip='混入目标颜色的 RGB，透明度单独调节')
+        factor(prefix+'着色', 0., tip='Mix the target RGB independently of opacity')
         port(prefix+'颜色', (1., .32, .04, 1.), 'Color')
 
 
@@ -219,7 +220,7 @@ class _TextGraph:
         last = calc('SUBTRACT', count, 1.)
         rank = index
         for step in range(6):
-            pivot = self.make('FunctionNodeRandomValue', last, seed, label='随机配对')
+            pivot = self.make('FunctionNodeRandomValue', last, seed, label='Random Pairing')
             pivot.data_type = 'INT'
             self.bind(pivot.inputs['ID'], 128*step+64)
             self.bind(pivot.inputs['Seed'], seed)
@@ -227,7 +228,7 @@ class _TextGraph:
             diff = calc('SUBTRACT', pivot.outputs[0], rank)
             partner = calc('FLOORED_MODULO', diff, count)
             key = calc('ADD', calc('MINIMUM', rank, partner), 128*step)
-            swap = self.make('FunctionNodeRandomValue', key, seed, label='成对交换')
+            swap = self.make('FunctionNodeRandomValue', key, seed, label='Pair Swap')
             swap.data_type = 'BOOLEAN'
             self.bind(swap.inputs['ID'], key)
             self.bind(swap.inputs['Seed'], seed)
@@ -277,7 +278,7 @@ class _TextGraph:
         _port(group, '排版与选择器', 'Bundle')
         _port(group, '字符位置', 'Int', 0)
         _port(group, '字符数', 'Int', 1)
-        panel = group.interface.new_panel('单字微调', default_closed=True)
+        panel = group.interface.new_panel('Glyph Adjustments', default_closed=True)
         for name in _GLYPH_EDITS:
             if name.endswith('颜色'):
                 _port(group, name, 'Color', (1., .32, .04, 1.), panel=panel)
@@ -290,7 +291,7 @@ class _TextGraph:
         for name, kind in (('图像','Color'), ('可见度','Float')):
             group.interface.new_socket(name=name, in_out='OUTPUT', socket_type='NodeSocket'+kind)
         inputs = self.make('NodeGroupInput', compact=False).outputs
-        data = self.make('NodeSeparateBundle', inputs['排版与选择器'], label='排版与选择器')
+        data = self.make('NodeSeparateBundle', inputs['排版与选择器'], label='Layout and Selectors')
         self.bind(data.inputs[0], inputs['排版与选择器'])
         for kind, name in ports:
             data.bundle_items.new(kind, name)
@@ -364,18 +365,18 @@ class _TextGraph:
 def title(tree, scene, text, capacity, location, path=None, *, animator_count=2, columns=0, seed=0):
     """Create native groups once. No Python evaluation, handlers or drivers at render time."""
     if not 1 <= len(text) <= capacity <= 64:
-        raise ValueError('文字长度应在 1 到 64 之间，不能超过字符槽数量')
+        raise ValueError(tr('Use 1 to 64 characters within the slot limit'))
     if path and (not usable(path.data) or len(path.data.splines) != 1):
-        raise ValueError('沿路径文字需要一条独立的二维贝塞尔样条')
+        raise ValueError(tr('Text on a path requires one 2D Bezier spline'))
     if not 0 <= animator_count <= 3:
-        raise ValueError('附加选择器数量应在 0 到 3 之间')
+        raise ValueError(tr('Use zero to three additional selectors'))
     if path and columns:
-        raise ValueError('沿路径文字仅支持单行')
+        raise ValueError(tr('Text on a path supports a single line'))
     selectors = 'ABC'[:animator_count]
-    group = bpy.data.node_groups.new('逐字动画 · %d 字符槽' % capacity, 'CompositorNodeTree')
+    group = bpy.data.node_groups.new(tr('Text Animator · %d slots') % capacity, 'CompositorNodeTree')
     glyph = wrapper = None
     try:
-        glyph = bpy.data.node_groups.new('字形 · 动画与样式', 'CompositorNodeTree')
+        glyph = bpy.data.node_groups.new(tr('Glyph · Animation and Style'), 'CompositorNodeTree')
         group.interface.new_socket(name='图像', in_out='OUTPUT', socket_type='NodeSocketColor')
         _controls(group, text, capacity, path, min(size(scene)), selectors, min(capacity, columns), seed)
 
@@ -389,7 +390,7 @@ def title(tree, scene, text, capacity, location, path=None, *, animator_count=2,
         # One bundle per strip instead of O(slots * controls) links. The bundle
         # contains ordinary native socket values, never Python or scene pointers.
         data = make('NodeCombineBundle', -635, 0)
-        data.label = '排版与选择器'
+        data.label = tr('Layout and Selectors')
         ports = [('FLOAT' if s.type == 'VALUE' else s.type, s.name)
                  for s in controls if s.type != 'CUSTOM']
         for kind, name in ports:
@@ -412,7 +413,7 @@ def title(tree, scene, text, capacity, location, path=None, *, animator_count=2,
             char = make('CompositorNodeGroup', -240, y)
             char.node_tree = glyph
             char.width = 220
-            char.name = char.label = '字位 %02d' % (i+1)
+            char.name = char.label = tr('Glyph %02d') % (i+1)
             char['mg_index'] = i+1
             char.hide = True
             char.inputs['字符位置'].default_value = i
@@ -430,7 +431,7 @@ def title(tree, scene, text, capacity, location, path=None, *, animator_count=2,
         wrapper['mg_capacity'] = capacity
         wrapper['mg_slot'] = 1
         wrapper.id_properties_ui('mg_slot').update(min=1, max=capacity, default=1,
-                                                    description='按原始文字顺序选择需要微调的字符')
+                                                    description='Select a character in the original text order')
         wrapper.inputs['字体'].default_value = font
         wrapper.location = location
         wrapper.width = 255
@@ -447,19 +448,19 @@ def title(tree, scene, text, capacity, location, path=None, *, animator_count=2,
 
 
 class NODE_OT_mg_title(bpy.types.Operator):
-    """原生合成节点组，支持多行等距排版、范围选择器和单字微调"""
+    """Native compositor group with multiline layout, range selectors and per-character edits"""
     bl_idname = 'node.mg_title'
-    bl_label = '逐字动画'
+    bl_label = 'Text Animator'
     bl_options = {'UNDO'}
-    follow: BoolProperty(name='沿选中曲线排字',default=False,options={'SKIP_SAVE'})
-    text: StringProperty(name='文字',default='MOTION',maxlen=64)
-    capacity: IntProperty(name='最少字符槽',min=1,max=64,default=8)
-    columns: IntProperty(name='每行字数', min=0, max=64, default=0, description='0 为单行')
-    animators: IntProperty(name='附加选择器', min=0, max=3, default=2,
-                           description='每组可独立选择范围，控制位移、旋转、缩放、透明度及着色')
-    seed: IntProperty(name='随机种子', min=0, max=65535, default=0, description='0 为顺序入场')
-    animate: BoolProperty(name='从当前帧开始打帧',default=True)
-    duration: IntProperty(name='入场帧数',default=36,min=1,max=100000)
+    follow: BoolProperty(name='Use Selected Curve',default=False,options={'SKIP_SAVE'})
+    text: StringProperty(name='Text',default='MOTION',maxlen=64)
+    capacity: IntProperty(name='Minimum Slots',min=1,max=64,default=8)
+    columns: IntProperty(name='Characters per Line', min=0, max=64, default=0, description='Zero for a single line')
+    animators: IntProperty(name='Additional Selectors', min=0, max=3, default=2,
+                           description='Each range independently controls position, rotation, scale, opacity and tint')
+    seed: IntProperty(name='Random Seed', min=0, max=65535, default=0, description='Zero for sequential entrance')
+    animate: BoolProperty(name='Key from Current Frame',default=True)
+    duration: IntProperty(name='Entrance Frames',default=36,min=1,max=100000)
 
     @classmethod
     def poll(cls,ctx):
@@ -491,10 +492,10 @@ class NODE_OT_mg_title(bpy.types.Operator):
             if self.follow:
                 source, curve = curve_source(tree)
                 if not source or not source.select or not usable(curve):
-                    raise ValueError('请先选中曲线节点')
+                    raise ValueError(tr('Select a curve node'))
                 path = source.object if source.bl_idname == 'CompositorNodeBezierPath' else object_for(ctx.scene,curve)
                 if not path:
-                    raise ValueError('请在运动图形面板创建共享曲线物体')
+                    raise ValueError(tr('Create a shared curve object in Motion Graphics'))
             node = title(tree,ctx.scene,self.text,max(len(self.text),self.capacity),
                          (x/scale-125,y/scale+150),path, animator_count=self.animators,
                          columns=0 if path else self.columns, seed=self.seed)
@@ -517,26 +518,27 @@ def _draw_title(layout, node):
         return
 
     def field(box, socket, label):
+        label = tr(label)
         if socket.is_linked:
-            box.label(text=label+' · 已连接', icon='LINKED')
+            box.label(text=label+tr(' · Linked'), icon='LINKED')
         else:
             row = box.row(align=True)
             row.prop(socket, 'default_value', text=label)
             row.prop_decorator(socket, 'default_value')
 
     header, body = layout.panel('mg_glyph', default_closed=False)
-    header.label(text='单字微调', icon='FONT_DATA')
+    header.label(text='Glyph Adjustments', icon='FONT_DATA')
     if body:
         slot = node['mg_slot']
         text = node.inputs['文字']
         row = body.row(align=True)
-        row.prop(node, '["mg_slot"]', text='字符序号')
+        row.prop(node, '["mg_slot"]', text='Character Number')
         if not text.is_linked:
             value = text.default_value
             if 1 <= slot <= len(value):
-                row.label(text=value[slot-1].strip() or '空白', translate=False)
+                row.label(text=value[slot-1].strip() or 'Space', translate=False)
             else:
-                row.label(text='空槽')
+                row.label(text='Empty Slot')
             grid = body.grid_flow(columns=8, row_major=True, even_columns=True, align=True)
             for i, letter in enumerate(value[:min(node['mg_capacity'], 64)], 1):
                 button = grid.operator('wm.context_set_int', text=letter.strip() or '·',
@@ -548,15 +550,15 @@ def _draw_title(layout, node):
             for name in _GLYPH_EDITS:
                 field(body, char.inputs[name], name)
             if node.node_tree.users > 1:
-                body.label(text='同组副本共享单字微调', icon='INFO')
+                body.label(text='Group instances share glyph adjustments', icon='INFO')
         else:
-            body.label(text='未找到对应的字位节点', icon='INFO')
+            body.label(text='Glyph node missing', icon='INFO')
     for tag in 'ABC':
         prefix = tag+' '
         if not node.inputs.get(prefix+'起点'):
             break
         header, body = layout.panel('mg_selector_'+tag, default_closed=True)
-        header.label(text='选择器 '+tag)
+        header.label(text=tr('Selector ')+tag)
         if body:
             for socket in node.inputs:
                 if socket.name.startswith(prefix):
@@ -565,7 +567,7 @@ def _draw_title(layout, node):
 
 def tools(layout,tree):
     box = layout.box()
-    box.label(text='动画与效果',icon='ANIM')
+    box.label(text='Animation and Effects',icon='ANIM')
     row = box.row(align=True)
     row.operator_context = 'INVOKE_DEFAULT'
     row.operator('node.mg_title',icon='FONT_DATA')
@@ -576,28 +578,28 @@ def tools(layout,tree):
             n.inputs.get('文字') and n.inputs['文字'].type == 'STRING'):
         limit = min(n['mg_capacity'], 64)
         if not n.inputs['文字'].is_linked and len(n.inputs['文字'].default_value) > limit:
-            box.label(text='超出 %d 个字符槽，末尾会被截断' % limit, icon='ERROR')
-        box.label(text='起点到进度之间的字可见',icon='INFO')
+            box.label(text=tr('Text past %d slots will be truncated') % limit, icon='ERROR')
+        box.label(text='Start and Progress define the visible text',icon='INFO')
         _draw_title(layout, n)
     if n.outputs and n.outputs[0].type == 'RGBA':
-        row.operator('node.mg_effect',text='重复器').effect = 'repeater'
+        row.operator('node.mg_effect',text='Repeater').effect = 'repeater'
     _, curve = curve_source(tree)
     if usable(curve) and len(curve.splines) == 1:
         box.operator_context = 'INVOKE_DEFAULT'
-        box.operator('node.mg_title',text='沿曲线排字',icon='CURVE_BEZCURVE').follow = True
+        box.operator('node.mg_title',text='Text on Path',icon='CURVE_BEZCURVE').follow = True
     if active_shape(tree) and usable(n.curve):
         if n.get('qx_effect') == 'path':
-            box.operator('node.mg_effect',text='从曲线添加路径效果',icon='MODIFIER').effect = 'path_fx'
+            box.operator('node.mg_effect',text='Add Path Effects',icon='MODIFIER').effect = 'path_fx'
         elif n.get('qx_effect') == 'path_fx' and len(n.inputs) == 23:
-            box.label(text='钢笔编辑变形前的原始路径', icon='INFO')
-            for label, indices in [('修剪与虚线',range(4,11)),('渐细与波形',range(11,15)),
-                                   ('路径变形',range(15,20)),('随机抖动',range(20,23))]:
+            box.label(text='The pen edits the original path', icon='INFO')
+            for label, indices in [('Trim and Dashes',range(4,11)),('Taper and Wave',range(11,15)),
+                                   ('Path Deformation',range(15,20)),('Wiggle',range(20,23))]:
                 header, body = layout.panel('mg_'+str(indices.start),default_closed=True)
                 header.label(text=label)
                 if body:
                     for j in indices:
                         socket = n.inputs[j]
                         if socket.is_linked:
-                            body.label(text=socket.name+' · 已连接',icon='LINKED')
+                            body.label(text=tr(socket.name)+tr(' · Linked'),icon='LINKED')
                         else:
-                            body.prop(socket,'default_value',text=socket.name)
+                            body.prop(socket,'default_value',text=tr(socket.name))

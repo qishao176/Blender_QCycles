@@ -39,6 +39,19 @@
    "Vector Curve": "矢量曲线",
    "diagnostic:Invalid depth or bevel radius": "挤出深度或倒角半径无效",
    "diagnostic:Cannot extrude this mask": "轮廓尺寸、挤出或倒角参数超出支持范围",
+   "description:path": "自带二维贝塞尔路径，可在运动图形面板打开钢笔画布或使用已有曲线",
+   "description:fill": "接入填充遮罩，以纯色着色。可叠到已有底图，输出预乘图像",
+   "description:stroke": "接入描边遮罩，以纯色着色。可叠到已有底图，输出预乘图像",
+   "description:gradient_fill": "接入填充遮罩，以画面中心为原点做线性渐变，角度用度数，长度用像素。可叠到已有底图，输出预乘图像",
+   "description:gradient_stroke": "接入描边遮罩，以画面中心为原点做线性渐变，角度用度数，长度用像素。可叠到已有底图，输出预乘图像",
+   "description:combine": "按覆盖率合并两个光栅遮罩。相减为 A 减 B，排除为两者的差异。输出可自由连接到样式节点",
+   "description:vector_curve": "默认使用闭合椭圆。闭合路径宽度为零时使用填充。可接入外部遮罩覆盖轮廓，切向控制挤出方向",
+   "description:path_fx": "共享原生曲线，先变形再修剪与描边。偏移按一圈，扭转按角度，时间可接场景时间的秒。",
+   "description:repeater": "重复预乘图像，每份累加位移、角度和缩放。轴心相对画面中心。正偏移从后续副本开始，复制数含原图。",
+   "description:radial_fill": "以画面中心为原点，用像素指定渐变中心与半径。使用预乘透明度合成到底图。",
+   "description:radial_stroke": "以画面中心为原点，用像素指定渐变中心与半径。使用预乘透明度合成到底图。",
+   "description:vector_stack": "按顺序处理原始贝塞尔轮廓，再统一绘制。选中节点，按 N 在运动图形面板添加、停用或重排矢量修改器。",
+   "description:stroke_style": "原始贝塞尔曲线支持三组按像素计长的虚线，N 面板可选端帽和连接方式。端帽 0 平头、1 圆头、2 方头。连接 0 斜接、1 圆角、2 斜角。",
    "Bind Existing": "曲线节点"
   }
  },
@@ -46,7 +59,7 @@
   {
    "id": "path",
    "label": "Bezier Shape",
-   "description": "自带二维贝塞尔路径，可在运动图形面板打开钢笔画布或使用已有曲线",
+   "description": "Edit a 2D Bezier path in the Pen Canvas or use an existing curve",
    "submenu": [
     "Bind Existing"
    ],
@@ -78,7 +91,7 @@
   {
    "id": "fill",
    "label": "Fill",
-   "description": "接入填充遮罩，以纯色着色。可叠到已有底图，输出预乘图像",
+   "description": "Color a fill mask over an optional background with premultiplied output",
    "submenu": [
     "Paint"
    ],
@@ -101,7 +114,7 @@
   {
    "id": "stroke",
    "label": "Stroke",
-   "description": "接入描边遮罩，以纯色着色。可叠到已有底图，输出预乘图像",
+   "description": "Color a stroke mask over an optional background with premultiplied output",
    "submenu": [
     "Paint"
    ],
@@ -124,7 +137,7 @@
   {
    "id": "gradient_fill",
    "label": "Gradient Fill",
-   "description": "接入填充遮罩，以画面中心为原点做线性渐变，角度用度数，长度用像素。可叠到已有底图，输出预乘图像",
+   "description": "Apply a centered linear gradient to a fill mask. Angle in degrees, length in pixels. Premultiplied output",
    "submenu": [
     "Paint"
    ],
@@ -151,7 +164,7 @@
   {
    "id": "gradient_stroke",
    "label": "Gradient Stroke",
-   "description": "接入描边遮罩，以画面中心为原点做线性渐变，角度用度数，长度用像素。可叠到已有底图，输出预乘图像",
+   "description": "Apply a centered linear gradient to a stroke mask. Angle in degrees, length in pixels. Premultiplied output",
    "submenu": [
     "Paint"
    ],
@@ -178,7 +191,7 @@
   {
    "id": "combine",
    "label": "Combine Masks",
-   "description": "按覆盖率合并两个光栅遮罩。相减为 A 减 B，排除为两者的差异。输出可自由连接到样式节点",
+   "description": "Combine two raster masks by coverage. Subtract removes B from A. Exclude retains their difference",
    "submenu": [
     "Masks"
    ],
@@ -202,7 +215,7 @@
   {
    "id": "vector_curve",
    "label": "Vector Curve",
-   "description": "默认使用闭合椭圆。闭合路径宽度为零时使用填充。可接入外部遮罩覆盖轮廓，切向控制挤出方向",
+   "description": "Extrude a curve or external mask along a tangent. Closed curves with zero stroke width use their fill",
    "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
@@ -237,7 +250,7 @@
   {
    "id": "path_fx",
    "label": "Path Effects",
-   "description": "共享原生曲线，先变形再修剪与描边。偏移按一圈，扭转按角度，时间可接场景时间的秒。",
+   "description": "Deform a shared curve before trimming and stroking. Offset in turns, twist in degrees, time in seconds",
    "submenu": [
     "Bind Existing"
    ],
@@ -285,7 +298,7 @@
   {
    "id": "repeater",
    "label": "Motion Repeater",
-   "description": "重复预乘图像，每份累加位移、角度和缩放。轴心相对画面中心。正偏移从后续副本开始，复制数含原图。",
+   "description": "Repeat a premultiplied image with incremental transform around a center-relative pivot. Copies include the original",
    "submenu": [
     "Motion"
    ],
@@ -315,7 +328,7 @@
   {
    "id": "radial_fill",
    "label": "Radial Fill",
-   "description": "以画面中心为原点，用像素指定渐变中心与半径。使用预乘透明度合成到底图。",
+   "description": "Set the gradient center and radius in pixels relative to the image center. Composite over the background with premultiplied alpha",
    "submenu": [
     "Paint"
    ],
@@ -342,7 +355,7 @@
   {
    "id": "radial_stroke",
    "label": "Radial Stroke",
-   "description": "以画面中心为原点，用像素指定渐变中心与半径。使用预乘透明度合成到底图。",
+   "description": "Set the gradient center and radius in pixels relative to the image center. Composite over the background with premultiplied alpha",
    "submenu": [
     "Paint"
    ],
@@ -369,7 +382,7 @@
   {
    "id": "vector_stack",
    "label": "Vector Stack",
-   "description": "按顺序处理原始贝塞尔轮廓，再统一绘制。选中节点，按 N 在运动图形面板添加、停用或重排矢量修改器。",
+   "description": "Process original Bezier contours in order before drawing. Press N for the Motion Graphics modifier stack",
    "submenu": [
     "Bind Existing"
    ],
@@ -530,7 +543,7 @@
   {
    "id": "stroke_style",
    "label": "Advanced Stroke",
-   "description": "原始贝塞尔曲线支持三组按像素计长的虚线，N 面板可选端帽和连接方式。端帽 0 平头、1 圆头、2 方头。连接 0 斜接、1 圆角、2 斜角。",
+   "description": "Set three dash and gap pairs in pixels. Pick caps and joins in the sidebar. Caps are butt, round or square. Joins are miter, round or bevel",
    "submenu": [
     "Bind Existing"
    ],

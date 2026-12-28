@@ -312,7 +312,7 @@ def check_panel():
     s.show_region_asset_shelf = False
     yield .5
     panel = next(r for r in a.regions if r.type == 'UI')
-    panel.active_panel_category = '运动图形'
+    panel.active_panel_category = 'Motion Graphics'
     region = next(r for r in a.regions if r.type == 'WINDOW')
     with ctx.temp_override(area=a, region=region):
         bpy.ops.ed.undo_push(message='Stack test')

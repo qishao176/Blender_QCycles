@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Animation lives entirely on the native Key ID. The overlay never drives rendering."""
 import bpy
+from .i18n import tr
 
 PREFIX = "MG · "
 TAG = "motion_frames_v1"
@@ -20,16 +21,16 @@ def frame_keys(c):
     keys = c.shape_keys
     if not keys:
         return {}
-    check(supported(), '当前宿主未提供合成形态键求值')
-    check(keys.get(TAG) == 1 and keys.use_relative and keys.is_editable, '保留外部形态键，请使用原生曲线工具')
+    check(supported(), tr('This host cannot evaluate compositor shape keys'))
+    check(keys.get(TAG) == 1 and keys.use_relative and keys.is_editable, tr('Use the native curve tools for external shape keys'))
     total = sum(len(s.bezier_points) for s in c.splines)
-    check(len(keys.reference_key.data) == total, '基础形态键与曲线不匹配')
+    check(len(keys.reference_key.data) == total, tr('Basis does not match the curve'))
     result = {}
     for k in list(keys.key_blocks)[1:]:
         check(k.name.startswith(PREFIX) and k.relative_key == keys.reference_key and not k.mute,
-              '形态键设置已在外部修改')
+              tr('Shape key settings changed outside the pen'))
         f = int(k.name[len(PREFIX):])
-        check(f not in result and len(k.data) == total, '形态键与曲线不匹配')
+        check(f not in result and len(k.data) == total, tr('Shape keys do not match the curve'))
         result[f] = k
     return result
 
@@ -39,7 +40,7 @@ def validate(c):
     if not blocks:
         return
     ad = c.shape_keys.animation_data
-    reason = '形态键动画已在外部修改，保留原动画'
+    reason = tr('External shape key animation was preserved')
     check(ad and not ad.drivers and not ad.nla_tracks and ad.action and ad.action.users == 1 and
           ad.action.is_editable and len(ad.action.layers)==1 and len(ad.action.layers[0].strips)==1,reason)
     bag = ad.action.layers[0].strips[0].channelbag(ad.action_slot) if ad.action_slot else None
@@ -120,10 +121,42 @@ def radius(c, i):
 
 
 def put(points, data):
-    check(len(points) == len(data), '顶点数不匹配')
+    check(len(points) == len(data), tr('Point count mismatch'))
     for p, xyz in zip(points, data):
         p.co = xyz[1]
         p.handle_left, p.handle_right = xyz[0], xyz[2]
+
+
+# Handle policy belongs to a knot, like the native type. KeyBlocks store
+# coordinates only. A blank entry retains the original native handle types.
+MODES = {'S': 'ALIGNED', 'L': 'ALIGNED', 'F': 'FREE', 'A': 'AUTO', 'V': 'VECTOR'}
+POLICY = "mg_handle_modes"
+
+
+def modes(c):
+    counts = [len(s.bezier_points) for s in c.splines]
+    saved = c.get(POLICY)
+    if isinstance(saved, str):
+        rows = saved.split('|')
+        if list(map(len, rows)) == counts and all(x in 'SLFAV-' for row in rows for x in row):
+            return [list(row) for row in rows]
+    return [['-'] * count for count in counts]
+
+
+def save_modes(c, rows):
+    c[POLICY] = '|'.join(''.join(row) for row in rows)
+
+
+def native_types(c):
+    return [[(p.handle_left_type, p.handle_right_type) for p in s.bezier_points] for s in c.splines]
+
+
+def restore_types(points, types):
+    for p, (left, right) in zip(points, types):
+        if p.handle_left_type != left:
+            p.handle_left_type = left
+        if p.handle_right_type != right:
+            p.handle_right_type = right
 
 
 def freeze(c):
@@ -141,20 +174,26 @@ def publish(c, tree):
     tree.update_tag()
 
 
-def add_key(obj, frame, data, radius_edit=None):
-    check(supported(), '请在带合成形态键支持的 QCycles 中打帧')
+def add_key(obj, frame, data, radius_edit=None, *, paths=None):
+    check(supported(), tr('Use QCycles with compositor shape key support'))
     c = obj.data
     blocks = frame_keys(c)
     coords, meta = mixed(c)
     region = span(c)
-    check(len(data) == region.stop-region.start, '顶点数不匹配')
-    coords[region] = data
+    check(len(data) == region.stop-region.start, tr('Point count mismatch'))
+    if paths is None:
+        coords[region] = data
+    else:
+        check([len(path) for path in paths] == [len(s.bezier_points) for s in c.splines], tr('Point count mismatch'))
+        coords = [xyz for path in paths for xyz in path]
     if radius_edit is not None:
         i, value = radius_edit
         j = region.start + i
         meta[j] = (value, meta[j][1])
     if frame not in blocks:
         if not c.shape_keys:
+            # Freeze evaluated tangents before creating the Basis. Keep the
+            # explicit policy for subsequent canvas edits of individual keys.
             freeze(c)
             obj.shape_key_add(name='Basis', from_mix=False)
             c.shape_keys[TAG] = 1
@@ -162,7 +201,7 @@ def add_key(obj, frame, data, radius_edit=None):
         ad = keys.animation_data
         if ad:
             check(not ad.drivers and not ad.nla_tracks and (not ad.action or ad.action.users == 1),
-                  '请先解除共享动作、驱动或 NLA')
+                  tr('Unlink shared actions, drivers or NLA first'))
         block = obj.shape_key_add(name=PREFIX+str(frame), from_mix=False)
         blocks[frame] = block
         fs = sorted(blocks)
@@ -210,13 +249,24 @@ def insert(data, seg, t, delta):
         split(data, seg, t)
 
 
+def selection(c):
+    return {(si, i) for si, s in enumerate(c.splines)
+            for i, p in enumerate(s.bezier_points) if p.select_control_point}
+
+
+def select_points(c, points, si):
+    if points and not any(k == si for k, i in points):
+        si = min(points)[0]
+    c.splines.active = c.splines[si]
+    for k, s in enumerate(c.splines):
+        for j, p in enumerate(s.bezier_points):
+            p.select_control_point = p.select_left_handle = p.select_right_handle = (k, j) in points
+
+
 def mark(c, i, si=None):
     if si is None:
         si = active_index(c)
-    c.splines.active = c.splines[si]
-    for k,s in enumerate(c.splines):
-        for j,p in enumerate(s.bezier_points):
-            p.select_control_point = p.select_left_handle = p.select_right_handle = k == si and j == i
+    select_points(c, {(si, i)} if i >= 0 else set(), si)
 
 
 def selected(c):
@@ -231,19 +281,19 @@ def resize(ctx, obj, index, change, delete, *, si=None, t=None, append=None, clo
         si = active_index(c)
     s = c.splines[si]
     count = len(s.bezier_points)
-    check(not remove or len(c.splines) > 1, '请保留至少一条样条')
-    check(not delete or remove or count > 2, '开放路径至少需要两个顶点')
-    check(not delete or remove or not s.use_cyclic_u or count > 3, '闭合曲线至少需要三个顶点')
+    check(not remove or len(c.splines) > 1, tr('Keep at least one spline'))
+    check(not delete or remove or count > 2, tr('An open path needs at least two points'))
+    check(not delete or remove or not s.use_cyclic_u or count > 3, tr('A closed path needs at least three points'))
     check((-1 if not delete else 0) <= index < count and obj == ctx.view_layer.objects.active
-          and obj.select_get(), '请先选择共享曲线物体')
-    check(obj.visible_get() and not obj.hide_select and not obj.show_only_shape_key, '请解除隐藏、选择锁定或形态键独显')
+          and obj.select_get(), tr('Select the shared curve object'))
+    check(obj.visible_get() and not obj.hide_select and not obj.show_only_shape_key, tr('Unhide and unlock the curve and disable Pin Shape Key'))
     pts = all_points(c)
-    check(not any(p.hide for p in pts), '请先在曲线编辑模式取消隐藏所有点')
+    check(not any(p.hide for p in pts), tr('Unhide all curve points in Edit Mode first'))
     frame_keys(c)
     region = span(c, si)
     counts = [len(sp.bezier_points) for sp in c.splines]
     if append is not None:
-        check(2 <= len(append) <= 1002, '一次草稿需要 2 到 1002 个点')
+        check(2 <= len(append) <= 1002, tr('A draft needs 2 to 1002 points'))
         counts.append(len(append))
     elif remove:
         counts.pop(si)
@@ -254,6 +304,25 @@ def resize(ctx, obj, index, change, delete, *, si=None, t=None, append=None, clo
         if c.shape_keys:
             for k in c.shape_keys.key_blocks:
                 yield k.data
+    policy, types = modes(c), native_types(c)
+    if append is not None:
+        policy.append(['-'] * len(append))
+        types.append([('FREE', 'FREE')] * len(append))
+    elif remove:
+        policy.pop(si)
+        types.pop(si)
+    elif delete:
+        policy[si].pop(index)
+        types[si].pop(index)
+    else:
+        if t is not None:
+            # Exact subdivision has priority over automatic recalculation.
+            for j in (index, (index + 1) % count):
+                types[si][j] = ('FREE', 'FREE')
+                if policy[si][j] in ('A', 'V'):
+                    policy[si][j] = '-'
+        policy[si].insert(index + 1, '-')
+        types[si].insert(index + 1, ('FREE', 'FREE'))
     snapshots = []
     for layer in layers():
         data = read(layer)
@@ -276,11 +345,11 @@ def resize(ctx, obj, index, change, delete, *, si=None, t=None, append=None, clo
                     value = tuple(a+(b-a)*t for a,b in zip(value,other))
                 extra.insert(index+1, value)
             data[region], meta[region] = local, extra
-        check(len(data) == len(meta) == sum(counts), '无效的顶点操作')
+        check(len(data) == len(meta) == sum(counts), tr('Invalid point edit'))
         snapshots.append((data,meta))
     active = obj.active_shape_key_index
     others = [o for o in ctx.view_layer.objects if o != obj and o.type=='CURVE' and o.select_get()]
-    check(bpy.ops.object.mode_set.poll(), '请在物体模式编辑')
+    check(bpy.ops.object.mode_set.poll(), tr('Switch to Object Mode'))
     for o in others:
         o.select_set(False)
     try:
@@ -297,7 +366,7 @@ def resize(ctx, obj, index, change, delete, *, si=None, t=None, append=None, clo
         if reopen:
             s.use_cyclic_u = False
         try:
-            check(bpy.ops.object.mode_set('EXEC_DEFAULT',False,mode='EDIT') == {'FINISHED'}, '无法编辑曲线')
+            check(bpy.ops.object.mode_set('EXEC_DEFAULT',False,mode='EDIT') == {'FINISHED'}, tr('Cannot edit this curve'))
             if delete:
                 status = bpy.ops.curve.delete('EXEC_DEFAULT',False,type='VERT')
             elif append is not None:
@@ -306,13 +375,13 @@ def resize(ctx, obj, index, change, delete, *, si=None, t=None, append=None, clo
                     status = bpy.ops.curve.subdivide('EXEC_DEFAULT',False,number_cuts=len(append)-2)
             else:
                 status = bpy.ops.curve.subdivide('EXEC_DEFAULT',False,number_cuts=1)
-            check(status == {'FINISHED'}, '无法更新曲线拓扑')
+            check(status == {'FINISHED'}, tr('Cannot update curve topology'))
         finally:
             if obj.mode == 'EDIT':
                 bpy.ops.object.mode_set('EXEC_DEFAULT',False,mode='OBJECT')
             if reopen:
                 c.splines[si].use_cyclic_u = True
-        check(counts == [len(sp.bezier_points) for sp in c.splines], '原生曲线操作返回意外的点数')
+        check(counts == [len(sp.bezier_points) for sp in c.splines], tr('Unexpected point count after the curve edit'))
         if append is not None:
             si = len(counts)-1
             c.splines[si].use_cyclic_u = close
@@ -322,6 +391,10 @@ def resize(ctx, obj, index, change, delete, *, si=None, t=None, append=None, clo
             put(dst,coords)
             for p,(r,tilt) in zip(dst,meta):
                 p.radius,p.tilt = r,tilt
+        if not c.shape_keys:
+            for sp, row in zip(c.splines, types):
+                restore_types(sp.bezier_points, row)
+        save_modes(c, policy)
     finally:
         obj.active_shape_key_index = active
         for o in others:

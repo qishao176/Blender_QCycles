@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Advanced strokes share a Curve and expose ordinary animatable node sockets."""
 import bpy
+from .i18n import tr
 from bpy.props import EnumProperty, IntProperty
 
 from .motion import curve_branch, target
 from .shapes import active_shape, usable
 
-_CAPS = ('平头', '圆头', '方头')
-_JOINS = ('斜接', '圆角', '斜角')
+_CAPS = ('Butt', 'Round Cap', 'Square')
+_JOINS = ('Miter', 'Round', 'Bevel')
 _PATTERNS = (
-    ('实线', (0, 0, 0, 0, 0, 0)),
-    ('虚线', (4, 2, 0, 0, 0, 0)),
-    ('点划线', (5, 2, .15, 2, 0, 0)),
-    ('双点划线', (5, 2, .15, 2, .15, 2)),
+    ('Solid', (0, 0, 0, 0, 0, 0)),
+    ('Dashed', (4, 2, 0, 0, 0, 0)),
+    ('Dash Dot', (5, 2, .15, 2, 0, 0)),
+    ('Dash Dot Dot', (5, 2, .15, 2, .15, 2)),
 )
 
 
@@ -21,9 +22,9 @@ def add(tree, scene=None):
 
 
 class NODE_OT_mg_stroke(bpy.types.Operator):
-    """共享原始曲线、画布与基本样式，创建独立描边分支，保留已有输出连线"""
+    """Branch from the original curve, canvas and base style without replacing links"""
     bl_idname = 'node.mg_stroke'
-    bl_label = '从原始曲线添加高级描边'
+    bl_label = 'Advanced Stroke from Curve'
     bl_options = {'UNDO'}
 
     @classmethod
@@ -42,12 +43,12 @@ class NODE_OT_mg_stroke(bpy.types.Operator):
 
 
 class NODE_OT_mg_stroke_style(bpy.types.Operator):
-    """将样式写入当前描边节点的输入。虚线预设根据当前线宽设置固定像素值"""
+    """Apply a style to this stroke. Dash presets use fixed pixel lengths based on the current width"""
     bl_idname = 'node.mg_stroke_style'
-    bl_label = '设置高级描边'
+    bl_label = 'Set Advanced Stroke'
     bl_options = {'UNDO'}
 
-    kind: EnumProperty(items=[('CAP', '端帽', ''), ('JOIN', '连接', ''), ('LINE', '线型', '')])
+    kind: EnumProperty(items=[('CAP', 'Cap', ''), ('JOIN', 'Join', ''), ('LINE', 'Pattern', '')])
     index: IntProperty(min=0, max=3)
 
     @classmethod
@@ -68,7 +69,7 @@ class NODE_OT_mg_stroke_style(bpy.types.Operator):
             inputs = [node.inputs[7 if self.kind == 'CAP' else 8]]
             values = [float(self.index)]
         if any(s.is_linked for s in inputs):
-            self.report({'WARNING'}, '该样式由上游连线控制')
+            self.report({'WARNING'}, tr('An input link controls this style'))
             return {'CANCELLED'}
         for socket, value in zip(inputs, values):
             socket.default_value = value
@@ -86,11 +87,11 @@ def tools(layout, tree):
     if len(n.inputs) != 17:
         return
     box = layout.box()
-    box.label(text='高级描边', icon='GREASEPENCIL')
+    box.label(text='Advanced Stroke', icon='GREASEPENCIL')
     for kind, slot, labels in (('CAP', 7, _CAPS), ('JOIN', 8, _JOINS)):
         socket = n.inputs[slot]
         if socket.is_linked:
-            box.label(text=socket.name + ' · 已连接', icon='LINKED')
+            box.label(text=tr(socket.name) + tr(' · Linked'), icon='LINKED')
             continue
         row = box.row(align=True)
         active = int(max(0., min(2., socket.default_value)) + .5)
@@ -100,9 +101,9 @@ def tools(layout, tree):
 
     def slider(layout, socket):
         if socket.is_linked:
-            layout.label(text=socket.name + ' · 已连接', icon='LINKED')
+            layout.label(text=tr(socket.name) + tr(' · Linked'), icon='LINKED')
         else:
-            layout.prop(socket, 'default_value', text=socket.name)
+            layout.prop(socket, 'default_value', text=tr(socket.name))
     if n.inputs[8].is_linked or n.inputs[8].default_value < .5:
         slider(box, n.inputs[9])
     grid = box.grid_flow(columns=2, row_major=True, even_columns=True, align=True)

@@ -3,12 +3,13 @@
 from math import acos, cos, hypot, pi, sin, sqrt, tan, tau
 
 import bpy
+from .i18n import tr
 
 KEY = "qx_motion_shapes@0.2.0"
-KINDS = {"rectangle": "矩形", "rounded": "圆角矩形", "ellipse": "椭圆",
-         "polygon": "多边形", "star": "星形", "path": "自由路径"}
-PAINT = {"fill": "填充", "stroke": "描边", "gradient_fill": "渐变填充", "gradient_stroke": "渐变描边",
-         "radial_fill": "径向填充", "radial_stroke": "径向描边"}
+KINDS = {"rectangle": 'Rectangle', "rounded": 'Rounded Rectangle', "ellipse": 'Ellipse',
+         "polygon": 'Polygon', "star": 'Star', "path": 'Free Path'}
+PAINT = {"fill": 'Fill', "stroke": 'Stroke', "gradient_fill": 'Gradient Fill', "gradient_stroke": 'Gradient Stroke',
+         "radial_fill": 'Radial Fill', "radial_stroke": 'Radial Stroke'}
 
 
 def fillet(coords, radius):
@@ -101,6 +102,8 @@ def populate(curve, kind, w, h, radius, sides, inner, rotation, x, y):
             p.handle_right = xy(co, right)
         else:
             p.handle_right_type = 'VECTOR'
+        if left and right and kind == 'ellipse':
+            p.handle_left_type = p.handle_right_type = 'ALIGNED'
 
 
 def size(scene):
@@ -116,7 +119,10 @@ def default_curve(node, curve, scene):
         kind = "path"
     w = unit * (.52 if kind in ("rectangle", "rounded", "path") else .38)
     h = unit * .34 if kind in ("rectangle", "rounded", "path") else w
-    curve.name = KINDS[kind]
+    # Use the same pen overlay as the sidebar, also for Shift-A / New.
+    node["mg_pen"] = True
+    node.show_curve_gizmo = False
+    curve.name = tr(KINDS[kind])
     populate(curve, kind, w, h, unit*.06 if kind == "rounded" else 0,
              5 if kind == "star" else 6, .48, 0, 0, 0)
 
@@ -165,7 +171,7 @@ def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
     if (not bpy.qcycles_nodes.is_trusted() or not tree.is_editable or kind not in KINDS
             or (target is not None and (active_vector(tree) if vector else active_shape(tree)) != target)
             or (reference is not None and not usable(reference))):
-        raise ValueError("请在可编辑的合成节点树中选择本包的形状")
+        raise ValueError(tr('Select a Motion Shape in an editable compositor tree'))
     dims = size(scene)
     unit = min(dims)
     w = unit * (.52 if kind in ('rectangle', 'rounded', 'path') else .38)
@@ -184,7 +190,7 @@ def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
             made.append(node)
             node.width, node.location = 224, location
             if not vector:
-                node.label = node.name = KINDS[kind]
+                node.label = node.name = tr(KINDS[kind])
                 node.inputs[3].default_value = max(1., round(unit * .007, 1))
                 if kind != 'path':
                     node.inputs[1].default_value = (.045,.37,.95,1)
@@ -194,8 +200,8 @@ def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
                 node.curve = reference
         if node.curve is None:
             if not scene.is_editable:
-                raise ValueError("当前场景不可编辑")
-            curve = bpy.data.curves.new("矢量曲线" if vector else KINDS[kind], 'CURVE')
+                raise ValueError(tr('Scene is read-only'))
+            curve = bpy.data.curves.new(tr('Vector Curve') if vector else tr(KINDS[kind]), 'CURVE')
             populate(curve, kind, **params)
             if link_object:
                 obj = link_curve(scene, curve)
@@ -212,7 +218,7 @@ def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
                 canvas = nodes.new('CompositorNodeBlankImage')
                 made.append(canvas)
                 canvas['motion_canvas'] = 1
-                canvas.label = "画布 · 像素尺寸"
+                canvas.label = tr('Canvas · Pixel Size')
                 canvas.location = node.location_absolute.x - 260, node.location_absolute.y
                 canvas.inputs["Size"].default_value = dims
                 canvas.inputs["Color"].default_value = (0, 0, 0, 0)
@@ -246,7 +252,7 @@ def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
 
 def add_style(tree, shape, effect):
     if effect not in PAINT or active_shape(tree) != shape or not bpy.qcycles_nodes.is_trusted():
-        raise ValueError("请先选择形状节点")
+        raise ValueError(tr('Select a shape node first'))
     node = bpy.qcycles_nodes.new(tree, KEY, effect)
     try:
         stroke = effect.endswith("stroke")
