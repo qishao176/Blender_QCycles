@@ -155,7 +155,20 @@ platforms = ["windows-x64"]
     if ident.startswith("qx_private"):
         spec.update(menu_label="Private Samples", nodes=schema_nodes(True, ident.endswith("_fault")))
     if ident == "qx_preview":
-        spec.update(nodes=[dict(schema_nodes()[3], id="preview_offset", preview="triangles")])
+        preview = dict(schema_nodes()[3], id="preview_offset", preview="triangles")
+        reference = dict(schema_nodes()[3], id="preview_reference", preview="triangles",
+                         label="Preview Reference")
+        reference["schema"]["inputs"][1]["hide"] = True
+        reference["schema"]["inputs"].append(dict(id="ref", name="Reference",
+                                                  type="NodeSocketGeometry", structure="SINGLE"))
+        surface = dict(schema_nodes()[3], id="preview_surface", preview="surface",
+                       label="Preview Surface")
+        surface["schema"]["inputs"][1:] = [
+            dict(id="amount", name="Amount", type="NodeSocketFloat", structure="EDGE_FIELD",
+                 default=0.25, soft_min=0, soft_max=1),
+            dict(id="select", name="Select", type="NodeSocketBool", structure="EDGE_FIELD",
+                 default=False)]
+        spec.update(nodes=[preview, reference, surface])
     if ident == "qx_schema":
         spec.update(menu_label="Socket Examples", nodes=schema_nodes(), budget_mb=2048)
     if ident == "qx_schema_fault":

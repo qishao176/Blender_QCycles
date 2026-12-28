@@ -941,6 +941,17 @@ $exe = "./build/prod/install/blender.exe"
 
 ## 1.13 暂停时间线的持续求解
 
+需要多个独立几何输入时检查 `preview_mesh_inputs_v1`，将主网格放在第一份 Geometry 输入，后续 Geometry 可留空。需要边域时再检查 `surface_preview_v1` 并选用 `"preview": "surface"`。以下是两个输入声明，示例 Worker 和原生拆边测试见 `tests/qcycles_nodes/worker.cc` 的 `preview_surface` 及 `test_windows.py`。
+
+```json
+[
+  {"id":"amount","name":"Amount","type":"NodeSocketFloat","structure":"EDGE_FIELD","default":0.25},
+  {"id":"select","name":"Select","type":"NodeSocketBool","structure":"EDGE_FIELD","default":false}
+]
+```
+
+surface 模式下，按 `$corners` 的顶点索引展开位置并清零 `$split` 即可透传网格。需要分离时写入边掩码和分离后的面角位置。辅助网格的三角索引仍指向它自己的顶点。帧号和帧率读取 `$time`，同帧重复读取不推进时序状态。详见[求解与工具](qcycles_external_node_sdk_contract.md#求解与工具)。
+
 在几何节点声明中添加 `"preview": "triangles"`，若不需要三角索引则用 `"mesh"`。参照 `tests/qcycles_nodes/build_packages.py` 的 qx_preview 包和 `worker.cc` 的 QX_PREVIEW 路径。该包故意包含故障注入，只用于测试。用户工具确认目标后在主线程执行以下操作，变量分别指向原对象、顶层几何修改器和该组中的桥接节点。
 
 ~~~python

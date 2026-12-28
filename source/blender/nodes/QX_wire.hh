@@ -126,6 +126,18 @@ enum : uint32_t { Single = 0, ImagePlane = 1, MeshVertices = 2 };
 /* curve_2d_v1 appends a read-only "$curve" Vec3 plane. Each anchor contributes
  * three vectors in native order: left handle, anchor, right handle. */
 enum : uint32_t { BezierOpen = 3, BezierCyclic = 4 };
+/* preview_mesh_inputs_v1: secondary triangle meshes have independent vertex counts.
+ * Each has a matching read-only int32[3] plane after the declared sockets, in input
+ * order, with the same id. Both planes have access=offset=count=0 when absent.
+ * Task.count, Task.triangles, fields and output belong to the primary mesh. */
+enum : uint32_t { TriangleIndices = 7 };
+enum : uint32_t { AuxiliaryVertices = 5, AuxiliaryTriangles = 6 };
+/* surface_preview_v1. The triangle trailer indexes primary corners. Each
+ * $corners tuple is (vertex, edge, face). $time is (frame, fps, reserved).
+ * Edge inputs use one f32 per edge, booleans are 0 or 1. $split is an edge
+ * mask, and the geometry result contains one position per original corner. */
+enum : uint32_t { EdgeScalar = 8, EdgeBoolean = 9, CornerIndices = 10 };
+enum : uint32_t { SurfaceEdges = 7, SurfaceCorners = 8 };
 struct SocketPlane {
   char id[40];
   uint32_t type, shape, access, stride;

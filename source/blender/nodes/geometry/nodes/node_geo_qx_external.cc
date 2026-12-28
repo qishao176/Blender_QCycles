@@ -16,6 +16,7 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_text_types.h"
+#include "GEO_mesh_split_edges.hh"
 #include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_qx.hh"
 #include "QX_wire.hh"
@@ -270,6 +271,7 @@ static std::string execute_schema(GeoNodeExecParams &params,
   }
   std::vector<GeometrySet> geometry(size);
   const Mesh *primary = nullptr;
+  std::vector<size_t> auxiliary;
   batch.count = 1;
   for (size_t i = 0; i < size; i++) {
     const auto &p = ports[i];
@@ -278,6 +280,13 @@ static std::string execute_schema(GeoNodeExecParams &params,
     }
     geometry[i] = params.extract_input<GeometrySet>(UString(p.id));
     const Mesh *mesh = geometry[i].get_mesh();
+    if (primary && effect.triangles) {
+      if (geometry[i].has_instances() || (!mesh && !geometry[i].is_empty())) {
+        return "EXPECTED_REALIZED_MESH";
+      }
+      auxiliary.push_back(i);
+      continue;
+    }
     if (!mesh || mesh->verts_num <= 0) {
       return "UNSUPPORTED_EMPTY_MESH";
     }
@@ -289,8 +298,26 @@ static std::string execute_schema(GeoNodeExecParams &params,
       return "REFERENCE_MISMATCH";
     }
   }
+  const bool surface = effect.schema.starts_with("1S\n");
   qx::Plan plan(effect);
-  for (const auto &p : ports) {
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (effect.triangles && !p.output && p.type == Positions && p.id != ports.back().source) {
+      const Mesh *mesh = geometry[i].get_mesh();
+      if (!plan.add(AuxiliaryVertices, mesh ? mesh->verts_num : 0, true)) {
+        return "BAD_INPUT_LAYOUT";
+      }
+      continue;
+    }
+    if (surface && (p.output || p.type == EdgeScalar || p.type == EdgeBoolean)) {
+      if (!plan.add(p.output ? SurfaceCorners : SurfaceEdges,
+                    p.output ? primary->corners_num : primary->edges_num,
+                    true))
+      {
+        return "BAD_SURFACE_LAYOUT";
+      }
+      continue;
+    }
     const bool column = p.type == Positions || p.varying;
     if (!plan.add(column ? MeshVertices : Single,
                   column ? batch.count : 1,
@@ -300,6 +327,20 @@ static std::string execute_schema(GeoNodeExecParams &params,
     }
   }
   if (effect.triangles) {
+    for (const size_t i : auxiliary) {
+      const Mesh *mesh = geometry[i].get_mesh();
+      const int64_t count = mesh ? int64_t(mesh->corners_num) - 2 * int64_t(mesh->faces_num) : 0;
+      if ((mesh && mesh->verts_num && count <= 0) ||
+          !plan.add(AuxiliaryTriangles, count, true))
+      {
+        return "BAD_TRIANGLES";
+      }
+    }
+    if (surface && (!plan.add(SurfaceCorners, primary->corners_num, true) ||
+                    !plan.add(Single, 1, true) || !plan.add(SurfaceEdges, primary->edges_num, true)))
+    {
+      return "BAD_SURFACE_LAYOUT";
+    }
     const int64_t triangles = int64_t(primary->corners_num) - 2 * int64_t(primary->faces_num);
     if (triangles <= 0 || uint64_t(triangles) > (SIZE_MAX - plan.input_bytes) / 12) {
       return "BAD_TRIANGLES";
@@ -308,13 +349,16 @@ static std::string execute_schema(GeoNodeExecParams &params,
     plan.input_bytes += triangles * 12;
   }
   qx::Reservation lease;
-  if (!plan.reserve(package, lease)) {
+  const uint64_t scratch = surface ? 2 * uint64_t(primary->edges_num) +
+                                         uint64_t(primary->corners_num) + batch.count :
+                                     0;
+  if (!plan.reserve(package, lease, false, scratch)) {
     return "BUDGET_EXCEEDED";
   }
   std::vector<std::unique_ptr<float[]>> storage(size);
   for (size_t i = 0; i < size; i++) {
     const auto &p = ports[i];
-    if (p.output) {
+    if (p.output || !plan.planes[i].access) {
       continue;
     }
     if (p.type == Positions) {
@@ -346,6 +390,23 @@ static std::string execute_schema(GeoNodeExecParams &params,
       plan.private_epoch = (*item)->epoch;
       memcpy(dst, &(*item)->ticket, sizeof(Ticket));
     }
+    else if (p.type == EdgeScalar || p.type == EdgeBoolean) {
+      const bke::MeshFieldContext context(*primary, bke::AttrDomain::Edge);
+      fn::FieldEvaluator evaluator(context, primary->edges_num);
+      if (p.type == EdgeBoolean) {
+        evaluator.add(params.extract_input<Field<bool>>(id));
+        evaluator.evaluate();
+        const auto values = evaluator.get_evaluated<bool>(0);
+        for (const int e : IndexRange(primary->edges_num)) {
+          dst[e] = float(values[e]);
+        }
+      }
+      else {
+        evaluator.add_with_destination(params.extract_input<Field<float>>(id),
+                                       MutableSpan<float>(dst, primary->edges_num));
+        evaluator.evaluate();
+      }
+    }
     else if (p.varying) {
       const bke::MeshFieldContext context(*primary, bke::AttrDomain::Point);
       fn::FieldEvaluator evaluator(context, primary->verts_num);
@@ -368,28 +429,65 @@ static std::string execute_schema(GeoNodeExecParams &params,
       memcpy(dst, &value, sizeof(value));
     }
   }
-  std::unique_ptr<int[]> indices;
-  if (effect.triangles) {
-    const Span<int3> tris = primary->corner_tris();
-    const Span<int> verts = primary->corner_verts();
-    if (uint64_t(tris.size()) != batch.triangle_count) {
-      return "BAD_TRIANGLES";
-    }
-    indices.reset(new (std::nothrow) int[3 * batch.triangle_count]);
-    if (!indices) {
+  std::unique_ptr<int3[]> corners;
+  float scene_time[3]{};
+  if (surface) {
+    corners.reset(new (std::nothrow) int3[primary->corners_num]);
+    if (!corners) {
       return "HOST_CPU_OOM";
     }
-    size_t i = 0;
-    for (const int3 &tri : tris) {
-      for (int j = 0; j < 3; j++) {
-        const int c = tri[j];
-        if (c < 0 || c >= verts.size() || verts[c] < 0 || verts[c] >= primary->verts_num) {
-          return "BAD_TRIANGLES";
-        }
-        indices[i++] = verts[c];
+    const auto faces = primary->faces();
+    const auto verts = primary->corner_verts();
+    const auto edges = primary->corner_edges();
+    for (const int face : IndexRange(primary->faces_num)) {
+      for (const int c : faces[face]) {
+        corners[c] = int3(verts[c], edges[c], face);
       }
     }
-    batch.triangles = indices.get();
+    const Scene *scene = DEG_get_input_scene(params.depsgraph());
+    scene_time[0] = DEG_get_ctime(params.depsgraph());
+    scene_time[1] = float(scene->r.frs_sec) / scene->r.frs_sec_base;
+    plan.inputs[size + auxiliary.size()] = reinterpret_cast<const float *>(corners.get());
+    plan.inputs[size + auxiliary.size() + 1] = scene_time;
+  }
+  std::vector<std::unique_ptr<int[]>> indices;
+  if (effect.triangles) {
+    auto triangulate = [&](const Mesh &mesh, const uint64_t count) -> std::string {
+      const Span<int3> tris = mesh.corner_tris();
+      const Span<int> verts = mesh.corner_verts();
+      if (uint64_t(tris.size()) != count) {
+        return "BAD_TRIANGLES";
+      }
+      indices.emplace_back(new (std::nothrow) int[3 * count]);
+      int *dst = indices.back().get();
+      if (!dst) {
+        return "HOST_CPU_OOM";
+      }
+      for (const int3 &tri : tris) {
+        for (int j = 0; j < 3; j++) {
+          const int c = tri[j];
+          if (c < 0 || c >= verts.size() || verts[c] < 0 || verts[c] >= mesh.verts_num) {
+            return "BAD_TRIANGLES";
+          }
+          *dst++ = surface && indices.size() == 1 ? c : verts[c];
+        }
+      }
+      return {};
+    };
+    if (auto error = triangulate(*primary, batch.triangle_count); !error.empty()) {
+      return error;
+    }
+    batch.triangles = indices.back().get();
+    for (size_t j = 0; j < auxiliary.size(); j++) {
+      const uint64_t count = plan.planes[size + j].count;
+      if (!count) {
+        continue;
+      }
+      if (auto error = triangulate(*geometry[auxiliary[j]].get_mesh(), count); !error.empty()) {
+        return error;
+      }
+      plan.inputs[size + j] = reinterpret_cast<const float *>(indices.back().get());
+    }
   }
   batch.plan = &plan;
   qx::Candidate result;
@@ -406,6 +504,36 @@ static std::string execute_schema(GeoNodeExecParams &params,
     }
     geometry[i] = geometry[p.source_index];
     const float *dst = result.data.get() + plan.planes[i].offset / 4;
+    if (surface) {
+      const float *mask = result.data.get() + plan.planes.back().offset / 4;
+      Array<bool> cuts(primary->edges_num);
+      for (const int e : IndexRange(primary->edges_num)) {
+        if (mask[e] != 0.0f && mask[e] != 1.0f) {
+          return "INVALID_EDGE_MASK";
+        }
+        cuts[e] = mask[e] != 0.0f;
+      }
+      Mesh *mesh = geometry[i].get_mesh_for_write();
+      IndexMaskMemory memory;
+      const IndexMask selected = IndexMask::from_bools(cuts.as_span(), memory);
+      if (!selected.is_empty()) {
+        blender::geometry::split_edges(*mesh, selected);
+      }
+      const auto verts = mesh->corner_verts();
+      auto positions = mesh->vert_positions_for_write();
+      Array<bool> written(mesh->verts_num, false);
+      for (const int c : IndexRange(mesh->corners_num)) {
+        const int v = verts[c];
+        const float3 point(dst + 3 * c);
+        if (written[v] && positions[v] != point) {
+          return "INCONSISTENT_CORNER_POSITIONS";
+        }
+        positions[v] = point;
+        written[v] = true;
+      }
+      mesh->tag_positions_changed();
+      continue;
+    }
     const size_t bytes = batch.count * sizeof(float3);
     if (memcmp(geometry[i].get_mesh()->vert_positions().data(), dst, bytes) != 0) {
       Mesh *mesh = geometry[i].get_mesh_for_write();
@@ -534,6 +662,9 @@ static void execute(GeoNodeExecParams params)
   if (!descriptor->ports.empty()) {
     const auto error = execute_schema(params, *descriptor, module, *scope, batch);
     if (!error.empty()) {
+      if (batch.preview.session) {
+        qx::reject_preview(module, batch.preview, error);
+      }
       reject(error.c_str());
     }
     return;
