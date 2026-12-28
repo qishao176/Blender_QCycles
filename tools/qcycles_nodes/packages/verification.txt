@@ -1,6 +1,6 @@
 Windows x64 / QCycles 5.3.1 / SDK 1.20
 PASS qx_controls.zip qx_controls@0.1.0 1 ee46b8938b3c0db06506fb848b01d4448c4ab93960499dbefcee144ccec2a404
-PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 13 b2bc349dbf873c7feba8e5f9f7264dc4e2698a5c7daa2ac99cbd9de47e93a0a3
+PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 13 3a865ff75a33b91f25cfe46620631be2d8be5b42841b719226fc7739e6b9f214
 PASS qx_nedo_plus.zip qx_nedo_plus@0.4.0 1 f30c8576208d38fbecad3f92a695c034b5a75100bba3670468229baf65eee8d3
 PASS qx_ofx_library.zip qx_ofx_library@2.0.0 344 73227d508bb67d9bb785c9ae5cf724bafad64a51d4f9b91e9e8b1a09350b7fc8
 PASS qx_sph.zip qx_sph@0.1.0 2 a50503ffa627718747071069179849866232bcbf833b11b35174beb80a7ee58a
@@ -16,24 +16,85 @@ PASS example Motion-Pulse.blend 11e434b7293726d098cbce0068e54fd335816ec21aec9ad3
 PASS example Motion-Kinetic.blend b0fb45e59270a91306ecb110421f534c27e5a6b11a675afdad6fa2d58d5a3b9f
 PASS registration 5 packages 361 nodes
 
-Motion Shapes 0.5.1 · Windows x64 · QCycles 5.3.1
-SHA-256 b2bc349dbf873c7feba8e5f9f7264dc4e2698a5c7daa2ac99cbd9de47e93a0a3
+Motion Shapes 0.6.0 · Windows x64 · QCycles 5.3.1
+SHA-256 3a865ff75a33b91f25cfe46620631be2d8be5b42841b719226fc7739e6b9f214
 
 UI · verify_motion_ui.py
+EV PASS backdrop preserved on create, preview and pen toggle
+EV PASS backdrop mirrored handles, both directions
 EV PASS empty curve panel and rebind
 EV PASS sidebar new path, resume draft, open canvas and unchanged editor headers
 EV PASS draft split and handle restore
+EV PASS free, aligned, mirrored and temporary Alt handle split
 EV PASS alt split, append, drag, selection delete
 EV PASS extend head, tail and interior
 EV PASS append spline with shape keys
 EV PASS Alt S preview cancel commit undo redo 2.319999933242798
 EV PASS delete in first spline preserves second radius
 EV PASS switch, confirm removal and undo
+EV PASS direct box drag and Shift toggle
+EV PASS box transform cancel/key/undo/redo G
+EV PASS box transform cancel/key/undo/redo R
+EV PASS box transform cancel/key/undo/redo S
+EV PASS Chinese and English UI, stable socket schema
+EV PASS five handle modes on keyed multi-spline selection
 EV PASS path effects, repeater and native title animation
 EV PASS pen
-EV PASS pen upgrade 0.5.0 to 0.5.1 restores both native headers
+EV PASS pen native Viewer Gizmo aligned
+EV PASS pen upgrade 0.5.1 to 0.6.0 preserves native headers
 EV PASS pen Orbit sidebar and native headers
-PASS installed qx_motion_shapes 0.5.1 13 Motion-Orbit (960, 480)
+PASS installed qx_motion_shapes 0.6.0 13 Motion-Orbit (960, 480)
+PASS Motion-Orbit GPU 8 requests, finite EXR with non-constant red channel
+
+preview
+EV PASS separate Viewer updates with backdrop disabled
+EV PASS preview branch, selected nodes and exact Viewer reuse
+EV PASS preview per-output switch and original links
+EV PASS preview undo redo
+EV PASS unrelated node rejected, manual mode preserved, native title reuse
+EV PASS preview
+
+render
+PASS independent strokes 1 expected 6.0 measured 6.0
+PASS independent strokes 6 expected 9.0 measured 9.002934455871582
+PASS independent strokes 11 expected 12.0 measured 12.007908821105957
+PASS split and repeat 0.0
+PASS per-spline trim and save/reopen
+PASS nested fill, no open fill 1800.0
+PASS mixed vector fill and outline
+PASS remove spline keeps animated offsets
+PASS dash, phase, wrapped trim, taper, width wave
+PASS twist, zigzag, animated wiggle and rewind
+PASS round corners and pucker
+PASS radial fill and stroke
+PASS repeater translation, opacity, rotation and scale
+PASS text start, reverse and feather
+PASS editable text, range reveal and centered reflow
+PASS text follows native Bezier position and tangent
+
+type
+PASS seeded permutation, reverse and rewind [0, 2, 5, 1, 3, 4, 6]
+PASS three selectors, shifted range, overlap, invert, follow shuffle and premultiplied opacity
+PASS multi-line layout, end-line alignment, empty string and editable length
+PASS single glyph position, color, scale, angle, opacity, interpolation and alpha
+PASS save/reopen, overlapping animated selectors and stable rewind
+PASS 64 glyph slots, shortened input and exact shuffle counts CPU
+
+stroke_ui
+EV PASS stroke branch, N panel and selectors
+EV PASS stroke linked preset protection and new curve
+EV PASS stroke ui
+
+stack_ui
+PASS vector copy, reorder, bypass and HDR
+PASS winding, animated displacement, detached bindings, save and reopen
+PASS offscreen geometry restored before rasterization
+PASS multiple contours keep holes during conversion
+PASS sequential and parallel arc trim, direction, wrap, point widths and unmodified source
+PASS reorder keeps links, deformation, wiggle rewind and 8-slot boundary
+PASS stack contour budget rejected, no bad frame, recovery
+PASS stack render
+PASS stack UI, native undo, redo and unload
 
 Previous render benchmarks · identical worker.exe
 Motion Shapes 0.5.0 · Windows x64 · QCycles 5.3.1

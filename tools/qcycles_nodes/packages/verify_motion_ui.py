@@ -84,12 +84,29 @@ def steps():
     s.backdrop_zoom = 4
     yield 0.55
     panel = next((r for r in a.regions if r.type == 'UI'))
-    panel.active_panel_category = '运动图形'
+    panel.active_panel_category = 'Motion Graphics'
     reg = next((r for r in a.regions if r.type == 'WINDOW'))
 
     def report(*a):
         print('EV', *a, flush=True)
     with ctx.temp_override(area=a, region=reg):
+        s.show_backdrop = False
+        assert bpy.ops.node.motion_shape(kind='path', preview=True) == {'FINISHED'}
+        assert not s.show_backdrop
+        tmp = t.nodes.active
+        for _ in range(2):
+            assert bpy.ops.node.mg_action(action='PEN') == {'FINISHED'}
+            assert not s.show_backdrop
+        assert bpy.ops.node.mg_preview() == {'FINISHED'}
+        assert not s.show_backdrop
+        for v in list(t.nodes):
+            if v.bl_idname == 'CompositorNodeViewer' and v.inputs[0].links[0].from_node == tmp:
+                t.nodes.remove(v)
+        t.nodes.remove(tmp)
+        ui.shapes.select(t, n)
+        s.show_backdrop = True
+        assert bpy.ops.node.mg_preview() == {'FINISHED'} and s.show_backdrop
+        report('PASS backdrop preserved on create, preview and pen toggle')
         bpy.ops.ed.undo_push(message='Test')
         bpy.ops.node.view_all()
         for name in ('CompositorNodeBezierPath', 'CompositorNodeQXCurvePosition'):
@@ -109,6 +126,7 @@ def steps():
             assert bpy.ops.node.qcycles_add(package=ui.KEY, effect=name) == {'FINISHED'}
             nn = t.nodes.active
             assert nn.curve and nn.curve.splines[0].use_cyclic_u == (name == 'vector_curve')
+            assert pen.editing(nn) and s.show_backdrop
             before = nn.curve
             with ctx.temp_override(node=nn):
                 assert bpy.ops.node.new_bezier_path() == {'FINISHED'}
@@ -121,6 +139,27 @@ def steps():
             t.nodes.remove(nn)
             report('default', name)
         ui.shapes.select(t, n)
+    # Exercise both tangents without creating or binding a canvas.
+    yield .4
+    def backdrop_drag(start, dx, dy):
+        with ctx.temp_override(area=a, region=reg):
+            _, center, zoom = pen.basis(ctx)
+        x, y = round(reg.x + center.x + start.x * zoom), round(reg.y + center.y + start.y * zoom)
+        for typ, val, i in [('MOUSEMOVE','NOTHING',0), ('LEFTMOUSE','PRESS',0),
+                            ('MOUSEMOVE','NOTHING',1), ('LEFTMOUSE','RELEASE',1)]:
+            win.event_simulate(type=typ, value=val, x=x+dx*i, y=y+dy*i)
+            yield .16
+    k.mark(n.curve, 0)
+    for j, dx in [(0, -17), (2, 13)]:
+        knot = k.pose(n.curve)[0]
+        old = knot[j].copy()
+        yield from backdrop_drag(old, dx, 18)
+        knot = k.pose(n.curve)[0]
+        report('backdrop', old, knot)
+        assert (knot[j]-old).length > 1
+        assert (knot[0]+knot[2]-2*knot[1]).length < .001
+    report('PASS backdrop mirrored handles, both directions')
+    s.show_backdrop = False
     original = n.curve
     n.curve = None
     a.tag_redraw()
@@ -132,7 +171,7 @@ def steps():
     # Click the first control under the expanded sidebar title in the factory layout.
     def click_entry():
         sidebar = next(r for r in a.regions if r.type == 'UI')
-        assert sidebar.active_panel_category == '运动图形'
+        assert sidebar.active_panel_category == 'Motion Graphics'
         x = sidebar.x + sidebar.width // 2
         y = sidebar.y + sidebar.height - round(44 * ctx.preferences.system.ui_scale)
         for kind, value in [('MOUSEMOVE', 'NOTHING'), ('LEFTMOUSE', 'PRESS'), ('LEFTMOUSE', 'RELEASE')]:
@@ -156,9 +195,13 @@ def steps():
     a.tag_redraw()
     yield 0.4
     n['mg_pen'] = False
+    a.tag_redraw()
+    yield .65
     yield from click_entry()
+    report('rebind', pen.editing(n), pen._canvases, canvas, pen.sketching(n))
     assert pen.editing(n) and pen._canvases == canvas and not pen.sketching(n)
     assert editor_headers() == original_headers
+    assert not s.show_backdrop
     report('PASS sidebar new path, resume draft, open canvas and unchanged editor headers')
     yield 0.55
     report('areas', [(a.type, a.width, a.height) for a in ctx.screen.areas], pen._canvases)
@@ -266,9 +309,29 @@ def steps():
     assert (k.pose(node().curve)[0][1].xy - Vector((-20, -10))).length < 0.45
     assert len(k.frame_keys(old)) == 2
     yield from click(-20, -10)
+    # Free moves just one handle. Aligned preserves the opposite length.
+    for mode in ['F', 'L', 'S']:
+        with ctx.temp_override(area=area, region=reg):
+            assert bpy.ops.node.mg_handles(mode=mode) == {'FINISHED'}
+        before = k.pose(node().curve)[0]
+        yield from click(*before[2].xy, 13, 8)
+        left, co, right = k.pose(node().curve)[0]
+        assert (right-before[2]).length > 1
+        if mode == 'F':
+            assert left == before[0]
+        elif mode == 'L':
+            assert abs((left-co).length-(before[0]-co).length) < .001
+            assert (left-co).normalized().dot((right-co).normalized()) < -.999
+        else:
+            assert (left+right-2*co).length < .001
+    yield from click(*right.xy, -16, 0, alt=True)
+    assert k.pose(node().curve)[0][0] == left
+    report('PASS free, aligned, mirrored and temporary Alt handle split')
     (hx, hy) = k.pose(node().curve)[0][2].xy
     yield from click(hx, hy, 28, 12)
     assert k.pose(node().curve)[0][2].x > hx + 1
+    left, co, right = k.pose(node().curve)[0]
+    assert (left+right-2*co).length < .001
 
     def alt_key(value):
         ev('LEFT_ALT', value, pos(0, 0), alt=value == 'PRESS')
@@ -389,6 +452,93 @@ def steps():
     yield from key('Z',ctrl=True)
     assert len(curve().splines) == 2 and len(k.pose(curve(),0)) == 4
     report('PASS switch, confirm removal and undo')
+    # Box-select across both splines, then transform the current key only.
+    # Drag directly from empty space, then add and subtract with Shift.
+    for typ, val, xy in [('MOUSEMOVE','NOTHING',(-36,-23)), ('LEFTMOUSE','PRESS',(-36,-23)),
+                         ('MOUSEMOVE','NOTHING',(-26,-15)), ('LEFTMOUSE','RELEASE',(-26,-15))]:
+        ev(typ, val, pos(*xy))
+        yield .18
+    assert k.selection(curve()) == {(0, 0)} and not pen._drag
+    for count in (2, 1):
+        for val in ('PRESS','RELEASE'):
+            ev('LEFTMOUSE',val,pos(-4,26),shift=True)
+            yield .15
+        assert len(k.selection(curve())) == count
+    report('PASS direct box drag and Shift toggle')
+    yield from key('B')
+    assert pen._drag.get('operation') == 'B', pen._drag
+    for typ, val, xy in [('LEFTMOUSE','PRESS',(-36,-23)), ('MOUSEMOVE','NOTHING',(-1,29)),
+                         ('LEFTMOUSE','RELEASE',(-1,29))]:
+        ev(typ, val, pos(*xy))
+        yield .2
+    chosen = k.selection(curve())
+    report('box', chosen)
+    assert {s for s,i in chosen} == {0,1} and 2 <= len(chosen) < 7
+    assert not pen._drag
+    first_key = k.read(k.frame_keys(curve())[1].data)
+    def transform(kind, cancel=False):
+        start, end = pos(15, 4), pos(20, 11)
+        for val in ('PRESS','RELEASE'):
+            ev(kind, val, start)
+            yield .12
+        assert pen._drag.get('operation') == kind, pen._drag
+        before = k.poses(curve())
+        ev('MOUSEMOVE','NOTHING', end)
+        yield .2
+        preview = pen._drag['paths']
+        assert preview != before and k.poses(curve()) == before
+        for val in ('PRESS','RELEASE'):
+            ev('ESC' if cancel else 'RET', val, end)
+            yield .15
+        assert not pen._drag and k.selection(curve()) == chosen
+        after = k.poses(curve())
+        if cancel:
+            assert after == before
+            return
+        for si, path in enumerate(after):
+            for i, knot in enumerate(path):
+                assert max((u-v).length for u,v in zip(knot, preview[si][i])) < .001
+                assert (knot != before[si][i]) == ((si,i) in chosen)
+        assert k.read(k.frame_keys(curve())[1].data) == first_key
+        assert k.frame_keys(curve())[11].data[5].radius == value
+        yield from key('Z', ctrl=True)
+        assert k.poses(curve()) == before
+        yield from key('Z', ctrl=True, shift=True)
+        assert k.poses(curve()) == after
+        report('PASS box transform cancel/key/undo/redo', kind)
+
+    yield from transform('G', True)
+    for kind in 'GRS':
+        yield from transform(kind)
+    assert ui.i18n.tr('Pen Canvas') == '钢笔画布'
+    ctx.preferences.view.language = 'en_US'
+    yield .5
+    assert ui.i18n.tr('Pen Canvas') == 'Pen Canvas'
+    report('language', bpy.app.translations.locale, ctx.preferences.view.use_translate_interface,
+           bpy.app.translations.pgettext_iface('描边宽度'))
+    assert bpy.app.translations.pgettext_iface('描边宽度') == 'Stroke Width'
+    # Keep the pointer over the canvas even when another region was active.
+    at = (reg.x + 135, reg.y + reg.height // 2)
+    ev('MOUSEMOVE', 'NOTHING', at)
+    yield .2
+    for val in ('PRESS', 'RELEASE'):
+        ev('V', val, at)
+        yield .2
+    # F is the mnemonic of Free in the English handle menu.
+    for val in ('PRESS', 'RELEASE'):
+        ev('F', val, at)
+        yield .25
+    assert all(k.modes(curve())[si][i] == 'F' for si, i in chosen)
+    report('PASS Chinese and English UI, stable socket schema')
+    ctx.preferences.view.language = 'zh_HANS'
+    yield .25
+    with ctx.temp_override(area=area, region=reg):
+        for mode in 'AVLSF':
+            assert bpy.ops.node.mg_handles(mode=mode) == {'FINISHED'}
+            modes = k.modes(curve())
+            assert all(modes[si][i] == mode for si, i in chosen)
+            assert k.read(k.frame_keys(curve())[1].data) == first_key
+    report('PASS five handle modes on keyed multi-spline selection')
     act('DETACH')
     yield 0.3
     with ctx.temp_override(area=area, region=reg):
@@ -404,6 +554,8 @@ def steps():
     with ctx.temp_override(area=a, region=next((r for r in a.regions if r.type == 'WINDOW'))):
         assert bpy.ops.node.mg_action(action='CANVAS') == {'FINISHED'}
     yield 0.55
+    with ctx.temp_override(area=area, region=reg):
+        assert not bpy.ops.node.mg_transform.poll() and not bpy.ops.node.mg_handles.poll()
     assert area.spaces.active.image == photo and sum((a.type == 'IMAGE_EDITOR' for a in ctx.screen.areas)) == 2
     with ctx.temp_override(area=a,region=next(r for r in a.regions if r.type=='WINDOW')):
         selected = node()

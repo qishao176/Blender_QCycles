@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | [NeDO+](win64/qx_nedo_plus.zip) · [示例](win64/qx_nedo_plus.blend) | 0.4.1 | 布料、碰撞、风场、抓取、撕裂预览。需要自行准备下述 CUDA 运行环境和权重 | [nedo](src/nedo) |
 | [SPH](win64/qx_sph.zip) · [示例](win64/qx_sph.blend) | 0.1.1 | CPU 粒子流体。几何节点添加菜单中使用单步流体或起始帧回放节点组。需 MSVC、OpenMP 运行库 | [sph](src/sph) |
-| [Motion Shapes](win64/qx_motion_shapes.zip) · [示例](win64/qx_motion_shapes.blend) | 0.5.1 | NVIDIA CUDA 加速、矢量操作栈、高级描边、钢笔与逐字动画 | [motion](src/motion) |
+| [Motion Shapes](win64/qx_motion_shapes.zip) · [示例](win64/qx_motion_shapes.blend) | 0.6.0 | NVIDIA CUDA 加速、矢量操作栈、高级描边、钢笔与逐字动画 | [motion](src/motion) |
 | [OFX Library](win64/qx_ofx_library.zip) · [示例](win64/qx_ofx_library.blend) | 2.0.2 | 适配当前分支的标准版，协议包键 2.0.0。344 个预设条目需匹配的本地 OFX 插件 | [library](src/ofx/library) |
 | [Spatial Controls](win64/qx_controls.zip) · [示例](win64/qx_controls.blend) | 0.1.0 | 原生动态 Gizmo，按活动物体显示，使用唯一整数点 ID。点选圆环展开移动轴 | [controls](../controls) |
 
@@ -21,7 +21,7 @@
 
 ## 动画与效果
 
-只安装一个 Motion Shapes 0.5.1 ZIP。请重启到更新后的 QCycles，再拖入 ZIP 并启用。13 个效果在首次求值时优先使用 NVIDIA CUDA，运行只需兼容驱动。若设备明确不可用且 CPU 重试成功，本次启用期间沿用 CPU。重新启用插件可重新探测。部分几何准备和大半径倒角仍由 CPU 计算。详见[实测和限制](Motion-GPU.md)。
+只安装一个 Motion Shapes 0.6.0 ZIP。请重启到更新后的 QCycles，再拖入 ZIP 并启用。13 个效果在首次求值时优先使用 NVIDIA CUDA，运行只需兼容驱动。若设备明确不可用且 CPU 重试成功，本次启用期间沿用 CPU。重新启用插件可重新探测。部分几何准备和大半径倒角仍由 CPU 计算。详见[实测和限制](Motion-GPU.md)。
 
 打开示例后按 F12 查看当前帧。选中合成器节点，按 N 打开「运动图形」，把鼠标停在数值上按 I 可打帧。
 
@@ -43,11 +43,15 @@
 
 ## 钢笔和新建曲线
 
-Motion Shapes 0.5.1 需要支持 `curve_splines_v1` 的新宿主。OFX Library 2.0.2 需要包含 `curve_defaults_v1` 的宿主。请退出旧版本，启动更新后的 QCycles，再安装新版运动图形 ZIP。安装版本与节点协议标识分别管理，检查记录里的 0.2.0 和 2.0.0 是协议版本。
+Motion Shapes 0.6.0 需要支持 `curve_splines_v1` 的新宿主。OFX Library 2.0.2 需要包含 `curve_defaults_v1` 的宿主。请退出旧版本，启动更新后的 QCycles，再安装新版运动图形 ZIP。安装版本与节点协议标识分别管理，检查记录里的 0.2.0 和 2.0.0 是协议版本。
 
 - 在合成器添加曲线节点时自动分配独立数据。选取框下的 **＋ 新建** 随时可以按预设重新创建并绑定，旧曲线不会被改写。原生采样曲线引用物体，曲线位置引用 NURBS 数据，运动图形使用二维贝塞尔，OFX 根据当前通道建立折线。共享已有曲线的入口保留共享关系。
 - 在合成器按 **N → 运动图形**。面板第一项随选中状态切换。未选中可编辑的形状时点 **新建钢笔路径**，选中形状后点 **钢笔画布** 编辑已有曲线。草稿中点 **返回钢笔画布** 继续绘制。再次打开会复用已有查看器，保留原输出连线。
 - 在独立画布按 **N → 运动图形 → 钢笔工具**，可用 **新样条**、**另画路径**、形态键和草稿操作。合成器和图像编辑器的顶栏保持 Blender 原样。
+- 添加节点、开启钢笔和 **预览此节点** 都会保留合成器背景图开关。已有图像编辑器可直接显示 Viewer。需要在合成器上编辑时，请手动开启背景图和操控器。
+- 钢笔默认等长对称拖动手柄，Alt 拖手柄可单独调整一侧。在独立画布完成草稿后，选点按 **V** 可切换对称、对齐、自由、自动、矢量。对齐保留另一侧的长度。关闭钢笔改用原生查看器操控器时遵循 Blender 的原生手柄类型。
+- 从空白处直接拖框或按 **B** 后拖框。Shift 加选，Ctrl 减选，Shift 单击切换单点。按 **G / R / S** 移动、旋转、缩放所选点和手柄，跨样条共用选点中心。左键或 Enter 确认，右键或 Esc 取消。形态键记录坐标，手柄模式由各帧共用。
+- English UI follows Blender. Use **N → Motion Graphics → Pen Canvas**. Select points with **B**, transform with **G / R / S**, and choose a handle type with **V**. Preview Node keeps the backdrop setting intact.
 - 在独立画布上单击落点，按住拖动拉出切线，点绿色首点闭合，Enter 完成开放路径，Backspace 撤回一点，Esc 放弃草稿。草稿只在本次编辑中保留，先完成再保存。另画路径完成后绑定一条新曲线，旧曲线的动画不迁移。
 - 按住 Alt 查看左下角操作提示。选中开放路径首点向前延伸，尾点向后延伸。中间点或闭合路径从所选点后插入，保留后段，允许交叉。Alt 点线段优先原位分割。Alt 拖动新点可拉手柄。
 - 左键点画布空白处取消选点，再 Alt 单击空白处，或点击 **新样条**，可在相同 Curve 内画另一条路径。Enter 完成或点首点闭合。N 面板切换、删除样条。开放样条只描边，闭合样条按奇偶规则填充，可做镂空。新增样条一次草稿最多 1002 个点。拓扑变化同步所有形态键。

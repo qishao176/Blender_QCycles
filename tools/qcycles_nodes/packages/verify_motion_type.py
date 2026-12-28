@@ -161,7 +161,7 @@ sock['文字'].default_value = 'HHHHHHH'
 sock['每行字数'].default_value = 0
 assert np.array_equal(render(5), whole)
 print('PASS multi-line layout, end-line alignment, empty string and editable length', flush=True)
-p = title.node_tree.nodes['字位 04'].inputs
+p = next(n for n in title.node_tree.nodes if n.get('mg_index') == 4).inputs
 p['单字颜色'].default_value = (0, 1, 0, 1)
 p['单字着色'].default_value = 1
 p['单字不透明度'].default_value = .5

@@ -77,7 +77,7 @@ def steps():
     s.backdrop_zoom = 4
     yield 0.55
     panel = next((r for r in a.regions if r.type == 'UI'))
-    panel.active_panel_category = '运动图形'
+    panel.active_panel_category = 'Motion Graphics'
     reg = next((r for r in a.regions if r.type == 'WINDOW'))
 
     def report(*a):

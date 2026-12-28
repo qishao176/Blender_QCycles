@@ -83,7 +83,7 @@ def steps():
     s.backdrop_zoom = 4
     yield 0.55
     panel = next(r for r in a.regions if r.type == 'UI')
-    panel.active_panel_category = '运动图形'
+    panel.active_panel_category = 'Motion Graphics'
     reg = next(r for r in a.regions if r.type == 'WINDOW')
 
     def report(*args):
@@ -138,11 +138,21 @@ def steps():
     report(before, initially)
     yield from pixel((1,0,0))
     shot('preview_base')
+    # A visible Viewer is sufficient even if the compositor backdrop is off.
+    image_area = next(area for area in ctx.screen.areas if area.type == 'PROPERTIES')
+    image_area.type = 'IMAGE_EDITOR'
+    image = next(im for im in bpy.data.images if im.type == 'COMPOSITING')
+    image_area.spaces.active.image = image
+    s.show_backdrop = False
+    yield .4
     execute()
+    assert not s.show_backdrop and image_area.spaces.active.image == image
     assert len(viewers()) == 2 and initially.issubset(connections()) and state() == before
     first = connections()
     yield from pixel((0,1,0))
     yield .2
+    assert not s.show_backdrop
+    report('PASS separate Viewer updates with backdrop disabled')
     shot('preview_color')
     execute()
     assert len(viewers()) == 2 and connections() == first and state() == before

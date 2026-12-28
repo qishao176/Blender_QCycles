@@ -75,7 +75,7 @@ def build(work):
             if args.name == "motion":
                 entry = src / "src"
                 names.extend(["keys.py", "pen.py", "shapes.py", "motion.py",
-                              "stack.py", "stroke.py", "preview.py"])
+                              "stack.py", "stroke.py", "preview.py", "i18n.py"])
                 name = "qx_motion_shapes"
             else:
                 names.append("solver_plus.py")
