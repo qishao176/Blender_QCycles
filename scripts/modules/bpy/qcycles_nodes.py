@@ -16,10 +16,11 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
                       "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1", "gizmo_interaction_v1",
-                      "menu_group_v1"})
+                      "menu_group_v1", "curve_defaults_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _menu_groups = {}
+_curve_factories = {}
 _TEMPLATES = {
     # Wire template index, native tree, permanent node type.
     "mesh_point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
@@ -376,7 +377,7 @@ def _installed():
         yield name, info, _modules.get(name)
 
 
-def register_node_module(owner, filename, *, menu_groups=None):
+def register_node_module(owner, filename, *, menu_groups=None, curve_factories=None):
     """Read nodes.json next to the extension's __init__.py. No executable paths from a .blend."""
     _check(is_trusted(), "NODE_EXTENSIONS_DISABLED")
     root = Path(filename).resolve(strict=True).parent
@@ -452,6 +453,10 @@ def register_node_module(owner, filename, *, menu_groups=None):
     if menu_groups is not None:
         _check(isinstance(menu_groups, dict) and set(menu_groups) <= effects.keys()
                and all(callable(factory) for factory in menu_groups.values()), "menu group factories")
+    if curve_factories is not None:
+        allowed = {n["id"] for n in data["nodes"] if n.get("gizmo") == {"type": "curve_2d"}}
+        _check(isinstance(curve_factories, dict) and set(curve_factories) <= allowed
+               and all(callable(fn) for fn in curve_factories.values()), "curve factories")
     key = ident + "@" + data["version"]
     messages = _translations(data, key, tagline)
     import bpy
@@ -466,11 +471,14 @@ def register_node_module(owner, filename, *, menu_groups=None):
         if any("dynamic_gizmos" in n for n in data["nodes"]):
             qx_gizmos.ensure_registered()
         _modules[owner] = data
+        if curve_factories:
+            _curve_factories[key] = dict(curve_factories)
         if menu_groups:
             _menu_groups[key] = dict(menu_groups)
         _schedule_update()
     except BaseException:
         _modules.pop(owner, None)
+        _curve_factories.pop(key, None)
         _menu_groups.pop(key, None)
         _bpy._qx_remove(key)
         if registered:
@@ -486,6 +494,7 @@ def unregister_node_module(owner):
         if any("dynamic_gizmos" in n for n in data["nodes"]):
             from . import qx_gizmos
             qx_gizmos.discard(data["key"])
+        _curve_factories.pop(data["key"], None)
         _menu_groups.pop(data["key"], None)
         stop_preview(data["key"])
         _bpy._qx_remove(data["key"])
@@ -525,7 +534,7 @@ def _new_from_menu(tree, key, effect, scene):
     """Only the Add operator may ask an enabled extension to build a user-facing group."""
     factory = _menu_groups.get(key, {}).get(effect)
     if factory is None:
-        return new(tree, key, effect)
+        return new(tree, key, effect, scene=scene)
     _check(is_trusted() and tree.is_editable and any(
         n["id"] == effect and n["tree"] == tree.bl_idname
         for p in _modules.values() if p["key"] == key for n in p["nodes"]), "invalid group target")
@@ -654,7 +663,38 @@ def start_preview(obj, modifier, node, *, hz=30):
     bpy.app.timers.register(pulse, first_interval=0.0)
 
 
-def new(tree, key, effect):
+def new_curve(node, scene=None):
+    """Populate a fresh native ID on explicit creation only. Never run on load or evaluation."""
+    import bpy
+    key, effect = node.get("qx_package"), node.get("qx_effect")
+    _check(is_trusted() and node.bl_idname == "CompositorNodeQXExternal" and node.id_data.is_editable
+           and any(n["id"] == effect and n.get("gizmo") == {"type": "curve_2d"}
+                   for p in _modules.values() if p["key"] == key for n in p["nodes"]),
+           "unavailable curve node")
+    curve = bpy.data.curves.new(node.name, 'CURVE')
+    try:
+        curve.dimensions = '2D'
+        factory = _curve_factories.get(key, {}).get(effect)
+        if factory:
+            factory(node, curve, scene or bpy.context.scene)
+        else:
+            spline = curve.splines.new('BEZIER')
+            spline.bezier_points.add(1)
+            for pt, x in zip(spline.bezier_points, (-100, 100)):
+                pt.co = x, 0, 0
+                pt.handle_left_type = pt.handle_right_type = 'VECTOR'
+        _check(curve.dimensions == '2D' and len(curve.splines) == 1
+               and curve.splines[0].type == 'BEZIER' and len(curve.splines[0].bezier_points) >= 2,
+               "invalid default curve")
+        node.curve = curve
+    except BaseException:
+        if not curve.users:
+            bpy.data.curves.remove(curve)
+        raise
+    return curve
+
+
+def new(tree, key, effect, *, scene=None, initialize_curve=True):
     spec = next((n for d in _modules.values() if d["key"] == key
                  for n in d["nodes"] if n["id"] == effect), None)
     _check(spec, "unregistered node")
@@ -683,6 +723,8 @@ def new(tree, key, effect):
         node.name = pgettext_data(spec["label"], "QX." + key + "." + effect)
         node.label = spec["label"]
         node.width = 340 if spec.get("template", "").endswith("_text") else 200
+        if initialize_curve and spec.get("gizmo") == {"type": "curve_2d"}:
+            new_curve(node, scene)
         tree.update_tag()
         return node
     except BaseException:

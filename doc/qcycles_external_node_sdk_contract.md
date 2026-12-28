@@ -512,3 +512,11 @@ f@weight = dot(v@P, set(1, 0, 0));
 - 选集区分物体、修改器、树、节点、包、控件和实际数据，在同一会话的视图间共享。纯选择只请求重绘，不改场景数据、不创建撤销步骤、不写 .blend。切换物体保留各自状态。撤销、重做、读入文件会清空选集和事件，旧绑定不能写回。注销时清理该包。重新绑定、重命名或目标不再可用时不保证保留选择。
 - 可信扩展可以在主线程 3D 视图上下文调用 `api.gizmo_selection(__name__, modifier, node, "point", ids=[101, 104])` 替换临时选集，省略 ids 查询，空序列清空，返回 frozenset。使用登记时的模块名。点使用稳定整数，输入只有 0。未知、遮罩外或类型不符的 ID 会整批拒绝。不要在计算、绘制或依赖图回调中修改选集。
 - 显式启用 `events: true` 后，主线程 `api.gizmo_events(__name__)` 取走该包最近至多 256 个事件并清空队列。每项仅含 object_uid、modifier_uid、tree_uid、node（当时的节点名称）、effect、control、target（稳定 ID）、part（原生部件）、phase、selected。outside 的 target 与 part 为空。脚本直接设置选集不生成鼠标事件。这些通知供临时工具使用，不能作为动画、状态重建或模拟时钟。后台模式不提供视口交互。
+
+## 曲线默认值与新建按钮
+
+带有 `curve_defaults_v1` 的宿主在添加菜单、搜索和 `bpy.qcycles_nodes.new` 创建声明了 `curve_2d` 的节点时，为每个节点分配一份独立的二维贝塞尔曲线。节点数据块旁的原生新建按钮使用同一规则。重新指定数据块不会改写原曲线。复制、打开工程和求值不主动创建或替换数据。
+
+受信任的扩展可在 `register_node_module` 传入 `curve_factories={effect_id: factory}`。回调 `factory(node, curve, scene)` 只填充宿主分配的空 Curve，提供一条至少含两点的二维贝塞尔样条。偏好形状、通道和尺寸由扩展决定。未声明回调时使用开放的直线。回调不持有 RNA 引用，不修改旧曲线、其他节点、场景或连线。失败时丢弃未绑定的曲线。注销包时移除回调。
+
+需要自己建立预设或共享已有数据时传入 `new(..., initialize_curve=False)`，显式指定场景可用 `scene=`。可用 `new_curve(node, scene)` 重新创建默认值。原生合成器菜单中的采样曲线使用二维贝塞尔物体，曲线位置使用带有效权重的 NURBS。原生底层 `tree.nodes.new` 不自动往场景添加对象。
