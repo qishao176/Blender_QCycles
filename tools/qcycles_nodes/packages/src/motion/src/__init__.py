@@ -258,6 +258,14 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
         current = active_shape(tree)
         vector = active_vector(tree)
         binding = current or vector
+        pen_node = binding if binding and binding.select and usable(binding.curve) else None
+        drafting = pen.sketching(pen_node)
+        if pen_node:
+            label = "返回钢笔画布" if drafting else "钢笔画布"
+            layout.operator("node.mg_action", text=label, icon='GREASEPENCIL').action = 'CANVAS'
+        else:
+            op = layout.operator("node.motion_shape", text="新建钢笔路径", icon='GREASEPENCIL')
+            op.kind, op.sketch = 'path', True
         if binding and (not binding.curve or not binding.inputs[8 if vector else 0].is_linked):
             box = layout.box()
             box.label(text="当前节点 · 画布与曲线")
@@ -269,7 +277,7 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             else:
                 op = box.operator("node.motion_shape", text="连接画布", icon='ADD')
                 op.kind, op.complete, op.vector = "path", True, bool(vector)
-        if not pen.sketching(binding):
+        if not drafting:
             preview.tools(layout, tree)
             stack.tools(layout, tree)
             stroke.tools(layout, tree)
@@ -283,13 +291,10 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
                                   "UNSUPPORTED": "此请求不支持 GPU"}
                         backend += " · " + reason.get(status["fallback"], status["fallback"])
                     layout.label(text="本包最近请求 · " + backend, icon='INFO')
-        if binding and binding.select and usable(binding.curve):
-            pen.panel(layout, context, binding)
-            if pen.sketching(binding):
+        if pen_node:
+            pen.panel(layout, context, pen_node)
+            if drafting:
                 return
-        elif not binding or not binding.select:
-            op = layout.operator("node.motion_shape", text="新建钢笔路径", icon='GREASEPENCIL')
-            op.kind, op.sketch = 'path', True
         layout.label(text="新建基本体", icon='CURVE_BEZCURVE')
         grid = layout.grid_flow(columns=2, even_columns=True, row_major=True, align=True)
         for key in KINDS:

@@ -908,9 +908,6 @@ def panel(layout,ctx,n):
         button(row,'FINISH','完成开放路径','CHECKMARK')
         button(row,'CLOSE','闭合')
         return
-    if not image:
-        attached = ctx.space_data.as_pointer() in _canvases.values()
-        button(box,'CANVAS','适配画布' if attached else '打开独立画布','IMAGE_DATA')
     row = box.row(align=True)
     button(row,'APPEND','新样条','ADD')
     button(row,'SKETCH','另画路径','GREASEPENCIL')
@@ -986,31 +983,6 @@ class IMAGE_PT_mg_pen(bpy.types.Panel):
         panel(self.layout, ctx, binding(ctx.space_data))
 
 
-def header(self, ctx):
-    n = binding(ctx.space_data)
-    if not n:
-        if (ctx.area.type=='NODE_EDITOR' and ctx.space_data.tree_type=='CompositorNodeTree'
-                and ctx.space_data.edit_tree and ctx.space_data.edit_tree.is_editable
-                and bpy.qcycles_nodes.is_trusted()):
-            op = self.layout.operator("node.motion_shape", text="新建钢笔路径", icon='GREASEPENCIL')
-            op.kind, op.sketch = 'path', True
-        return
-    row = self.layout.row(align=True)
-    if ctx.area.type == 'NODE_EDITOR':
-        if sketching(n):
-            row.operator('node.mg_action',text='返回钢笔画布',icon='GREASEPENCIL').action='CANVAS'
-        else:
-            row.operator('node.mg_action',text='钢笔画布',icon='GREASEPENCIL').action='CANVAS'
-    elif sketching(n):
-        for act,label in [('POP','撤回一点'),('FINISH','完成'),('CLOSE','闭合'),('ABORT','取消')]:
-            row.operator('node.mg_action',text=label).action=act
-    else:
-        row.operator('node.mg_action',text='钢笔',icon='GREASEPENCIL',depress=editing(n)).action='PEN'
-        row.operator('node.mg_action',text='新样条',icon='ADD').action='APPEND'
-        row.operator('node.mg_action',text='另画路径').action='SKETCH'
-        row.operator('node.mg_action',text='打帧',icon='KEY_HLT').action='KEY'
-
-
 @bpy.app.handlers.persistent
 def clear_state(*_):
     _draft.clear()
@@ -1051,8 +1023,6 @@ def register():
                 _maps.append((km,item))
     for cls in (bpy.types.SpaceNodeEditor, bpy.types.SpaceImageEditor):
         _draw.append((cls,cls.draw_handler_add(draw,(), 'WINDOW','POST_PIXEL')))
-    for cls in (bpy.types.NODE_HT_header, bpy.types.IMAGE_HT_header):
-        cls.prepend(header)
     bpy.app.handlers.load_pre.append(reset_file)
     bpy.app.handlers.undo_pre.append(clear_state)
     bpy.app.handlers.redo_pre.append(clear_state)
@@ -1065,9 +1035,6 @@ def unregister():
     for cls, handle in _draw:
         cls.draw_handler_remove(handle,'WINDOW')
     _draw.clear()
-    if not bpy.app.background:
-        for cls in (bpy.types.NODE_HT_header, bpy.types.IMAGE_HT_header):
-            cls.remove(header)
     for handlers, fn in ((bpy.app.handlers.load_pre, reset_file), (bpy.app.handlers.undo_pre, clear_state),
                          (bpy.app.handlers.redo_pre, clear_state)):
         if fn in handlers:

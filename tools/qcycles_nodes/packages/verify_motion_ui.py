@@ -36,6 +36,11 @@ assert not bpy.data.filepath and not bpy.app.background
 bpy.context.preferences.view.show_splash = False
 
 
+def editor_headers():
+    return tuple(tuple(getattr(header.draw, '_draw_funcs', (header.draw,)))
+                 for header in (bpy.types.NODE_HT_header, bpy.types.IMAGE_HT_header))
+
+
 def steps():
     yield 0.35
     wd = Path.cwd()
@@ -44,9 +49,11 @@ def steps():
     repo = next((r for r in ctx.preferences.extensions.repos if r.module == 'user_default'))
     assert Path(repo.directory).resolve().is_relative_to(wd)
     ctx.preferences.extensions.use_node_extensions = True
+    original_headers = editor_headers()
     pkg = root / 'win64' / 'qx_motion_shapes.zip'
     assert bpy.ops.extensions.package_install_files(filepath=str(pkg), repo=repo.module, enable_on_install=True) == {'FINISHED'}
     ui = sys.modules['bl_ext.user_default.qx_motion_shapes']
+    assert editor_headers() == original_headers
     print(ui.KEY, bpy.app.build_hash, flush=True)
     sc = ctx.scene
     r = sc.render
@@ -122,9 +129,38 @@ def steps():
     n.curve = original
     report('PASS empty curve panel and rebind')
     yield 0.6
-    with ctx.temp_override(area=a, region=reg):
-        report('canvas', bpy.ops.node.mg_action(action='CANVAS'))
-    yield 1.1
+    # Click the first control under the expanded sidebar title in the factory layout.
+    def click_entry():
+        sidebar = next(r for r in a.regions if r.type == 'UI')
+        assert sidebar.active_panel_category == '运动图形'
+        x = sidebar.x + sidebar.width // 2
+        y = sidebar.y + sidebar.height - round(44 * ctx.preferences.system.ui_scale)
+        for kind, value in [('MOUSEMOVE', 'NOTHING'), ('LEFTMOUSE', 'PRESS'), ('LEFTMOUSE', 'RELEASE')]:
+            win.event_simulate(type=kind, value=value, x=x, y=y)
+            yield 0.11
+        yield 0.55
+
+    n.select = False
+    a.tag_redraw()
+    yield 0.3
+    yield from click_entry()
+    draft = t.nodes.active
+    assert draft != n and pen.sketching(draft) and len(pen._canvases) == 1
+    canvas = dict(pen._canvases)
+    yield from click_entry()
+    assert pen._canvases == canvas and pen.sketching(draft)
+    with ctx.temp_override(area=a, region=next(r for r in a.regions if r.type == 'WINDOW')):
+        assert bpy.ops.node.mg_action(action='ABORT') == {'FINISHED'}
+        t.nodes.remove(draft)
+        ui.shapes.select(t, n)
+    a.tag_redraw()
+    yield 0.4
+    n['mg_pen'] = False
+    yield from click_entry()
+    assert pen.editing(n) and pen._canvases == canvas and not pen.sketching(n)
+    assert editor_headers() == original_headers
+    report('PASS sidebar new path, resume draft, open canvas and unchanged editor headers')
+    yield 0.55
     report('areas', [(a.type, a.width, a.height) for a in ctx.screen.areas], pen._canvases)
     area = next((a for a in ctx.screen.areas if a.type == 'IMAGE_EDITOR'))
     reg = next((r for r in area.regions if r.type == 'WINDOW'))
@@ -388,6 +424,7 @@ def steps():
     assert bpy.ops.preferences.addon_disable(module='bl_ext.user_default.qx_motion_shapes') == {'FINISHED'}
     yield 0.3
     assert not pen._maps and (not pen._draw) and (not pen._canvases)
+    assert editor_headers() == original_headers
     report('PASS pen')
 it = steps()
 
