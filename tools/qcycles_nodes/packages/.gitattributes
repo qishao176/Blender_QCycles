@@ -1,0 +1,2 @@
+# Keep small installable archives directly downloadable from this source branch.
+win64/*.zip -filter -text -diff -merge

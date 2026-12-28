@@ -1,0 +1,10 @@
+schema_version = "1.0.0"
+id = "qx_ofx_library"
+version = "2.0.1"
+name = "OFX Library"
+tagline = "Run trusted local OpenFX effects in separate processes"
+maintainer = "QCycles OFX Lab"
+type = "add-on"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
+platforms = ["windows-x64"]

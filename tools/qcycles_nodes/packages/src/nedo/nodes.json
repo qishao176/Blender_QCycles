@@ -1,0 +1,166 @@
+{
+  "id": "qx_nedo_plus",
+  "version": "0.4.0",
+  "protocol": 1,
+  "platform": "windows-x64",
+  "worker": "worker.exe",
+  "dependencies": {},
+  "budget_mb": 256,
+  "worker_memory_mb": 8192,
+  "max_children": 2,
+  "menu_label": "NeDO+",
+  "translations": {
+    "zh_HANS": {
+      "NeDO Cloth": "NeDO 布料解算",
+      "Interactive CUDA cloth with mesh collisions and force fields": "可交互的布料解算，支持碰撞网格和逐点加速度",
+      "description:cloth": "选中节点，在几何节点编辑器 N 面板中预热。可选实时或时间线解算。常力场按点求值，撕裂开关和伸长阈值按边求值。"
+    }
+  },
+  "nodes": [
+    {
+      "id": "cloth",
+      "label": "NeDO Cloth",
+      "preview": "surface",
+      "schema": {
+        "version": 1,
+        "tree": "GeometryNodeTree",
+        "inputs": [
+          {
+            "id": "mesh",
+            "name": "网格",
+            "type": "NodeSocketGeometry",
+            "structure": "SINGLE"
+          },
+          {
+            "id": "collider",
+            "name": "碰撞网格",
+            "type": "NodeSocketGeometry",
+            "structure": "SINGLE"
+          },
+          {
+            "id": "pin",
+            "name": "固定权重",
+            "type": "NodeSocketFloat",
+            "structure": "FIELD",
+            "default": 0,
+            "subtype": "FACTOR"
+          },
+          {
+            "id": "force",
+            "name": "常力场",
+            "type": "NodeSocketVector",
+            "structure": "FIELD",
+            "default": [
+              0,
+              0,
+              0
+            ],
+            "soft_min": -20,
+            "soft_max": 20,
+            "subtype": "ACCELERATION"
+          },
+          {
+            "id": "gravity",
+            "name": "重力",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 9.81,
+            "soft_min": -100,
+            "soft_max": 100
+          },
+          {
+            "id": "iterations",
+            "name": "网络迭代",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 10,
+            "soft_min": 1,
+            "soft_max": 64
+          },
+          {
+            "id": "steps",
+            "name": "每次步数",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 6,
+            "soft_min": 1,
+            "soft_max": 64
+          },
+          {
+            "id": "radius",
+            "name": "抓取半径",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.09,
+            "soft_min": 0,
+            "soft_max": 1,
+            "subtype": "DISTANCE",
+            "hide": true
+          },
+          {
+            "id": "run",
+            "name": "预览运行",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0,
+            "soft_min": 0,
+            "soft_max": 2,
+            "hide": true
+          },
+          {
+            "id": "anchor",
+            "name": "抓取点",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": -1,
+            "soft_min": -1,
+            "hide": true
+          },
+          {
+            "id": "target",
+            "name": "抓取目标",
+            "type": "NodeSocketVector",
+            "structure": "SINGLE",
+            "default": [
+              0,
+              0,
+              0
+            ],
+            "soft_min": -1,
+            "soft_max": 1,
+            "subtype": "TRANSLATION",
+            "hide": true
+          },
+          {
+            "id": "allow",
+            "name": "允许撕裂",
+            "type": "NodeSocketBool",
+            "structure": "EDGE_FIELD",
+            "default": false
+          },
+          {
+            "id": "threshold",
+            "name": "撕裂阈值",
+            "type": "NodeSocketFloat",
+            "structure": "EDGE_FIELD",
+            "default": 0.2,
+            "soft_min": 0,
+            "soft_max": 1
+          }
+        ],
+        "outputs": [
+          {
+            "id": "result",
+            "name": "网格结果",
+            "type": "NodeSocketGeometry",
+            "structure": "SINGLE",
+            "from": "mesh",
+            "mute": "mesh"
+          }
+        ]
+      },
+      "description": "Interactive CUDA cloth with mesh collisions and force fields"
+    }
+  ],
+  "timeout_ms": 12500
+}

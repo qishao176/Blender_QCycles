@@ -1,0 +1,225 @@
+{
+ "id": "qx_motion_shapes",
+ "version": "0.2.0",
+ "platform": "windows-x64",
+ "protocol": 1,
+ "worker": "worker.exe",
+ "dependencies": {},
+ "budget_mb": 2048,
+ "worker_memory_mb": 2048,
+ "menu_label": "Motion Graphics · Shapes",
+ "translations": {
+  "zh_HANS": {
+   "Motion Graphics · Shapes": "运动图形 · 形状",
+   "Draw editable Bezier shapes with animated strokes and gradients": "编辑贝塞尔形状，制作描边、渐变与遮罩动画",
+   "Paint": "样式",
+   "Masks": "遮罩",
+   "diagnostic:Connect an image to Canvas or use Motion Shapes in the sidebar": "请连接图像到画布，或在侧栏「运动图形」中补齐画布",
+   "diagnostic:Path too complex or coordinates out of range": "路径过于复杂或坐标超出范围，请简化曲线或减小描边宽度",
+   "diagnostic:Stroke width must be nonnegative": "描边宽度不能为负值",
+   "diagnostic:Gradient length must be positive": "渐变长度必须大于零",
+   "diagnostic:Open paths have stroke but no fill": "开放路径只绘制描边，填充遮罩为空",
+   "Bezier Shape": "绘制已有曲线",
+   "Fill": "填充",
+   "Stroke": "描边",
+   "Gradient Fill": "渐变填充",
+   "Gradient Stroke": "渐变描边",
+   "Combine Masks": "合并遮罩",
+   "Vector Curve": "矢量曲线",
+   "diagnostic:Invalid depth or bevel radius": "挤出深度或倒角半径无效",
+   "diagnostic:Cannot extrude this mask": "轮廓尺寸、挤出或倒角参数超出支持范围",
+   "Bind Existing": "手动绑定"
+  }
+ },
+ "nodes": [
+  {
+   "id": "path",
+   "label": "Bezier Shape",
+   "description": "指定一条已有的二维贝塞尔曲线并接入画布。要从预设创建完整的曲线物体，请使用基本体菜单",
+   "submenu": [
+    "Bind Existing"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "gizmo": {
+    "type": "curve_2d"
+   },
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"canvas","name":"画布","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"fill","name":"填充色","type":"NodeSocketColor","structure":"SINGLE","default":[0.045,0.37,0.95,0]},
+     {"id":"stroke","name":"描边色","type":"NodeSocketColor","structure":"SINGLE","default":[0.97,0.94,0.77,1]},
+     {"id":"width","name":"描边宽度","type":"NodeSocketFloat","structure":"SINGLE","default":6},
+     {"id":"start","name":"修剪起点","type":"NodeSocketFloat","structure":"SINGLE","default":0},
+     {"id":"end","name":"修剪终点","type":"NodeSocketFloat","structure":"SINGLE","default":1},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC"},
+     {"id":"inside","name":"填充遮罩","type":"NodeSocketFloat","structure":"DYNAMIC"},
+     {"id":"outline","name":"描边遮罩","type":"NodeSocketFloat","structure":"DYNAMIC"}
+    ]
+   }
+  },
+  {
+   "id": "fill",
+   "label": "Fill",
+   "description": "接入填充遮罩，以纯色着色。可叠到已有底图，输出预乘图像",
+   "submenu": [
+    "Paint"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"mask","name":"填充遮罩","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"base","name":"底图","type":"NodeSocketColor","structure":"DYNAMIC","default":[0,0,0,0]},
+     {"id":"tint","name":"颜色","type":"NodeSocketColor","structure":"SINGLE","default":[0.09,0.75,0.91,1]},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","mute":"base"}
+    ]
+   }
+  },
+  {
+   "id": "stroke",
+   "label": "Stroke",
+   "description": "接入描边遮罩，以纯色着色。可叠到已有底图，输出预乘图像",
+   "submenu": [
+    "Paint"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"mask","name":"描边遮罩","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"base","name":"底图","type":"NodeSocketColor","structure":"DYNAMIC","default":[0,0,0,0]},
+     {"id":"tint","name":"颜色","type":"NodeSocketColor","structure":"SINGLE","default":[1,0.62,0.13,1]},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","mute":"base"}
+    ]
+   }
+  },
+  {
+   "id": "gradient_fill",
+   "label": "Gradient Fill",
+   "description": "接入填充遮罩，以画面中心为原点做线性渐变，角度用度数，长度用像素。可叠到已有底图，输出预乘图像",
+   "submenu": [
+    "Paint"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"mask","name":"填充遮罩","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"base","name":"底图","type":"NodeSocketColor","structure":"DYNAMIC","default":[0,0,0,0]},
+     {"id":"tint","name":"起始色","type":"NodeSocketColor","structure":"SINGLE","default":[0.09,0.75,0.91,1]},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1},
+     {"id":"other","name":"结束色","type":"NodeSocketColor","structure":"SINGLE","default":[0.46,0.09,0.94,1]},
+     {"id":"angle","name":"角度（度）","type":"NodeSocketFloat","structure":"SINGLE","default":45},
+     {"id":"length","name":"长度（像素）","type":"NodeSocketFloat","structure":"SINGLE","default":400},
+     {"id":"shift","name":"偏移（像素）","type":"NodeSocketFloat","structure":"SINGLE","default":0}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","mute":"base"}
+    ]
+   }
+  },
+  {
+   "id": "gradient_stroke",
+   "label": "Gradient Stroke",
+   "description": "接入描边遮罩，以画面中心为原点做线性渐变，角度用度数，长度用像素。可叠到已有底图，输出预乘图像",
+   "submenu": [
+    "Paint"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"mask","name":"描边遮罩","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"base","name":"底图","type":"NodeSocketColor","structure":"DYNAMIC","default":[0,0,0,0]},
+     {"id":"tint","name":"起始色","type":"NodeSocketColor","structure":"SINGLE","default":[1,0.62,0.13,1]},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1},
+     {"id":"other","name":"结束色","type":"NodeSocketColor","structure":"SINGLE","default":[0.46,0.09,0.94,1]},
+     {"id":"angle","name":"角度（度）","type":"NodeSocketFloat","structure":"SINGLE","default":45},
+     {"id":"length","name":"长度（像素）","type":"NodeSocketFloat","structure":"SINGLE","default":400},
+     {"id":"shift","name":"偏移（像素）","type":"NodeSocketFloat","structure":"SINGLE","default":0}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","mute":"base"}
+    ]
+   }
+  },
+  {
+   "id": "combine",
+   "label": "Combine Masks",
+   "description": "按覆盖率合并两个光栅遮罩。相减为 A 减 B，排除为两者的差异。输出可自由连接到样式节点",
+   "submenu": [
+    "Masks"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"a","name":"遮罩 A","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"b","name":"遮罩 B","type":"NodeSocketFloat","structure":"DYNAMIC","default":0}
+    ],
+    "outputs": [
+     {"id":"union_mask","name":"并集","type":"NodeSocketFloat","structure":"DYNAMIC"},
+     {"id":"subtract","name":"相减","type":"NodeSocketFloat","structure":"DYNAMIC"},
+     {"id":"intersect","name":"交集","type":"NodeSocketFloat","structure":"DYNAMIC"},
+     {"id":"difference","name":"排除","type":"NodeSocketFloat","structure":"DYNAMIC"}
+    ]
+   }
+  },
+  {
+   "id": "vector_curve",
+   "label": "Vector Curve",
+   "description": "选择二维贝塞尔曲线并接入画布。闭合路径宽度为零时使用填充。可接入外部遮罩覆盖轮廓，切向控制挤出方向",
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"mask","name":"外部轮廓覆盖","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"face","name":"正面色","type":"NodeSocketColor","structure":"DYNAMIC","default":[0.16,0.71,1,1]},
+     {"id":"wall","name":"侧面色","type":"NodeSocketColor","structure":"SINGLE","default":[0.045,0.083,0.42,1]},
+     {"id":"depth","name":"挤出（像素）","type":"NodeSocketFloat","structure":"SINGLE","default":23},
+     {"id":"angle","name":"角度（度）","type":"NodeSocketFloat","structure":"SINGLE","default":-45},
+     {"id":"bevel","name":"倒角（像素）","type":"NodeSocketFloat","structure":"SINGLE","default":6},
+     {"id":"light","name":"光向（度）","type":"NodeSocketFloat","structure":"SINGLE","default":130},
+     {"id":"direction","name":"方向","type":"NodeSocketVector","structure":"SINGLE","default":[0,0,0]},
+     {"id":"canvas","name":"画布","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"curve_width","name":"路径描边宽度","type":"NodeSocketFloat","structure":"SINGLE","default":0}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC"},
+     {"id":"side","name":"侧面遮罩","type":"NodeSocketFloat","structure":"DYNAMIC"},
+     {"id":"shading","name":"倒角亮度","type":"NodeSocketFloat","structure":"DYNAMIC"}
+    ]
+   },
+   "gizmo": {
+    "type": "curve_2d"
+   },
+   "submenu": [
+    "Bind Existing"
+   ]
+  }
+ ]
+}
