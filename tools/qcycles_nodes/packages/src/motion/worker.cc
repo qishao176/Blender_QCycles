@@ -5,6 +5,10 @@ static constexpr char package_key[] = "qx_motion_shapes@0.2.0";
 #include "effects.hh"
 #include "bevel.hh"
 #include <memory>
+#ifdef MOTION_CUDA
+#  include "gpu_raster.hh"
+#  include "gpu_relief.hh"
+#endif
 
 namespace {
 float unit(float a) { return std::clamp(a, 0.f, 1.f); }
@@ -87,6 +91,20 @@ struct Batch {
   const size_t pixels;
   SocketPlane planes[sizeof(effects) / sizeof(Port)]{};
   bool image = false;
+#ifdef MOTION_CUDA
+  motion::gpu::Device *gpu = nullptr;
+
+  CUdeviceptr upload(int i)
+  {
+    return gpu->upload(read(i), planes[i].count * planes[i].stride);
+  }
+  motion::Color color(int i)
+  {
+    motion::Color c;
+    std::memcpy(&c, read(i), sizeof(c));
+    return c;
+  }
+#endif
 
   Batch(const Task &t, Reply &r)
     : task(t), reply(r), input(t.input), output(t.output),
@@ -188,16 +206,11 @@ struct Batch {
     }
     const bool patterned = style.offset || style.dash || style.taper_start || style.taper_end || style.wave;
     const bool cyclic = std::any_of(paths.begin(), paths.end(), [](const auto &p) { return p.cyclic; });
-    std::unique_ptr<float[]> a, b;
-    if (rgba && !fill && cyclic && fc[3] > 0) {
-      a.reset(new float[pixels]); fill = a.get();
-    }
-    if (rgba && !stroke && width > 0 && sc[3] > 0) {
-      b.reset(new float[pixels]); stroke = b.get();
-    }
-    if (stroke && (start > 0 || end < 1 || patterned)) {
-      if (fill && !motion::raster(paths, w, h, 0, fill, nullptr)) return error(failure);
-      std::vector<motion::Contour> parts;
+    const bool need_fill = fill || (rgba && cyclic && fc[3] > 0);
+    const bool need_stroke = stroke || (rgba && width > 0 && sc[3] > 0);
+    const bool split = need_stroke && (start > 0 || end < 1 || patterned);
+    std::vector<motion::Contour> parts;
+    if (split) {
       motion::StrokeBuilder builder;
       for (const auto &path : paths) {
         if (patterned) {
@@ -209,11 +222,39 @@ struct Batch {
           return error(failure);
         if (!part.knots.empty()) parts.push_back(std::move(part));
       }
+    }
+    if (!cyclic && write(out+1)) strcpy_s(reply.diagnostic, "WARNING Open paths have stroke but no fill");
+    // Keep intermediate masks on the GPU. Only requested planes cross the process boundary.
+#ifdef MOTION_CUDA
+    if (gpu) {
+      auto &d = *gpu;
+      const CUdeviceptr df = need_fill ? d.allocate(pixels*4) : 0;
+      const CUdeviceptr ds = need_stroke ? d.allocate(pixels*4) : 0;
+      if (split) {
+        if (df && !motion::gpu::raster(d, paths, w, h, 0, df, 0)) return error(failure);
+        if (!motion::gpu::raster(d, parts, w, h, width, 0, ds)) return error(failure);
+      }
+      else if ((df || ds) && !motion::gpu::raster(d, paths, w, h, width, df, ds))
+        return error(failure);
+      if (rgba) {
+        const auto dst = d.allocate(pixels*16);
+        d.pixels("compose", pixels, int(pixels), df, ds, color(1), color(2), opacity, dst);
+        d.get(rgba, dst, pixels*16);
+      }
+      d.get(fill, df, pixels*4);
+      d.get(stroke, ds, pixels*4);
+      return Ok;
+    }
+#endif
+    std::unique_ptr<float[]> a, b;
+    if (need_fill && !fill) { a.reset(new float[pixels]); fill = a.get(); }
+    if (need_stroke && !stroke) { b.reset(new float[pixels]); stroke = b.get(); }
+    if (split) {
+      if (fill && !motion::raster(paths, w, h, 0, fill, nullptr)) return error(failure);
       if (!motion::raster(parts, w, h, width, nullptr, stroke)) return error(failure);
     }
     else if ((fill || stroke) && !motion::raster(paths, w, h, width, fill, stroke))
       return error(failure);
-    if (!cyclic && write(out+1)) strcpy_s(reply.diagnostic, "WARNING Open paths have stroke but no fill");
     if (rgba) {
       for (size_t i = 0; i < pixels; ++i) {
         const float s = stroke ? stroke[i] * unit(sc[3]) : 0;
@@ -236,6 +277,17 @@ struct Batch {
     if (length <= 0) return error("Gradient length must be positive");
     const double dx = std::cos(angle), dy = std::sin(angle);
     float *dst = write(gradient ? 8 : 4);
+#ifdef MOTION_CUDA
+    if (gpu) {
+      const motion::Paint params{color(2), color(gradient ? 4 : 2), dx, dy, length, shift,
+                                  radial ? double(*read(5)) : 0., opacity, radial ? 2 : int(gradient)};
+      const auto image = gpu->allocate(pixels*16);
+      gpu->pixels("paint", pixels, w, h, params, upload(0), upload(1), planes[0].shape == Single,
+                  planes[1].shape == Single, image);
+      gpu->get(dst, image, pixels*16);
+      return Ok;
+    }
+#endif
     for (int y = 0; y < h; ++y) {
       const double offset = (y + .5 - .5*h) * dy - shift;
       for (int x = 0; x < w; ++x, dst += 4) {
@@ -260,6 +312,15 @@ struct Batch {
     float *rgba = write(10), *side = write(11), *shade = write(12);
     const bool override_mask = planes[0].shape == ImagePlane;
     if (!override_mask && planes[8].shape != ImagePlane) {
+      // This is the native single-value result of an unconnected vector node.
+#ifdef MOTION_CUDA
+      if (gpu) {
+        const auto zero = gpu->allocate(reply.bytes);
+        gpu->zero(zero, reply.bytes);
+        gpu->get(output.data, zero, reply.bytes);
+        return Ok;
+      }
+#endif
       if (rgba) std::fill_n(rgba, pixels*4, 0.f);
       if (side) std::fill_n(side, pixels, 0.f);
       if (shade) std::fill_n(shade, pixels, 0.f);
@@ -271,6 +332,30 @@ struct Batch {
     const double direction = (normal[0] || normal[1]) ?
         std::atan2(double(normal[1]), double(normal[0])) * 57.29577951308232 : 0;
     const double angle = direction + std::remainder(double(*read(4)), 360.);
+    const double width = override_mask ? 0 : *read(9);
+    if (width < 0) return error("Stroke width must be nonnegative");
+    std::vector<motion::Contour> paths;
+    if (!override_mask && !read_curve(13, paths))
+      return error("Path too complex or coordinates out of range");
+    // Width zero fills closed contours and draws only the open ones at 6 px.
+    const bool mixed = !width && std::any_of(paths.begin(), paths.end(),
+                                            [](const auto &p) { return !p.cyclic; });
+#ifdef MOTION_CUDA
+    if (gpu) {
+      auto &d = *gpu;
+      const auto input = override_mask ? upload(0) : d.allocate(pixels*4);
+      const auto open = mixed ? d.allocate(pixels*4) : 0;
+      if (!override_mask &&
+          !motion::gpu::raster(d, paths, w, h, width ? width : 6, width ? 0 : input,
+                               width ? input : open, !width))
+        return error("Path too complex or coordinates out of range");
+      motion::gpu::relief(d, w, h, input, open, (rgba || side) ? depth : 0,
+                          std::remainder(angle, 360.), (rgba || shade) ? bevel : 0,
+                          std::remainder(double(*read(6)), 360.), read(1),
+                          planes[1].shape == Single, color(2), rgba, side, shade);
+      return Ok;
+    }
+#endif
     std::unique_ptr<float[]> coverage(new float[pixels]), extra, values;
     if (!side) { extra.reset(new float[pixels]); side = extra.get(); }
     if (!shade) { values.reset(new float[pixels]); shade = values.get(); }
@@ -278,13 +363,6 @@ struct Batch {
     // coverage. relief copies coverage to its own face plane before touching side.
     const float *mask = read(0);
     if (!override_mask) {
-      const double width = *read(9);
-      if (width < 0) return error("Stroke width must be nonnegative");
-      std::vector<motion::Contour> paths;
-      if (!read_curve(13, paths)) return error("Path too complex or coordinates out of range");
-      // Width zero fills closed contours and draws only the open ones at 6 px.
-      const bool mixed = !width && std::any_of(paths.begin(), paths.end(),
-                                              [](const auto &p) { return !p.cyclic; });
       if (!motion::raster(paths, w, h, width ? width : 6, width ? nullptr : side,
                           width ? side : mixed ? coverage.get() : nullptr, !width))
         return error("Path too complex or coordinates out of range");
@@ -326,17 +404,35 @@ struct Batch {
     if (*read(1) < 0 || *read(1) > 256 || *read(6) <= 0) return error(invalid);
     const float *src = read(0);
     float *dst = write(11);
-    std::fill_n(dst, 4*pixels, 0.f);
+
     const int count = int(std::ceil(*read(1)));
     const double px = (w-1)*.5+*read(7), py = (h-1)*.5+*read(8);
     // Restrict resampling to the transformed nonzero bounds, including a filter border.
     int x0 = w, y0 = h, x1 = -1, y1 = -1;
-    for (int y = 0; y < h; ++y) {
-      for (int x = 0; x < w; ++x) {
-        const float *v = src+4*(size_t(y)*w+x);
-        if (!(v[0] || v[1] || v[2] || v[3])) continue;
-        x0 = std::min(x0,x); y0 = std::min(y0,y);
-        x1 = std::max(x1,x); y1 = std::max(y1,y);
+#ifdef MOTION_CUDA
+    CUdeviceptr source = 0, result = 0;
+    if (gpu) {
+      source = upload(0);
+      result = gpu->allocate(pixels*16);
+      gpu->zero(result, pixels*16);
+      int bounds[] = {x0, y0, x1, y1};
+      const auto box = gpu->upload(bounds, sizeof(bounds));
+      gpu->pixels("bounds", pixels, w, h, source, box);
+      gpu->get(bounds, box, sizeof(bounds));
+      x0 = bounds[0]; y0 = bounds[1]; x1 = bounds[2]; y1 = bounds[3];
+      if (x1 < 0) gpu->get(dst, result, pixels*16);
+    }
+    else
+#endif
+    {
+      std::fill_n(dst, 4*pixels, 0.f);
+      for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+          const float *v = src+4*(size_t(y)*w+x);
+          if (!(v[0] || v[1] || v[2] || v[3])) continue;
+          x0 = std::min(x0,x); y0 = std::min(y0,y);
+          x1 = std::max(x1,x); y1 = std::max(y1,y);
+        }
       }
     }
     if (x1 < 0) return Ok;
@@ -361,6 +457,13 @@ struct Batch {
       remaining -= cost;
       const float f = count == 1 ? 0 : float(i)/(count-1);
       const float opacity = ((1-f)*unit(*read(9))+f*unit(*read(10))) * unit(*read(1)-i);
+#ifdef MOTION_CUDA
+      if (gpu) {
+        const motion::Copy copy{px, py, tx, ty, c, s, scale, l, b, r-l, t-b, opacity};
+        gpu->pixels("repeat_image", cost, w, h, copy, source, result);
+        continue;
+      }
+#endif
       for (int y = b; y < t; ++y) for (int x = l; x < r; ++x) {
         const double u = px+((x-tx)*c+(y-ty)*s)/scale, v = py+((y-ty)*c-(x-tx)*s)/scale;
         if (u <= -1 || v <= -1 || u >= w || v >= h) continue;
@@ -375,12 +478,30 @@ struct Batch {
         for (int ch = 0; ch < 4; ++ch) pixel[ch] = color[ch]+pixel[ch]*(1-unit(color[3]));
       }
     }
+#ifdef MOTION_CUDA
+    if (gpu) gpu->get(dst, result, pixels*16);
+#endif
     return Ok;
   }
 
   uint32_t combine()
   {
     if (const auto s = open(masks, 2)) return s;
+#ifdef MOTION_CUDA
+    if (gpu) {
+      const auto mask = [&](int index) -> CUdeviceptr {
+        return write(index) ? gpu->allocate(pixels*4) : 0;
+      };
+      const auto a = mask(2), b = mask(3), c = mask(4), d = mask(5);
+      gpu->pixels("combine", pixels, int(pixels), upload(0), upload(1),
+                  planes[0].shape == Single, planes[1].shape == Single, a, b, c, d);
+      gpu->get(write(2), a, pixels*4);
+      gpu->get(write(3), b, pixels*4);
+      gpu->get(write(4), c, pixels*4);
+      gpu->get(write(5), d, pixels*4);
+      return Ok;
+    }
+#endif
     float *u = write(2), *s = write(3), *m = write(4), *d = write(5);
     for (size_t i = 0; i < pixels; ++i) {
       float x = unit(read(0)[planes[0].shape == Single ? 0 : i]);
@@ -398,9 +519,19 @@ struct Batch {
       CloseHandle(reinterpret_cast<HANDLE>(task.release_event));
       return Unsupported;
     }
-    if (task.header.opcode != SocketBatch || w < 1 || h < 1 || w > 32768 || h > 32768 ||
+    if ((task.header.opcode != SocketBatch && task.header.opcode != SocketBatchGPU) ||
+        w < 1 || h < 1 || w > 32768 || h > 32768 ||
         pixels != uint64_t(w)*h || task.source_size || task.session || task.tick || task.triangles)
       return Unsupported;
+    if (task.header.opcode == SocketBatchGPU) {
+#ifdef MOTION_CUDA
+      static motion::gpu::Device device;
+      device.begin();
+      gpu = &device;
+#else
+      return Unsupported;
+#endif
+    }
     if (same(task.effect,"path")) return draw(false);
     if (same(task.effect,"path_fx")) return draw(true);
     if (same(task.effect,"repeater")) return repeat();
@@ -417,7 +548,29 @@ struct Batch {
 static uint32_t run(const Task &task, Reply &r)
 {
   Batch batch(task, r);
-  const auto status = batch.dispatch();
+  uint32_t status;
+  try {
+    status = batch.dispatch();
+#ifdef MOTION_CUDA
+    if (batch.gpu && status == Ok) {
+      batch.gpu->finish();
+      r.compilations = 1; // A single worker-local PTX module.
+    }
+#endif
+  }
+#ifdef MOTION_CUDA
+  catch (const motion::gpu::Failure &failure) {
+    if (failure.status == ComputationFailed)
+      sprintf_s(r.diagnostic, "CUDA execution failed (%d)", failure.code);
+    status = failure.status;
+  }
+#endif
+  catch (const std::bad_alloc &) {
+    status = CpuOom;
+  }
+  catch (...) {
+    status = ComputationFailed;
+  }
   if (status != Ok) {
     r.bytes = 0;
     return status;

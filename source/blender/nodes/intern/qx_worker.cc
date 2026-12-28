@@ -272,6 +272,9 @@ struct Package {
   std::atomic<uint64_t> epoch{1}, live_bytes{0};
   std::atomic<bool> retired{false};
   std::timed_mutex lane;
+  /* Guarded by lane. Only a validated, explicit package-wide capability miss
+   * with a successful equivalent CPU retry may set this for this registration. */
+  bool optional_gpu_unavailable = false;
   /* Session identity is never taken from serialized node properties. */
   Preview preview;
   int object = 0, modifier = 0;
@@ -1586,6 +1589,8 @@ static bool copy_finite(float *dst, const float *src, const size_t count)
   return true;
 }
 
+enum class DeviceRetry { None, CPU, NoGPU };
+
 /* Caller owns the package lane. A failed attempt retires its process and both mappings
  * before the next one may start. Only an explicit error from the GPU batch is retryable. */
 static std::string attempt(const Module &p,
@@ -1596,7 +1601,7 @@ static std::string attempt(const Module &p,
                            const Clock::time_point end,
                            const bool gpu,
                            const std::string &fallback,
-                           bool &retryable)
+                           DeviceRetry &retry)
 {
   auto fail = [&](std::string reason) {
     p->child.reset();
@@ -1933,7 +1938,13 @@ static std::string attempt(const Module &p,
           return fail("OUTPUT_OVERRUN");
         }
       }
-      retryable = true;
+      /* A plain Unsupported can be specific to one input. Never cache it,
+       * a transient OOM, or any unvalidated diagnostic. */
+      constexpr char unavailable[] = "GPU_UNAVAILABLE";
+      retry = (reply.status == Unsupported &&
+               memcmp(reply.diagnostic, unavailable, sizeof(unavailable)) == 0) ?
+                  DeviceRetry::NoGPU :
+                  DeviceRetry::CPU;
     }
     return fail(err);
   }
@@ -2097,10 +2108,13 @@ std::string run(const Module &p, const Batch &b, Reservation &lease, Candidate &
   if (Clock::now() >= end) {
     return "QUEUE_TIMEOUT";
   }
-  bool retryable = false;
+  DeviceRetry retry = DeviceRetry::None;
+  if (b.compute == Compute::PreferGPU && p->optional_gpu_unavailable) {
+    return attempt(p, b, lease, out, epoch, end, false, "GPU_UNAVAILABLE", retry);
+  }
   const std::string error = attempt(
-      p, b, lease, out, epoch, end, b.compute != Compute::CPU, {}, retryable);
-  if (b.compute != Compute::PreferGPU || !retryable) {
+      p, b, lease, out, epoch, end, b.compute != Compute::CPU, {}, retry);
+  if (b.compute != Compute::PreferGPU || retry == DeviceRetry::None) {
     return error;
   }
   /* Never extend the original deadline or capture a new cancellation token on retry. */
@@ -2111,7 +2125,13 @@ std::string run(const Module &p, const Batch &b, Reservation &lease, Candidate &
     return "TIMEOUT";
   }
   out.data.reset();
-  return attempt(p, b, lease, out, epoch, end, false, error, retryable);
+  const bool unavailable = retry == DeviceRetry::NoGPU;
+  const std::string result = attempt(
+      p, b, lease, out, epoch, end, false, unavailable ? "GPU_UNAVAILABLE" : error, retry);
+  if (result.empty() && unavailable) {
+    p->optional_gpu_unavailable = true;
+  }
+  return result;
 #endif
 }
 

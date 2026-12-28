@@ -341,6 +341,8 @@ ColorBatch 为操作码 3，ColorBatchGPU 为 4。请求中 Header.reserved 是�
 
 尝试回退前先核对操作码、请求、代次、包键、状态、尾部哨兵。允许回退的 GPU 错误回复必须将 offset、bytes、count、stride、format、access 清零。只允许当次 GPU 执行失败，握手失败不可回退。关闭本包 Worker 后从原始输入建立全新映射与进程，沿用可选总截止时间和取消代次。取消后不得发布。status 的 backend 为最近请求的设备，fallback 记录触发 CPU 重试的原因，gpu_staging 只记录宿主纹理传输。声明等价性需要包作者提供测试，宿主无法从协议推断算法是否等价。
 
+Worker 可在首次 GPU 请求初始化设备。若确认**整个包**在当前启用期内均无可用 GPU 后端，可在返回 `Unsupported` 时将 `diagnostic` 设为精确的 `GPU_UNAVAILABLE` 并以 NUL 结束。仅对 `prefer_gpu`，宿主在完成上述校验且新进程的 CPU 重试成功后，记住该包的结果。同一注册内后续 `prefer_gpu` 请求直接派发 CPU，状态为 `backend=CPU`、`fallback=GPU_UNAVAILABLE`。停用再启用会重新探测。只声明 `gpu` 的效果仍严格使用 GPU。显存不足、暂时忙碌、单一算法或输入限制不得发此标记。普通 `Unsupported` 和 `GpuOom` 仍逐次处理。该可选提示不改变 Wire 布局，未识别提示的宿主只对本批重试。
+
 ## Layers 模板
 
 注册入口检查 `"layers" in bpy.qcycles_nodes.TEMPLATES`。保留 Image、Factor、X、Y 的标识与顺序，停用 X/Y，追加 Overlay、Mask、Value、Vector、Depth。持久化 qx_layers 标志，在缺包时保留链接与默认值。不得与 qx_translate 混用。模板与已保存标志不符时停止。模板仅支持一个颜色输出。

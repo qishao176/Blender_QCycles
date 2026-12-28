@@ -45,7 +45,7 @@
    "submenu": [
     "Bind Existing"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "gizmo": {
     "type": "curve_2d",
@@ -77,7 +77,7 @@
    "submenu": [
     "Paint"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -100,7 +100,7 @@
    "submenu": [
     "Paint"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -123,7 +123,7 @@
    "submenu": [
     "Paint"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -150,7 +150,7 @@
    "submenu": [
     "Paint"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -177,7 +177,7 @@
    "submenu": [
     "Masks"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -198,7 +198,7 @@
    "id": "vector_curve",
    "label": "Vector Curve",
    "description": "默认使用闭合椭圆。闭合路径宽度为零时使用填充。可接入外部遮罩覆盖轮廓，切向控制挤出方向",
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -236,7 +236,7 @@
    "submenu": [
     "Bind Existing"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "gizmo": {
     "type": "curve_2d",
@@ -284,7 +284,7 @@
    "submenu": [
     "Motion"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -314,7 +314,7 @@
    "submenu": [
     "Paint"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,
@@ -341,7 +341,7 @@
    "submenu": [
     "Paint"
    ],
-   "compute": "cpu",
+   "compute": "prefer_gpu",
    "gpu_compositor": "stage",
    "schema": {
     "version": 1,

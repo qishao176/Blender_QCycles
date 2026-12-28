@@ -1,18 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 
+#include "shared.hh"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace motion {
-
-struct Point {
-  double x, y;
-};
 
 struct Knot {
   Point left, co, right;
@@ -73,60 +71,6 @@ struct Row {
   }
 };
 
-struct Span {
-  double l, r;
-};
-
-struct Edge {
-  Point a, b;
-  double ra, rb;
-  int first, limit;
-  bool closed;
-  Point normals[2]{};
-
-  /* A linear radius sweep is the convex hull of two disks. Its straight
-   * boundaries are their two external tangents, unless one contains the other. */
-  void tangents()
-  {
-    const double dx = b.x - a.x, dy = b.y - a.y;
-    const double len = std::hypot(dx, dy);
-    if (len <= std::abs(ra - rb)) {
-      return;
-    }
-    const double u = (ra - rb) / len;
-    const double v = std::sqrt(std::max(0.0, 1.0 - u * u));
-    normals[0] = {(dx * u - dy * v) / len, (dy * u + dx * v) / len};
-    normals[1] = {(dx * u + dy * v) / len, (dy * u - dx * v) / len};
-  }
-
-  void capsule(double y, std::vector<Span> &spans) const
-  {
-    Span cut{std::numeric_limits<double>::max(), std::numeric_limits<double>::lowest()};
-    auto disk = [&](Point p, double radius) {
-      const double dy = std::abs(y - p.y);
-      if (dy <= radius) {
-        const double dx = std::sqrt((radius - dy) * (radius + dy));
-        cut.l = std::min(cut.l, p.x - dx);
-        cut.r = std::max(cut.r, p.x + dx);
-      }
-    };
-    disk(a, ra);
-    disk(b, rb);
-    for (const Point n : normals) {
-      const double y0 = a.y + ra * n.y, y1 = b.y + rb * n.y;
-      if (y0 != y1 && y >= std::min(y0, y1) && y <= std::max(y0, y1)) {
-        const double t = (y - y0) / (y1 - y0);
-        const double x = a.x + t * (b.x - a.x) + n.x * (ra + t * (rb - ra));
-        cut.l = std::min(cut.l, x);
-        cut.r = std::max(cut.r, x);
-      }
-    }
-    if (cut.l < cut.r) {
-      spans.push_back(cut);
-    }
-  }
-};
-
 inline Point midpoint(const Point a, const Point b)
 {
   return {(a.x + b.x) * 0.5, (a.y + b.y) * 0.5};
@@ -173,7 +117,8 @@ struct Path {
         std::min({a.x, b.x, c.x, d.x}) > width + radius ||
         (linear && near_chord(b, a, d) && near_chord(c, a, d)))
     {
-      if (d.y < a.y) {
+      const int winding = d.y < a.y ? -1 : 1;
+      if (winding < 0) {
         std::swap(a, d);
         std::swap(ra, rb);
       }
@@ -186,7 +131,7 @@ struct Path {
         return false;
       }
       remaining -= uint64_t(limit - first);
-      edges.push_back({a, d, ra, rb, first, limit, closed});
+      edges.push_back({a, d, ra, rb, first, limit, closed, winding});
       if (radius) {
         edges.back().tangents();
       }
@@ -205,34 +150,14 @@ struct Path {
 
 }  // namespace scan
 
-/* Tight float masks, origin at the bottom left edge of the image. The caller
- * owns the two distinct outputs, either of which may be null. Scratch allocation
- * failures propagate to the Worker boundary. A failed request is not published. */
-inline bool raster(const std::vector<Contour> &contours,
-                   int width,
-                   int height,
-                   double stroke_width,
-                   float *fill,
-                   float *stroke,
-                   bool open_only = false)
+/* CPU and CUDA share exactly the same curve tessellation and complexity limits. */
+inline bool flatten_contours(const std::vector<Contour> &contours,
+                             scan::Path &path, double stroke_width,
+                             bool paint, bool stroke, bool open_only)
 {
-  if (width <= 0 || height <= 0 ||
-      size_t(width) > std::numeric_limits<size_t>::max() / sizeof(float) / size_t(height) ||
-      !std::isfinite(stroke_width) || stroke_width < 0 || stroke_width > 0x1p42 ||
-      (fill && fill == stroke))
-  {
+  if (!std::isfinite(stroke_width) || stroke_width < 0 || stroke_width > 0x1p42)
     return false;
-  }
-  const size_t pixels = size_t(width) * size_t(height);
-  if (fill) {
-    std::fill_n(fill, pixels, 0.0f);
-  }
-  if (stroke) {
-    std::fill_n(stroke, pixels, 0.0f);
-  }
-  const bool paint = fill != nullptr;
   const double radius = stroke ? stroke_width * 0.5 : 0;
-  scan::Path path{width, height};
   for (const Contour &contour : contours) {
     const auto &knots = contour.knots;
     if (knots.size() < 2) {
@@ -262,12 +187,47 @@ inline bool raster(const std::vector<Contour> &contours,
     }
   }
 
+  return true;
+}
+
+/* Tight float masks, origin at the bottom left edge of the image. The caller
+ * owns the two distinct outputs, either of which may be null. Scratch allocation
+ * failures propagate to the Worker boundary. A failed request is not published. */
+inline bool raster(const std::vector<Contour> &contours,
+                   int width,
+                   int height,
+                   double stroke_width,
+                   float *fill,
+                   float *stroke,
+                   bool open_only = false,
+                   bool nonzero = false)
+{
+  if (width <= 0 || height <= 0 ||
+      size_t(width) > std::numeric_limits<size_t>::max() / sizeof(float) / size_t(height) ||
+      !std::isfinite(stroke_width) || stroke_width < 0 || stroke_width > 0x1p42 ||
+      (fill && fill == stroke))
+  {
+    return false;
+  }
+  const size_t pixels = size_t(width) * size_t(height);
+  if (fill) {
+    std::fill_n(fill, pixels, 0.0f);
+  }
+  if (stroke) {
+    std::fill_n(stroke, pixels, 0.0f);
+  }
+  const bool paint = fill != nullptr;
+  scan::Path path{width, height};
+  if (!flatten_contours(contours, path, stroke_width, paint, stroke != nullptr, open_only))
+    return false;
+  const double radius = stroke ? stroke_width * 0.5 : 0;
   auto &edges = path.edges;
   std::sort(edges.begin(), edges.end(), [](const scan::Edge &a, const scan::Edge &b) {
     return a.first < b.first;
   });
   std::vector<const scan::Edge *> active;
   std::vector<double> crossings;
+  std::vector<std::pair<double, int>> directed;
   std::vector<scan::Span> spans;
   scan::Row inside(width, paint), outline(width, radius > 0.0);
   size_t next = 0;
@@ -287,15 +247,36 @@ inline bool raster(const std::vector<Contour> &contours,
     for (int k = 0; k < scan::samples; ++k) {
       const double y = row + (k + 0.5) / scan::samples;
       crossings.clear();
+      directed.clear();
       spans.clear();
       for (const scan::Edge *e : active) {
         if (paint && e->closed && y >= e->a.y && y < e->b.y) {
           const double t = (y - e->a.y) / (e->b.y - e->a.y);
-          crossings.push_back(e->a.x + t * (e->b.x - e->a.x));
+          const double x = e->a.x + t * (e->b.x - e->a.x);
+          if (nonzero) {
+            directed.emplace_back(x, e->winding);
+          }
+          else {
+            crossings.push_back(x);
+          }
         }
         if (e->ra || e->rb) {
-          e->capsule(y, spans);
+          scan::Span span;
+          if (e->capsule(y, span)) spans.push_back(span);
         }
+      }
+      // The pieces of an expanded stroke have consistent orientation. Count
+      // crossings so overlapping segments and joins behave like a geometric union.
+      if (!directed.empty()) {
+        std::sort(directed.begin(), directed.end());
+        double start = 0;
+        int level = 0;
+        for (const auto &[x, step] : directed) {
+          if (level == 0) start = x;
+          level += step;
+          if (level == 0) inside.add(start, x);
+        }
+        if (level != 0) return false;
       }
       if (!crossings.empty()) {
         if (crossings.size() % 2) {

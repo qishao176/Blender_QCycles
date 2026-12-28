@@ -269,8 +269,15 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             else:
                 op = box.operator("node.motion_shape", text="连接画布", icon='ADD')
                 op.kind, op.complete, op.vector = "path", True, bool(vector)
-        if not binding or not pen.sketching(binding):
+        if not pen.sketching(binding):
             motion.tools(layout, tree)
+            if tree.nodes.active and tree.nodes.active.get("qx_package") == KEY:
+                status = bpy.qcycles_nodes.status(KEY)
+                if status["requests"]:
+                    backend = "CUDA" if status["backend"] == "GPU" else "CPU"
+                    if status["fallback"]:
+                        backend += " · " + ("显存不足" if status["fallback"] == "GPU_OOM" else "设备不支持")
+                    layout.label(text="本包最近请求 · " + backend, icon='INFO')
         if binding and binding.select and usable(binding.curve):
             pen.panel(layout, context, binding)
             if pen.sketching(binding):
