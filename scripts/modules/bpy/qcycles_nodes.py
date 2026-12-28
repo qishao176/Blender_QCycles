@@ -675,9 +675,10 @@ def new_curve(node, scene=None):
     """Populate a fresh native ID on explicit creation only. Never run on load or evaluation."""
     import bpy
     key, effect = node.get("qx_package"), node.get("qx_effect")
+    spec = next((n for p in _modules.values() if p["key"] == key for n in p["nodes"]
+                 if n["id"] == effect and _curve_gizmo(n)), None)
     _check(is_trusted() and node.bl_idname == "CompositorNodeQXExternal" and node.id_data.is_editable
-           and any(n["id"] == effect and _curve_gizmo(n)
-                   for p in _modules.values() if p["key"] == key for n in p["nodes"]),
+           and spec is not None,
            "unavailable curve node")
     curve = bpy.data.curves.new(node.name, 'CURVE')
     try:
@@ -691,8 +692,9 @@ def new_curve(node, scene=None):
             for pt, x in zip(spline.bezier_points, (-100, 100)):
                 pt.co = x, 0, 0
                 pt.handle_left_type = pt.handle_right_type = 'VECTOR'
-        _check(curve.dimensions == '2D' and len(curve.splines) == 1
-               and curve.splines[0].type == 'BEZIER' and len(curve.splines[0].bezier_points) >= 2,
+        _check(curve.dimensions == '2D' and len(curve.splines) > 0
+               and (spec["gizmo"].get("splines") or len(curve.splines) == 1)
+               and all(s.type == 'BEZIER' and len(s.bezier_points) >= 2 for s in curve.splines),
                "invalid default curve")
         node.curve = curve
     except BaseException:

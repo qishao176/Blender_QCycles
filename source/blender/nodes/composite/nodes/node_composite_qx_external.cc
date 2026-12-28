@@ -116,7 +116,9 @@ static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
     ui::Layout &row = layout.row(true);
     template_id(&row, C, ptr, "curve", nullptr, nullptr, nullptr);
     if (package) {
-      row.prop(ptr, "show_curve_gizmo", ui::ITEM_R_TOGGLE, "", ICON_GIZMO);
+      if (!effect->curve_splines || qx::bezier_2d(node.id)) {
+        row.prop(ptr, "show_curve_gizmo", ui::ITEM_R_TOGGLE, "", ICON_GIZMO);
+      }
       layout.op("node.new_bezier_path", IFACE_("New"), ICON_ADD);
     }
   }
