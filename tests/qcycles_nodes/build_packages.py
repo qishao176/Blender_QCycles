@@ -25,6 +25,8 @@ def register():
         raise RuntimeError("UNSUPPORTED_HOST: private bundle resources unavailable")
     if NEEDS_SCHEMA and "socket_schema_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: socket schema unavailable")
+    if NEEDS_UI and "socket_ui_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: socket UI unavailable")
     if NEEDS_POLICY and "resource_policy_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: staging policy unavailable")
     if NEEDS_HELPERS and "worker_children_v1" not in getattr(api, "FEATURES", ()):
@@ -104,13 +106,16 @@ def schema_nodes(private=False, faults=False):
         return nodes
 
     geometry = spec("blend_points",
-                    [port("strength", default=0.5), port("base", "Geometry"), port("target", "Geometry"),
-                     port("weight", shape="FIELD", default=1), port("delta", "Vector", default=[0, 0, 1])],
+                    [port("strength", default=0.5, subtype="FACTOR"), port("base", "Geometry"), port("target", "Geometry"),
+                     port("weight", shape="FIELD", default=1, soft_min=0, soft_max=1, subtype="FACTOR"),
+                     port("delta", "Vector", default=[0, 0, 1], soft_min=-2, soft_max=2, subtype="XYZ")],
                     [port("amount"), port("moved", "Geometry", mute="base", **{"from": "base"})])
     image = spec("blend_planes",
-                 [port("strength", default=0.5), port("foreground", "Color", "DYNAMIC"),
-                  port("mask", shape="DYNAMIC", default=1), port("background", "Color", "DYNAMIC"),
-                  port("motion", "Vector", "DYNAMIC"), port("horizontal"), port("vertical")],
+                 [port("strength", default=0.5, subtype="FACTOR"), port("foreground", "Color", "DYNAMIC"),
+                  port("mask", shape="DYNAMIC", default=1, subtype="FACTOR"),
+                  port("background", "Color", "DYNAMIC"),
+                  port("motion", "Vector", "DYNAMIC", subtype="PIXEL", soft_min=-64, soft_max=64),
+                  port("horizontal", soft_min=-100, soft_max=100), port("vertical")],
                  [port("weight", shape="DYNAMIC"), port("mix", "Color", "DYNAMIC", mute="foreground"),
                   port("flow", "Vector", "DYNAMIC")], True,
                  gizmo=dict(type="translate", image="foreground", x="horizontal", y="vertical"))
@@ -118,7 +123,7 @@ def schema_nodes(private=False, faults=False):
                                       port("amount", shape="DYNAMIC"), port("flow", "Vector", "DYNAMIC")],
                    [port("combined", "Color", "DYNAMIC", mute="rgba")], True)
     scalar = spec("double", [port("number")], [port("result", mute="number")])
-    offset = spec("offset", [port("mesh", "Geometry"), port("offset", "Vector")],
+    offset = spec("offset", [port("mesh", "Geometry"), port("offset", "Vector", subtype="TRANSLATION", soft_min=-10, soft_max=10)],
                   [port("moved", "Geometry", mute="mesh", **{"from": "mesh"})])
     return [geometry, image, combine, offset, scalar]
 
@@ -253,6 +258,7 @@ platforms = ["windows-x64"]
         init = init.replace("NEEDS_DESCRIPTION", str(any("description" in n for n in spec["nodes"])))
         init = init.replace("NEEDS_POLICY", str(spec["budget_mb"] > 512))
         init = init.replace("NEEDS_SCHEMA", str(ident.startswith(("qx_schema", "qx_private", "qx_preview"))))
+        init = init.replace("NEEDS_UI", str(ident.startswith(("qx_schema", "qx_preview"))))
         init = init.replace("NEEDS_PREVIEW", str(ident == "qx_preview"))
         init = init.replace("NEEDS_PRIVATE", str(ident.startswith("qx_private")))
         init = init.replace("NEEDS_TIMEOUT", str(not spec.get("timeout_ms")))

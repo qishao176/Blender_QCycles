@@ -345,6 +345,20 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 3. 声明顺序变动时同步更改 Worker 的表校验。若要新增参数，按它的原生类型提供输入、默认值、稳定 ID 和实际字节数。不要自行从 .blend 解析参数。程序使用 `node.source` 绑定真正的 Text。自定义私有缓存使用独立版本及输入指纹，避免同包两个实例共享可变状态。
 4. 从干净目录构建、检查 ZIP 白名单，先在用户仓库测试再分发。更新时停止预览、渲染和烘焙，保留旧 ZIP 和工程副本，再拖入新 ZIP 确认替换。遵守[工程身份规则](qcycles_external_node_sdk_contract.md#安装版本与工程身份)。禁用只停止使用，卸载移除安装。包外缓存和共享库须另行说明，禁止将用户资源作为卸载清理目标。
 
+### 给原生输入设置软范围
+
+在扩展入口的 `required` 里加入 `"socket_ui_v1"`。下列片段分别用于几何点权重、几何偏移和合成遮罩。FIELD 需要同节点的几何输入。为已有输入加提示时保留其原 ID、名称、结构和默认值。
+
+~~~json
+[
+  {"id":"weight","name":"Weight","type":"NodeSocketFloat","structure":"FIELD","default":1,"subtype":"FACTOR"},
+  {"id":"offset","name":"Offset","type":"NodeSocketVector","structure":"SINGLE","subtype":"TRANSLATION","soft_min":-10,"soft_max":10},
+  {"id":"mask","name":"Mask","type":"NodeSocketFloat","structure":"DYNAMIC","default":1,"subtype":"FACTOR"}
+]
+~~~
+
+在几何编辑器拖动权重，通常会停在 0 和 1。手输 1.25 或接入权重为 2 的命名属性，Worker 应收到原值。合成器可用同一方法测试遮罩。若需显示单位，先确认现有参数的存储单位。完整选项见[数值输入界面](qcycles_external_node_sdk_contract.md#数值输入界面)。
+
 ### 多输入和按需输出
 
 以合成遮罩混合为例。以下端口片段替换示例 `gain` 的 `inputs` 和 `outputs`，需要同步实现新的 Worker 分派，不能直接使用上面的三端口 EXE。

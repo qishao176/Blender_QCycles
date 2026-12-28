@@ -2,7 +2,9 @@
 """Native socket schemas, partial demand, ownership, missing extensions and rendering."""
 import os
 import sys
+from pathlib import Path
 
+import _bpy
 import bpy
 
 KEY = "qx_schema@0.1.0"
@@ -13,9 +15,13 @@ def run(device, install, make, coords, directory):
     install("qx_schema")
     package, = api.packages()
     assert package["budget_mb"] == 2048 and not api.status(KEY)["pid"]
+    assert "socket_ui_v1" in api.FEATURES
     from copy import deepcopy
     for edit in ({"type": "NodeSocketInt"}, {"structure": "LIST"}, {"id": "base"},
-                 {"default": float("inf")}, {"type": "Arbitrary"}):
+                 {"default": float("inf")}, {"type": "Arbitrary"}, {"subtype": "XYZ"},
+                 {"soft_min": True}, {"soft_max": None}, {"soft_min": float("nan")},
+                 {"soft_max": 1e40}, {"soft_min": 2, "soft_max": 1},
+                 {"soft_min": 1, "soft_max": 1.000000001}):
         spec = deepcopy(package["nodes"][0])
         spec["schema"]["inputs"][0].update(edit)
         try:
@@ -24,11 +30,38 @@ def run(device, install, make, coords, directory):
             continue
         raise AssertionError(edit)
 
+    for side, index, subtype in (("inputs", 1, "FACTOR"), ("inputs", 4, "ANGLE"),
+                                 ("outputs", 0, "FACTOR")):
+        spec = deepcopy(package["nodes"][0])
+        spec["schema"][side][index]["subtype"] = subtype
+        try:
+            api._schema(spec)
+        except ValueError:
+            continue
+        raise AssertionError((side, index, subtype))
+    legacy = deepcopy(package["nodes"][0])
+    for port in legacy["schema"]["inputs"]:
+        for field in ("subtype", "soft_min", "soft_max"):
+            port.pop(field, None)
+    # Check the registration boundary independently of JSON validation.
+    worker = str(Path(sys.modules["bl_ext.user_default.qx_schema"].__file__).with_name("worker.exe"))
+    signature = api._schema(legacy)[1]
+    for hint in ("u 1 FACTOR 0 1", "u 0 XYZ 0 1", "u 5 NONE 0 1", "u 0 NONE 1 0",
+                 "u 0 NONE nan 1", "u 0 NONE - inf", "u 0 NONE 0 1\nu 0 NONE 0 1"):
+        args = [("invalid", 8, 0, False, False, signature + hint + "\n")]
+        assert not _bpy._qx_install("invalid@0.1.0", worker, "", args, 100, 1), hint
     ob, geo, inp, out = make()
     mix = api.new(geo, KEY, "blend_points")
     assert [s.identifier for s in mix.inputs] == ["strength", "base", "target", "weight", "delta"]
     assert [s.identifier for s in mix.outputs] == ["amount", "moved"]
+    assert mix["qx_schema"] == signature
+    assert mix.inputs[0].bl_idname == mix.inputs[3].bl_idname == "NodeSocketFloatFactor"
+    assert mix.inputs[4].bl_idname == "NodeSocketVectorXYZ"
     assert tuple(mix.inputs[4].default_value) == (0, 0, 1)
+    mix.inputs[0].default_value = 1.25
+    assert mix.inputs[0].default_value == 1.25
+    mix.inputs[0].default_value = 0.5
+    # The connected weight below is 2. It must pass through the [0, 1] UI range unchanged.
     target = geo.nodes.new("GeometryNodeSetPosition")
     target.inputs["Offset"].default_value = (4, 0, 0)
     attr = geo.nodes.new("GeometryNodeInputNamedAttribute")
@@ -110,6 +143,9 @@ def run(device, install, make, coords, directory):
     output = tree.nodes.new("NodeGroupOutput").inputs[0]
     node = api.new(tree, KEY, "blend_planes")
     assert [s.identifier for s in node.outputs] == ["weight", "mix", "flow"]
+    assert node.inputs[0].bl_idname == node.inputs[2].bl_idname == "NodeSocketFloatFactor"
+    assert node.inputs[4].bl_idname == "NodeSocketVectorPixel"
+    assert node.inputs[5].bl_idname == node.inputs[6].bl_idname == "NodeSocketFloatPixel"
     node.inputs[1].default_value = (1, 0, 0, 1)
     node.inputs[3].default_value = (0, 1, 0, 1)
     node.inputs[4].default_value = (0.25, 1, 0)
@@ -225,6 +261,9 @@ def run(device, install, make, coords, directory):
     assert all(s.is_linked for s in mix.outputs) and all(s.is_linked for s in node.outputs)
     assert node.inputs[5].default_value == 0.125 and node["qx_schema"] == saved
     assert bpy.ops.preferences.addon_enable(module=owner) == {"FINISHED"}
+    api._invalidate()  # Run the deferred refresh explicitly in background mode.
+    assert mix.inputs[3].bl_idname == node.inputs[2].bl_idname == "NodeSocketFloatFactor"
+    assert mix.inputs[3].is_linked and node.inputs[5].default_value == 0.125
     bpy.context.scene.frame_set(1)
     assert coords(bpy.data.objects[names[3]]) == (3, 2, 3)
     print("QX schema missing package PASS", flush=True)
