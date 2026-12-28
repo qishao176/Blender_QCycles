@@ -126,6 +126,9 @@ enum : uint32_t { Single = 0, ImagePlane = 1, MeshVertices = 2 };
 /* curve_2d_v1 appends a read-only "$curve" Vec3 plane. Each anchor contributes
  * three vectors in native order: left handle, anchor, right handle. */
 enum : uint32_t { BezierOpen = 3, BezierCyclic = 4 };
+/* curve_splines_v1 uses BezierSplines for $curve and adds read-only Scalar planes:
+ * $splines (signed anchor counts, negative for cyclic) and $radius (one per anchor). */
+enum : uint32_t { BezierSplines = 9, SplineSizes = 10, BezierRadii = 11 };
 /* preview_mesh_inputs_v1: secondary triangle meshes have independent vertex counts.
  * Each has a matching read-only int32[3] plane after the declared sockets, in input
  * order, with the same id. Both planes have access=offset=count=0 when absent.

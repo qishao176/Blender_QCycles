@@ -16,7 +16,7 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
                       "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1", "gizmo_interaction_v1",
-                      "menu_group_v1", "curve_defaults_v1"})
+                      "menu_group_v1", "curve_defaults_v1", "curve_splines_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _menu_groups = {}
@@ -191,6 +191,13 @@ def _socket_ui(port, index):
     return f"u {index} {unit} " + " ".join("-" if v is None else format(v, ".9g") for v in bounds)
 
 
+def _curve_gizmo(node):
+    gizmo = node.get("gizmo")
+    return gizmo == {"type": "curve_2d"} or (
+        isinstance(gizmo, dict) and gizmo.keys() == {"type", "splines"}
+        and gizmo["type"] == "curve_2d" and gizmo["splines"] is True)
+
+
 def _schema(node, *, registration=False):
     import math
     s = node["schema"]
@@ -255,9 +262,10 @@ def _schema(node, *, registration=False):
             lines.append(f"{side[0]} {ident} {typ} {shape} {source} {mute} {defaults} {name}")
     if any(p["structure"] == "FIELD" for p in s["inputs"]):
         _check("NodeSocketGeometry" in inputs.values(), "FIELD requires a mesh input")
-    if node.get("gizmo") == {"type": "curve_2d"}:
+    if _curve_gizmo(node):
         _check(comp, "UNSUPPORTED_GIZMO")
-        lines[0] = "1B"
+        # Only the installed worker declares its input layout. Never trust the saved tree.
+        lines[0] = "1M" if registration and node["gizmo"].get("splines") else "1B"
     elif node.get("gizmo", "none") != "none":
         gizmo = node["gizmo"]
         _check(comp and isinstance(gizmo, dict) and gizmo.keys() == {"type", "image", "x", "y"}
@@ -454,7 +462,7 @@ def register_node_module(owner, filename, *, menu_groups=None, curve_factories=N
         _check(isinstance(menu_groups, dict) and set(menu_groups) <= effects.keys()
                and all(callable(factory) for factory in menu_groups.values()), "menu group factories")
     if curve_factories is not None:
-        allowed = {n["id"] for n in data["nodes"] if n.get("gizmo") == {"type": "curve_2d"}}
+        allowed = {n["id"] for n in data["nodes"] if _curve_gizmo(n)}
         _check(isinstance(curve_factories, dict) and set(curve_factories) <= allowed
                and all(callable(fn) for fn in curve_factories.values()), "curve factories")
     key = ident + "@" + data["version"]
@@ -668,7 +676,7 @@ def new_curve(node, scene=None):
     import bpy
     key, effect = node.get("qx_package"), node.get("qx_effect")
     _check(is_trusted() and node.bl_idname == "CompositorNodeQXExternal" and node.id_data.is_editable
-           and any(n["id"] == effect and n.get("gizmo") == {"type": "curve_2d"}
+           and any(n["id"] == effect and _curve_gizmo(n)
                    for p in _modules.values() if p["key"] == key for n in p["nodes"]),
            "unavailable curve node")
     curve = bpy.data.curves.new(node.name, 'CURVE')
@@ -723,7 +731,7 @@ def new(tree, key, effect, *, scene=None, initialize_curve=True):
         node.name = pgettext_data(spec["label"], "QX." + key + "." + effect)
         node.label = spec["label"]
         node.width = 340 if spec.get("template", "").endswith("_text") else 200
-        if initialize_curve and spec.get("gizmo") == {"type": "curve_2d"}:
+        if initialize_curve and _curve_gizmo(spec):
             new_curve(node, scene)
         tree.update_tag()
         return node

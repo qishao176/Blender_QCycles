@@ -344,7 +344,7 @@ class BezierPathOperation : public NodeOperation {
     const Result &progress = get_input(factor ? "Factor" : "Length");
     float3 position, tangent;
     std::unique_ptr<float[]> positions;
-    const char *error = spline ? qx::bezier_shape_keys(*data, *spline, positions) : nullptr;
+    const char *error = spline ? qx::bezier_shape_keys(*data, spline->pntsu, positions) : nullptr;
     if (error || !spline || !progress.is_single_value() ||
         !std::isfinite(progress.get_single_value<float>()) ||
         !sample_path(*spline,

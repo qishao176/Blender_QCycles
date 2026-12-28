@@ -498,6 +498,10 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
  * Strip them before comparing with a saved node, including nodes created by older hosts. */
 static bool parse_registered_schema(Effect &effect, Package &package)
 {
+  if (effect.compositor && effect.schema.starts_with("1M\n")) {
+    effect.curve_splines = true;
+    effect.schema[1] = 'B';
+  }
   const size_t split = effect.schema.find("\nu ");
   std::string hints;
   if (split != std::string::npos) {
@@ -801,6 +805,10 @@ bool install(std::string key,
     effect.curve_2d = effect.schema.starts_with("1B\n");
     if (effect.curve_2d) {
       effect.layout.push_back({"$curve", Vec3, 0, 1, 12, 0, 0});
+      if (effect.curve_splines) {
+        effect.layout.push_back({"$splines", Scalar, SplineSizes, 1, 4, 0, 0});
+        effect.layout.push_back({"$radius", Scalar, BezierRadii, 1, 4, 0, 0});
+      }
     }
     if (effect.id.empty() || effect.id.size() >= 64) {
       return false;
@@ -1010,27 +1018,43 @@ bool valid_private_link(const bNodeLink &link)
   return !type.empty() && type == resolve(*link.tonode, *link.tosock);
 }
 
+int bezier_point_count(const ID *id, const bool multiple, int &splines)
+{
+  splines = 0;
+  if (!id || id->id_type() != ID_CU_LEGACY || ID_MISSING(id)) {
+    return 0;
+  }
+  const Curve &cu = *id_cast<const Curve *>(id);
+  if (!CU_IS_2D(&cu) || cu.editnurb || (!multiple && !cu.nurb.is_single())) {
+    return 0;
+  }
+  constexpr int limit = std::numeric_limits<int>::max() /
+                        int(KEYELEM_FLOAT_LEN_BEZTRIPLE * sizeof(float));
+  int count = 0;
+  for (const Nurb &nu : cu.nurb) {
+    if (nu.type != CU_BEZIER || nu.pntsv != 1 || nu.pntsu < 2 || !nu.bezt ||
+        nu.pntsu > limit - count || (multiple && nu.pntsu > (1 << 24)) ||
+        MEM_allocN_len(nu.bezt) / sizeof(BezTriple) < size_t(nu.pntsu))
+    {
+      return 0;
+    }
+    count += nu.pntsu;
+    splines++;
+  }
+  return count;
+}
+
 const Nurb *bezier_2d(const ID *id)
 {
-  if (!id || id->id_type() != ID_CU_LEGACY || ID_MISSING(id)) {
-    return nullptr;
-  }
-  const Curve *cu = id_cast<const Curve *>(id);
-  if (!CU_IS_2D(cu) || cu->editnurb || !cu->nurb.is_single()) {
-    return nullptr;
-  }
-  const Nurb *nu = cu->nurb.first();
-  if (nu->type != CU_BEZIER || nu->pntsv != 1 || nu->pntsu < 2 || !nu->bezt ||
-      MEM_allocN_len(nu->bezt) / sizeof(BezTriple) < size_t(nu->pntsu))
-  {
-    return nullptr;
-  }
-  return nu;
+  int splines;
+  return bezier_point_count(id, false, splines) ? id_cast<const Curve *>(id)->nurb.first() :
+                                                nullptr;
 }
 
 const char *bezier_shape_keys(const ID &id,
-                              const Nurb &spline,
-                              std::unique_ptr<float[]> &positions)
+                              const int point_count,
+                              std::unique_ptr<float[]> &positions,
+                              float *radii)
 {
   positions.reset();
   const Curve &curve = *id_cast<const Curve *>(&id);
@@ -1043,7 +1067,7 @@ const char *bezier_shape_keys(const ID &id,
   constexpr int stride = KEYELEM_FLOAT_LEN_BEZTRIPLE;
   if (!key->refkey || key->block.is_empty() ||
       key->elemsize != int(sizeof(float) * KEYELEM_ELEM_SIZE_CURVE) ||
-      spline.pntsu > std::numeric_limits<int>::max() / int(stride * sizeof(float)))
+      point_count > std::numeric_limits<int>::max() / int(stride * sizeof(float)))
   {
     return "Invalid Bezier shape key layout";
   }
@@ -1074,7 +1098,7 @@ const char *bezier_shape_keys(const ID &id,
   Object view{};
   view.type = OB_CURVES_LEGACY;
   view.data = const_cast<ID *>(&id);
-  const size_t floats = size_t(spline.pntsu) * stride;
+  const size_t floats = size_t(point_count) * stride;
   positions.reset(new (std::nothrow) float[floats]);
   if (!positions) {
     return "HOST_CPU_CURVE_OOM";
@@ -1088,13 +1112,16 @@ const char *bezier_shape_keys(const ID &id,
   }
 
   /* Discard tilt, radius and padding in place. Slots can overlap during compaction. */
-  static_assert(stride >= 9);
-  for (int i = 0; i < spline.pntsu; i++) {
+  static_assert(stride >= 11);
+  for (int i = 0; i < point_count; i++) {
     const float *src = positions.get() + i * stride;
     for (int j = 0; j < 9; j++) {
       if (!std::isfinite(src[j])) {
         return "Non-finite Bezier shape key coordinates";
       }
+    }
+    if (radii) {
+      radii[i] = src[10];
     }
     std::memmove(positions.get() + i * 9, src, 9 * sizeof(float));
   }
