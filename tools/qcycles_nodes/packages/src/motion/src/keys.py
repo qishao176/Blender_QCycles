@@ -22,12 +22,14 @@ def frame_keys(c):
         return {}
     check(supported(), '当前宿主未提供合成形态键求值')
     check(keys.get(TAG) == 1 and keys.use_relative and keys.is_editable, '保留外部形态键，请使用原生曲线工具')
+    total = sum(len(s.bezier_points) for s in c.splines)
+    check(len(keys.reference_key.data) == total, '基础形态键与曲线不匹配')
     result = {}
     for k in list(keys.key_blocks)[1:]:
         check(k.name.startswith(PREFIX) and k.relative_key == keys.reference_key and not k.mute,
               '形态键设置已在外部修改')
         f = int(k.name[len(PREFIX):])
-        check(f not in result and len(k.data) == len(c.splines[0].bezier_points), '形态键与曲线不匹配')
+        check(f not in result and len(k.data) == total, '形态键与曲线不匹配')
         result[f] = k
     return result
 
@@ -57,18 +59,64 @@ def read(points):
     return [[getattr(p, attr).copy() for attr in FIELDS] for p in points]
 
 
-def pose(c):
+def active_index(c):
+    active = c.splines.active
+    return next((i for i,s in enumerate(c.splines) if s == active), 0)
+
+
+def span(c, si=None):
+    if si is None:
+        si = active_index(c)
+    start = sum(len(c.splines[j].bezier_points) for j in range(si))
+    return slice(start, start + len(c.splines[si].bezier_points))
+
+
+def all_points(c):
+    return [p for s in c.splines for p in s.bezier_points]
+
+
+def mixed(c):
+    """One native KeyBlock spans all splines in Curve order."""
     if not c.shape_keys:
-        return read(c.splines[0].bezier_points)
+        pts = all_points(c)
+        return read(pts), [(p.radius, p.tilt) for p in pts]
     blocks = frame_keys(c)
-    base = read(c.shape_keys.reference_key.data)
+    basis = c.shape_keys.reference_key.data
+    base = read(basis)
     result = [[v.copy() for v in p] for p in base]
+    meta = [[p.radius, p.tilt] for p in basis]
     for k in blocks.values():
         if k.value:
-            for p, b, d in zip(result, base, read(k.data)):
-                for i in range(3):
-                    p[i] += (d[i]-b[i])*k.value
+            for i, (p, b, d) in enumerate(zip(result, base, k.data)):
+                for j, attr in enumerate(FIELDS):
+                    p[j] += (getattr(d, attr)-b[j])*k.value
+                meta[i][0] += (d.radius-basis[i].radius)*k.value
+                meta[i][1] += (d.tilt-basis[i].tilt)*k.value
+    return result, meta
+
+
+def poses(c):
+    data = mixed(c)[0]
+    result = []
+    start = 0
+    for s in c.splines:
+        end = start + len(s.bezier_points)
+        result.append(data[start:end])
+        start = end
     return result
+
+
+def pose(c, si=None):
+    return mixed(c)[0][span(c, si)]
+
+
+def radius(c, i):
+    j = span(c).start + i
+    if not c.shape_keys:
+        return c.splines[active_index(c)].bezier_points[i].radius
+    blocks = frame_keys(c)
+    base = c.shape_keys.reference_key.data[j].radius
+    return base + sum((k.data[j].radius-base)*k.value for k in blocks.values() if k.value)
 
 
 def put(points, data):
@@ -79,11 +127,11 @@ def put(points, data):
 
 
 def freeze(c):
-    s = c.splines[0]
-    data = read(s.bezier_points)
-    for p in s.bezier_points:
+    pts = all_points(c)
+    data = read(pts)
+    for p in pts:
         p.handle_left_type = p.handle_right_type = 'FREE'
-    put(s.bezier_points, data)
+    put(pts, data)
 
 
 def publish(c, tree):
@@ -93,13 +141,19 @@ def publish(c, tree):
     tree.update_tag()
 
 
-def add_key(obj, frame, data):
+def add_key(obj, frame, data, radius_edit=None):
     check(supported(), '请在带合成形态键支持的 QCycles 中打帧')
     c = obj.data
     blocks = frame_keys(c)
-    if frame in blocks:
-        put(blocks[frame].data, data)
-    else:
+    coords, meta = mixed(c)
+    region = span(c)
+    check(len(data) == region.stop-region.start, '顶点数不匹配')
+    coords[region] = data
+    if radius_edit is not None:
+        i, value = radius_edit
+        j = region.start + i
+        meta[j] = (value, meta[j][1])
+    if frame not in blocks:
         if not c.shape_keys:
             freeze(c)
             obj.shape_key_add(name='Basis', from_mix=False)
@@ -110,7 +164,6 @@ def add_key(obj, frame, data):
             check(not ad.drivers and not ad.nla_tracks and (not ad.action or ad.action.users == 1),
                   '请先解除共享动作、驱动或 NLA')
         block = obj.shape_key_add(name=PREFIX+str(frame), from_mix=False)
-        put(block.data, data)
         blocks[frame] = block
         fs = sorted(blocks)
         j = fs.index(frame)
@@ -129,6 +182,10 @@ def add_key(obj, frame, data):
             fc.update()
         for f,k in blocks.items():
             k.value = float(f == frame)
+    dst = blocks[frame].data
+    put(dst, coords)
+    for p, (r, tilt) in zip(dst, meta):
+        p.radius, p.tilt = r, tilt
     obj.active_shape_key_index = c.shape_keys.key_blocks.find(blocks[frame].name)
     return blocks[frame]
 
@@ -146,46 +203,81 @@ def split(data, seg, t):
 
 def insert(data, seg, t, delta):
     if t is None:
-        p = data[-1][1] + delta
-        data.append([p.copy() for _ in range(3)])
+        # seg == -1 extends the first point backwards.
+        p = data[max(0, seg)][1] + delta
+        data.insert(seg+1, [p.copy() for _ in range(3)])
     else:
-        split(data,seg,t)
-        data[seg+1] = [v+delta for v in data[seg+1]]
+        split(data, seg, t)
 
 
-def mark(c,i):
-    for j,p in enumerate(c.splines[0].bezier_points):
-        p.select_control_point = p.select_left_handle = p.select_right_handle = j == i
+def mark(c, i, si=None):
+    if si is None:
+        si = active_index(c)
+    c.splines.active = c.splines[si]
+    for k,s in enumerate(c.splines):
+        for j,p in enumerate(s.bezier_points):
+            p.select_control_point = p.select_left_handle = p.select_right_handle = k == si and j == i
 
 
 def selected(c):
-    return next((i for i,p in enumerate(c.splines[0].bezier_points) if p.select_control_point),-1)
+    pts = c.splines[active_index(c)].bezier_points
+    return next((i for i,p in enumerate(pts) if p.select_control_point), -1)
 
 
-def resize(ctx,obj,index,change,delete):
-    """Let Blender resize all KeyBlocks and preserve their IDs/action.
-    Recompute every pose explicitly because native subdivide copies Basis to new knots."""
+def resize(ctx, obj, index, change, delete, *, si=None, t=None, append=None, close=False, remove=False):
+    """Use native topology edits to preserve the Key ID, action and all spline offsets."""
     c = obj.data
-    pts = c.splines[0].bezier_points
-    count = len(pts)
-    check(not delete or count > 2, '开放路径至少需要两个顶点')
-    check(not delete or not c.splines[0].use_cyclic_u or count > 3, '闭合曲线至少需要三个顶点')
-    check(0 <= index < count and obj == ctx.view_layer.objects.active and obj.select_get(), '请先选择共享曲线物体')
+    if si is None:
+        si = active_index(c)
+    s = c.splines[si]
+    count = len(s.bezier_points)
+    check(not remove or len(c.splines) > 1, '请保留至少一条样条')
+    check(not delete or remove or count > 2, '开放路径至少需要两个顶点')
+    check(not delete or remove or not s.use_cyclic_u or count > 3, '闭合曲线至少需要三个顶点')
+    check((-1 if not delete else 0) <= index < count and obj == ctx.view_layer.objects.active
+          and obj.select_get(), '请先选择共享曲线物体')
     check(obj.visible_get() and not obj.hide_select and not obj.show_only_shape_key, '请解除隐藏、选择锁定或形态键独显')
+    pts = all_points(c)
     check(not any(p.hide for p in pts), '请先在曲线编辑模式取消隐藏所有点')
     frame_keys(c)
-    frozen = [read(pts)]
-    meta = [[(p.radius,p.tilt) for p in pts]]
-    if c.shape_keys:
-        for k in c.shape_keys.key_blocks:
-            frozen.append(read(k.data))
-            meta.append([(p.radius,p.tilt) for p in k.data])
-    for data,extra in zip(frozen,meta):
-        change(data)
-        if delete:
-            extra.pop(index)
+    region = span(c, si)
+    counts = [len(sp.bezier_points) for sp in c.splines]
+    if append is not None:
+        check(2 <= len(append) <= 1002, '一次草稿需要 2 到 1002 个点')
+        counts.append(len(append))
+    elif remove:
+        counts.pop(si)
+    else:
+        counts[si] += -1 if delete else 1
+    def layers():
+        yield all_points(c)
+        if c.shape_keys:
+            for k in c.shape_keys.key_blocks:
+                yield k.data
+    snapshots = []
+    for layer in layers():
+        data = read(layer)
+        meta = [(p.radius,p.tilt) for p in layer]
+        if append is not None:
+            data.extend(append)
+            meta.extend([(1.0, 0.0)] * len(append))
+        elif remove:
+            del data[region]
+            del meta[region]
         else:
-            extra.insert(index+1,extra[index])
+            local, extra = data[region], meta[region]
+            change(local)
+            if delete:
+                extra.pop(index)
+            else:
+                value = extra[max(0,index)]
+                if t is not None:
+                    other = extra[(index+1) % count]
+                    value = tuple(a+(b-a)*t for a,b in zip(value,other))
+                extra.insert(index+1, value)
+            data[region], meta[region] = local, extra
+        check(len(data) == len(meta) == sum(counts), '无效的顶点操作')
+        snapshots.append((data,meta))
     active = obj.active_shape_key_index
     others = [o for o in ctx.view_layer.objects if o != obj and o.type=='CURVE' and o.select_get()]
     check(bpy.ops.object.mode_set.poll(), '请在物体模式编辑')
@@ -193,29 +285,50 @@ def resize(ctx,obj,index,change,delete):
         o.select_set(False)
     try:
         obj.active_shape_key_index = 0
-        for j,p in enumerate(pts):
-            flag = j == index if delete else j in (min(index,count-2), min(index,count-2)+1)
-            p.select_control_point = p.select_left_handle = p.select_right_handle = flag
+        mark(c, -1, si)
+        first = max(0,min(index,count-2))
+        indices = range(count) if remove else [index] if delete else [first,first+1]
+        for j in indices:
+            p = s.bezier_points[j]
+            p.select_control_point = p.select_left_handle = p.select_right_handle = True
+        # A closed two-knot spline has two edges between the selected pair.
+        # Temporarily open it so native subdivision inserts exactly one knot.
+        reopen = not delete and count == 2 and s.use_cyclic_u
+        if reopen:
+            s.use_cyclic_u = False
         try:
             check(bpy.ops.object.mode_set('EXEC_DEFAULT',False,mode='EDIT') == {'FINISHED'}, '无法编辑曲线')
             if delete:
                 status = bpy.ops.curve.delete('EXEC_DEFAULT',False,type='VERT')
+            elif append is not None:
+                status = bpy.ops.curve.duplicate('EXEC_DEFAULT',False)
+                if status == {'FINISHED'} and len(append) > 2:
+                    status = bpy.ops.curve.subdivide('EXEC_DEFAULT',False,number_cuts=len(append)-2)
             else:
                 status = bpy.ops.curve.subdivide('EXEC_DEFAULT',False,number_cuts=1)
             check(status == {'FINISHED'}, '无法更新曲线拓扑')
         finally:
             if obj.mode == 'EDIT':
                 bpy.ops.object.mode_set('EXEC_DEFAULT',False,mode='OBJECT')
-        freeze(c)
-        sets = [c.splines[0].bezier_points]
-        if c.shape_keys:
-            sets.extend(k.data for k in c.shape_keys.key_blocks)
-        for dst,src,extra in zip(sets,frozen,meta):
-            put(dst,src)
-            for p,(radius,tilt) in zip(dst,extra):
-                p.radius,p.tilt = radius,tilt
+            if reopen:
+                c.splines[si].use_cyclic_u = True
+        check(counts == [len(sp.bezier_points) for sp in c.splines], '原生曲线操作返回意外的点数')
+        if append is not None:
+            si = len(counts)-1
+            c.splines[si].use_cyclic_u = close
+        for p in all_points(c):
+            p.handle_left_type = p.handle_right_type = 'FREE'
+        for dst,(coords,meta) in zip(layers(),snapshots):
+            put(dst,coords)
+            for p,(r,tilt) in zip(dst,meta):
+                p.radius,p.tilt = r,tilt
     finally:
         obj.active_shape_key_index = active
         for o in others:
             o.select_set(True)
-    mark(c, min(index,len(frozen[0])-1) if delete else index+1)
+    if remove:
+        mark(c, 0, min(si,len(counts)-1))
+    elif append is not None:
+        mark(c, 0 if close else len(append)-1, si)
+    else:
+        mark(c, min(index,counts[si]-1) if delete else index+1, si)

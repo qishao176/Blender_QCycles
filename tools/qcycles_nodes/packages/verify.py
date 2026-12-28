@@ -88,7 +88,7 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
         tree = trees[kind]
         node = api.new(tree, key, n['id'])
         assert node['qx_effect'] == n['id']
-        if n.get("gizmo") == {"type": "curve_2d"}:
+        if api._curve_gizmo(n):
             check_curve(tree, key, n["id"], node)
             curves[spec["id"]] = curves.get(spec["id"], 0) + 1
         tree.nodes.remove(node)
@@ -106,10 +106,11 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
     examples[file.with_suffix(".blend")] = key
     count += 1
     print("PASS", file.name, key, len(pkg["nodes"]), hashlib.sha256(file.read_bytes()).hexdigest(), flush=True)
-assert curves == {"qx_motion_shapes": 2, "qx_ofx_library": 13}, curves
+assert curves == {"qx_motion_shapes": 3, "qx_ofx_library": 13}, curves
 print("PASS curve defaults, menu and independent New", curves, flush=True)
 assert count and total
 assert set(examples) == set((root / "win64").glob("qx_*.blend"))
+examples[root/'win64/Motion-Orbit.blend'] = examples[root/'win64/qx_motion_shapes.blend']
 for path, key in examples.items():
     assert path.is_file()
     assert bpy.ops.wm.open_mainfile(filepath=str(path), use_scripts=False, load_ui=False) == {'FINISHED'}

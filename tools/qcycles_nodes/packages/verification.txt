@@ -1,15 +1,47 @@
 Windows x64 / QCycles 5.3.1 / SDK 1.20
 Install + register + create nodes + open examples / SHA-256
 PASS qx_controls.zip qx_controls@0.1.0 1 ee46b8938b3c0db06506fb848b01d4448c4ab93960499dbefcee144ccec2a404
-PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 7 5aae43038fdd55321ec6a0af1db429dae74dac7273ffa7b5ec1412ca053344dc
+PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 11 814cc19b3ddff54833301dce532a25e616e39c2f67f34ed44f7e1f9d4887e5e6
 PASS qx_nedo_plus.zip qx_nedo_plus@0.4.0 1 f30c8576208d38fbecad3f92a695c034b5a75100bba3670468229baf65eee8d3
 PASS qx_ofx_library.zip qx_ofx_library@2.0.0 344 73227d508bb67d9bb785c9ae5cf724bafad64a51d4f9b91e9e8b1a09350b7fc8
 PASS qx_sph.zip qx_sph@0.1.0 2 a50503ffa627718747071069179849866232bcbf833b11b35174beb80a7ee58a
-PASS curve defaults, menu and independent New {'qx_motion_shapes': 2, 'qx_ofx_library': 13}
+PASS curve defaults, menu and independent New {'qx_motion_shapes': 3, 'qx_ofx_library': 13}
 PASS example qx_controls.blend 85a38c531e6a949cda20e430cc233cba674a84795b0c3af0ea2a4cb93df3d4a7
 PASS example qx_motion_shapes.blend 1fc6ce8775cfc24c75bf3bbc949bcad373ee69539049595f93ca89d494108c75
 PASS example qx_nedo_plus.blend 84317dfebfd73b84fdb597b37be833ecd8e46d3e760708dee458bada34e6bfe3
 PASS example qx_ofx_library.blend fc066c71af654a69b1f2cf8c453611b67093226f8edcebe261e3b220968ddef2
 PASS example qx_sph.blend 8c8fc55a22f3c517537132260189276ba8ed0d860d72d4079d54d6a64f0e4740
-PASS registration 5 packages 355 nodes
-PASS verify_motion_ui.py: native defaults and New, pen canvas, Alt hints, draft split and restore, Bezier subdivision, handles, keys, point deletion, undo/redo, image isolation
+PASS example Motion-Orbit.blend fa0dea442c79107d1589d8a4e65c5635c7d12e941883f6e404d3baa08422a0cb
+PASS registration 5 packages 359 nodes
+
+Motion Shapes 0.4.0 / verify_motion_ui.py
+EV PASS draft split and handle restore
+EV PASS alt split, append, drag, selection delete
+EV PASS extend head, tail and interior
+EV PASS append spline with shape keys
+EV PASS Alt S preview cancel commit undo redo 2.319999933242798
+EV PASS delete in first spline preserves second radius
+EV PASS switch, confirm removal and undo
+EV PASS path effects, repeater and native title animation
+EV PASS pen
+
+verify_motion_render.py --gpu / 128 x 96 / float EXR
+PASS independent strokes 1 expected 6.0 measured 6.0
+PASS independent strokes 6 expected 9.0 measured 9.002934455871582
+PASS independent strokes 11 expected 12.0 measured 12.007908821105957
+PASS split and repeat 0.0
+PASS per-spline trim and save/reopen
+PASS GPU compositor staging 0.0
+PASS nested fill, no open fill 1800.0
+PASS mixed vector fill and outline
+PASS remove spline keeps animated offsets
+PASS dash, phase, wrapped trim, taper, width wave
+PASS twist, zigzag, animated wiggle and rewind
+PASS round corners and pucker
+PASS radial fill and stroke
+PASS repeater translation, opacity, rotation and scale
+PASS text start, reverse and feather
+PASS editable text, range reveal and centered reflow
+PASS text follows native Bezier position and tangent
+
+Motion-Orbit.blend / 960 x 480 / 96 frames, 24 fps / H.264 export and reopen passed

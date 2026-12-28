@@ -98,7 +98,7 @@ def steps():
                 assert prev != (nn.object if name == 'CompositorNodeBezierPath' else nn.curve)
             report('native', name)
             t.nodes.remove(nn)
-        for name in ('path', 'vector_curve'):
+        for name in ('path', 'vector_curve', 'path_fx'):
             assert bpy.ops.node.qcycles_add(package=ui.KEY, effect=name) == {'FINISHED'}
             nn = t.nodes.active
             assert nn.curve and nn.curve.splines[0].use_cyclic_u == (name == 'vector_curve')
@@ -242,6 +242,17 @@ def steps():
         error = max(error, (q - pen.path_at(*orig, u)).length)
     report('split error', error)
     assert error < 0.001
+    # A blank click from an interior point must not move the tail.
+    yield from click(8, -24, alt=True)
+    assert k.selected(node().curve) == 2 and k.pose(node().curve)[-1] == split[-1]
+    yield from alt_key('RELEASE')
+    yield from click(20, 10)
+    assert k.selected(node().curve) == 3
+    yield from click(8, -24)
+    yield from key('DEL')
+    yield from click(20, 10)
+    assert k.selected(node().curve) == 2
+    yield from alt_key('PRESS')
     yield from click(25, 0, alt=True)
     assert len(k.pose(node().curve)) == 4 and k.selected(node().curve) == 3
     yield from click(30, -18, 24, 16, alt=True)
@@ -255,6 +266,81 @@ def steps():
     assert len(k.pose(node().curve)) == 4 and node().get('qx_effect') == 'path'
     assert ctx.view_layer.objects.active.data == node().curve
     report('PASS alt split, append, drag, selection delete')
+    yield from click(-20, -10)
+    yield from click(-34, -20, alt=True)
+    pts = k.pose(node().curve)
+    assert k.selected(node().curve) == 0 and len(pts) == 5 and abs(pts[0][1].x + 34) < .5
+    assert abs(pts[1][1].x + 20) < .5
+    report('PASS extend head, tail and interior')
+    ctx.scene.frame_set(1)
+    yield .25
+    yield from key('K')
+    ctx.scene.frame_set(11)
+    yield .35
+    yield from click(-30, 20)
+    assert k.selected(node().curve) == -1
+    yield from click(-30, 20, alt=True)
+    assert pen._draft['append'] and len(pen._draft['points']) == 1
+    yield from click(-4, 26, 22, 0, alt=True)
+    yield from click(28, 21, alt=True)
+    yield from key('RET')
+    def curve():
+        return node().curve
+    assert len(curve().splines) == 2 and k.active_index(curve()) == 1
+    assert k.pose(curve(), 0) == pts and len(k.pose(curve(), 1)) == 3
+    assert all(len(b.data) == 8 for b in curve().shape_keys.key_blocks)
+    report('PASS append spline with shape keys')
+    yield from key('Z', ctrl=True)
+    assert len(curve().splines) == 1
+    yield from key('Z', ctrl=True, shift=True)
+    assert len(curve().splines) == 2
+    yield from click(-4, 26)
+    assert k.active_index(curve()) == 1 and k.selected(curve()) == 1
+    def adjust(confirm):
+        at = pos(-4, 26)
+        ev('S', 'PRESS', at, alt=True)
+        yield .18
+        ev('S', 'RELEASE', at, alt=True)
+        end = (at[0]+165, at[1])
+        ev('MOUSEMOVE', 'NOTHING', end)
+        yield .35
+        report('radius preview', pen._drag.get('radius'))
+        assert pen._drag['radius'] > 1.4
+        assert k.radius(curve(), 1) == 1
+        evt = 'LEFTMOUSE' if confirm else 'ESC'
+        ev(evt, 'PRESS', end)
+        yield .15
+        ev(evt, 'RELEASE', end)
+        yield .3
+    yield from adjust(False)
+    assert k.radius(curve(), 1) == 1 and not pen._drag
+    yield from adjust(True)
+    value = k.radius(curve(), 1)
+    assert value > 1.4 and k.frame_keys(curve())[11].data[6].radius == value
+    assert k.frame_keys(curve())[1].data[6].radius == 1
+    yield from key('Z', ctrl=True)
+    assert k.radius(curve(), 1) == 1
+    yield from key('Z', ctrl=True, shift=True)
+    assert k.radius(curve(), 1) == value
+    report('PASS Alt S preview cancel commit undo redo', value)
+    yield from click(-20, -10)
+    assert k.active_index(curve()) == 0
+    yield from key('DEL')
+    assert len(k.pose(curve(), 0)) == 4 and len(k.pose(curve(), 1)) == 3
+    assert k.frame_keys(curve())[11].data[5].radius == value
+    report('PASS delete in first spline preserves second radius')
+    act('NEXT_PATH')
+    assert k.active_index(curve()) == 1
+    act('PREV_PATH')
+    assert k.active_index(curve()) == 0
+    with ctx.temp_override(area=area,region=reg):
+        assert bpy.ops.node.mg_action('INVOKE_DEFAULT',action='REMOVE_PATH') == {'RUNNING_MODAL'}
+    yield .4
+    yield from key('RET')
+    assert len(curve().splines) == 1 and len(k.pose(curve())) == 3
+    yield from key('Z',ctrl=True)
+    assert len(curve().splines) == 2 and len(k.pose(curve(),0)) == 4
+    report('PASS switch, confirm removal and undo')
     act('DETACH')
     yield 0.3
     with ctx.temp_override(area=area, region=reg):
@@ -271,6 +357,22 @@ def steps():
         assert bpy.ops.node.mg_action(action='CANVAS') == {'FINISHED'}
     yield 0.55
     assert area.spaces.active.image == photo and sum((a.type == 'IMAGE_EDITOR' for a in ctx.screen.areas)) == 2
+    with ctx.temp_override(area=a,region=next(r for r in a.regions if r.type=='WINDOW')):
+        selected = node()
+        assert bpy.ops.node.mg_effect(effect='path_fx') == {'FINISHED'}
+        fx = node()
+        assert fx.curve == selected.curve and fx.inputs[0].is_linked
+    yield .7
+    with ctx.temp_override(area=a,region=next(r for r in a.regions if r.type=='WINDOW')):
+        assert bpy.ops.node.mg_effect(effect='repeater') == {'FINISHED'}
+        assert node().inputs[0].links[0].from_node == fx
+        assert bpy.ops.node.mg_title(text='TYPE',capacity=5,duration=12) == {'FINISHED'}
+        title = node()
+        assert title.inputs['字体'].default_value and title.inputs['进度'].default_value == 0
+        ctx.scene.frame_set(ctx.scene.frame_current+12)
+    yield .6
+    assert title.inputs['进度'].default_value == 1
+    report('PASS path effects, repeater and native title animation')
     assert bpy.ops.preferences.addon_disable(module='bl_ext.user_default.qx_motion_shapes') == {'FINISHED'}
     yield 0.3
     assert not pen._maps and (not pen._draw) and (not pen._canvases)

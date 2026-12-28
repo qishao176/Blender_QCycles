@@ -153,13 +153,14 @@ inline bool trim(const std::vector<Knot> &input,
     if (t0 > 0) {
       split(q, t0 / t1, discarded, q);
     }
+    const double ra = input[i].radius, rb = input[(i + 1) % input.size()].radius;
     if (result.empty()) {
-      result.push_back({q.a, q.a, q.b});
+      result.push_back({q.a, q.a, q.b, ra + (rb - ra) * t0});
     }
     else {
       result.back().right = q.b;
     }
-    result.push_back({q.c, q.d, q.d});
+    result.push_back({q.c, q.d, q.d, ra + (rb - ra) * t1});
   }
   output.swap(result);
   return true;

@@ -53,7 +53,7 @@ def build(work):
             compile_exe(work, "worker.cc", worker.name)
             if args.name == "motion":
                 entry = src / "src"
-                names.extend(["keys.py", "pen.py", "shapes.py"])
+                names.extend(["keys.py", "pen.py", "shapes.py", "motion.py"])
                 name = "qx_motion_shapes"
             else:
                 names.append("solver_plus.py")

@@ -12,6 +12,12 @@
   "zh_HANS": {
    "Motion Graphics · Shapes": "运动图形 · 形状",
    "Draw editable Bezier shapes with animated strokes and gradients": "编辑贝塞尔形状，制作描边、渐变与遮罩动画",
+   "Motion": "动画",
+   "Path Effects": "路径效果",
+   "Motion Repeater": "重复器",
+   "Radial Fill": "径向填充",
+   "Radial Stroke": "径向描边",
+   "diagnostic:Invalid repeater transform or copy budget": "重复器变换无效或超出复制预算",
    "Paint": "样式",
    "Masks": "遮罩",
    "diagnostic:Connect an image to Canvas or use Motion Shapes in the sidebar": "请连接图像到画布，或在侧栏「运动图形」中补齐画布",
@@ -42,7 +48,8 @@
    "compute": "cpu",
    "gpu_compositor": "stage",
    "gizmo": {
-    "type": "curve_2d"
+    "type": "curve_2d",
+    "splines": true
    },
    "schema": {
     "version": 1,
@@ -215,11 +222,144 @@
     ]
    },
    "gizmo": {
-    "type": "curve_2d"
+    "type": "curve_2d",
+    "splines": true
    },
    "submenu": [
     "Bind Existing"
    ]
+  },
+  {
+   "id": "path_fx",
+   "label": "Path Effects",
+   "description": "共享原生曲线，先变形再修剪与描边。偏移按一圈，扭转按角度，时间可接场景时间的秒。",
+   "submenu": [
+    "Bind Existing"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "gizmo": {
+    "type": "curve_2d",
+    "splines": true
+   },
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"canvas","name":"画布","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"fill","name":"填充色","type":"NodeSocketColor","structure":"SINGLE","default":[0.045,0.37,0.95,0]},
+     {"id":"stroke","name":"描边色","type":"NodeSocketColor","structure":"SINGLE","default":[0.97,0.94,0.77,1]},
+     {"id":"width","name":"描边宽度","type":"NodeSocketFloat","structure":"SINGLE","default":6,"soft_min":0,"soft_max":100},
+     {"id":"start","name":"修剪起点","type":"NodeSocketFloat","structure":"SINGLE","default":0,"subtype":"FACTOR"},
+     {"id":"end","name":"修剪终点","type":"NodeSocketFloat","structure":"SINGLE","default":1,"subtype":"FACTOR"},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1,"subtype":"FACTOR"},
+     {"id":"offset","name":"修剪偏移（圈）","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-1,"soft_max":1},
+     {"id":"dash","name":"虚线长度","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":100},
+     {"id":"gap","name":"间隔","type":"NodeSocketFloat","structure":"SINGLE","default":8,"soft_min":0,"soft_max":100},
+     {"id":"phase","name":"虚线与波形位移","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-200,"soft_max":200},
+     {"id":"taper_in","name":"起点渐细","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":1,"subtype":"FACTOR"},
+     {"id":"taper_out","name":"终点渐细","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":1,"subtype":"FACTOR"},
+     {"id":"wave","name":"宽度波动","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":1,"subtype":"FACTOR"},
+     {"id":"wavelength","name":"波长","type":"NodeSocketFloat","structure":"SINGLE","default":80,"soft_min":1,"soft_max":500},
+     {"id":"corner","name":"圆角半径","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":100},
+     {"id":"pucker","name":"收缩与膨胀","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-1,"soft_max":1},
+     {"id":"twist","name":"扭转","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-6.2831853,"soft_max":6.2831853,"subtype":"ANGLE"},
+     {"id":"zigzag","name":"锯齿高度","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-100,"soft_max":100},
+     {"id":"ridges","name":"每段峰数","type":"NodeSocketFloat","structure":"SINGLE","default":3,"soft_min":1,"soft_max":16},
+     {"id":"wiggle","name":"抖动幅度","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":100},
+     {"id":"seed","name":"随机种子","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":100},
+     {"id":"time","name":"抖动时间","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":0,"soft_max":10}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC"},
+     {"id":"inside","name":"填充遮罩","type":"NodeSocketFloat","structure":"DYNAMIC"},
+     {"id":"outline","name":"描边遮罩","type":"NodeSocketFloat","structure":"DYNAMIC"}
+    ]
+   }
+  },
+  {
+   "id": "repeater",
+   "label": "Motion Repeater",
+   "description": "重复预乘图像，每份累加位移、角度和缩放。轴心相对画面中心。正偏移从后续副本开始，复制数含原图。",
+   "submenu": [
+    "Motion"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"source","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","default":[0,0,0,0]},
+     {"id":"copies","name":"复制数","type":"NodeSocketFloat","structure":"SINGLE","default":5,"soft_min":1,"soft_max":32},
+     {"id":"offset","name":"副本偏移","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-10,"soft_max":10},
+     {"id":"dx","name":"每份 X","type":"NodeSocketFloat","structure":"SINGLE","default":60,"soft_min":-500,"soft_max":500},
+     {"id":"dy","name":"每份 Y","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-500,"soft_max":500},
+     {"id":"angle","name":"每份旋转","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-3.141593,"soft_max":3.141593,"subtype":"ANGLE"},
+     {"id":"scale","name":"每份缩放","type":"NodeSocketFloat","structure":"SINGLE","default":1,"soft_min":0.1,"soft_max":2},
+     {"id":"pivot_x","name":"轴心 X","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-500,"soft_max":500},
+     {"id":"pivot_y","name":"轴心 Y","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-500,"soft_max":500},
+     {"id":"alpha_start","name":"首份不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1,"soft_min":0,"soft_max":1,"subtype":"FACTOR"},
+     {"id":"alpha_end","name":"末份不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1,"soft_min":0,"soft_max":1,"subtype":"FACTOR"}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","mute":"source"}
+    ]
+   }
+  },
+  {
+   "id": "radial_fill",
+   "label": "Radial Fill",
+   "description": "以画面中心为原点，用像素指定渐变中心与半径。使用预乘透明度合成到底图。",
+   "submenu": [
+    "Paint"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"mask","name":"填充遮罩","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"base","name":"底图","type":"NodeSocketColor","structure":"DYNAMIC","default":[0,0,0,0]},
+     {"id":"tint","name":"起始色","type":"NodeSocketColor","structure":"SINGLE","default":[0.09,0.75,0.91,1]},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1},
+     {"id":"other","name":"结束色","type":"NodeSocketColor","structure":"SINGLE","default":[0.46,0.09,0.94,1]},
+     {"id":"cx","name":"中心 X","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-500,"soft_max":500},
+     {"id":"radius","name":"半径","type":"NodeSocketFloat","structure":"SINGLE","default":240,"soft_min":1,"soft_max":1000},
+     {"id":"cy","name":"中心 Y","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-500,"soft_max":500}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","mute":"base"}
+    ]
+   }
+  },
+  {
+   "id": "radial_stroke",
+   "label": "Radial Stroke",
+   "description": "以画面中心为原点，用像素指定渐变中心与半径。使用预乘透明度合成到底图。",
+   "submenu": [
+    "Paint"
+   ],
+   "compute": "cpu",
+   "gpu_compositor": "stage",
+   "schema": {
+    "version": 1,
+    "tree": "CompositorNodeTree",
+    "inputs": [
+     {"id":"mask","name":"描边遮罩","type":"NodeSocketFloat","structure":"DYNAMIC","default":0},
+     {"id":"base","name":"底图","type":"NodeSocketColor","structure":"DYNAMIC","default":[0,0,0,0]},
+     {"id":"tint","name":"起始色","type":"NodeSocketColor","structure":"SINGLE","default":[1,0.62,0.13,1]},
+     {"id":"opacity","name":"不透明度","type":"NodeSocketFloat","structure":"SINGLE","default":1},
+     {"id":"other","name":"结束色","type":"NodeSocketColor","structure":"SINGLE","default":[0.46,0.09,0.94,1]},
+     {"id":"cx","name":"中心 X","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-500,"soft_max":500},
+     {"id":"radius","name":"半径","type":"NodeSocketFloat","structure":"SINGLE","default":240,"soft_min":1,"soft_max":1000},
+     {"id":"cy","name":"中心 Y","type":"NodeSocketFloat","structure":"SINGLE","default":0,"soft_min":-500,"soft_max":500}
+    ],
+    "outputs": [
+     {"id":"image","name":"图像","type":"NodeSocketColor","structure":"DYNAMIC","mute":"base"}
+    ]
+   }
   }
  ]
 }
