@@ -124,7 +124,7 @@ def default_curve(node, curve, scene):
 def active_shape(tree):
     n = tree.nodes.active
     if (n and n.bl_idname == "CompositorNodeQXExternal" and n.get("qx_package") == KEY
-            and n.get("qx_effect") in {"path", "path_fx"} and len(n.inputs) >= 7 and len(n.outputs) == 3):
+            and n.get("qx_effect") in {"path", "path_fx", "stroke_style", "vector_stack"} and len(n.inputs) >= 7 and len(n.outputs) == 3):
         return n
     return None
 

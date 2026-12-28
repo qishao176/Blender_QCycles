@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import bpy
-from . import pen, motion
+from . import pen, motion, preview, stack, stroke
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 from .shapes import (default_curve, KEY, KINDS, PAINT, active_shape, active_vector, create, add_style,
                      size, curve_source, usable, add_vector, object_for, link_curve)
@@ -270,13 +270,18 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
                 op = box.operator("node.motion_shape", text="连接画布", icon='ADD')
                 op.kind, op.complete, op.vector = "path", True, bool(vector)
         if not pen.sketching(binding):
+            preview.tools(layout, tree)
+            stack.tools(layout, tree)
+            stroke.tools(layout, tree)
             motion.tools(layout, tree)
             if tree.nodes.active and tree.nodes.active.get("qx_package") == KEY:
                 status = bpy.qcycles_nodes.status(KEY)
                 if status["requests"]:
                     backend = "CUDA" if status["backend"] == "GPU" else "CPU"
                     if status["fallback"]:
-                        backend += " · " + ("显存不足" if status["fallback"] == "GPU_OOM" else "设备不支持")
+                        reason = {"GPU_OOM": "显存不足", "GPU_UNAVAILABLE": "未找到可用设备",
+                                  "UNSUPPORTED": "此请求不支持 GPU"}
+                        backend += " · " + reason.get(status["fallback"], status["fallback"])
                     layout.label(text="本包最近请求 · " + backend, icon='INFO')
         if binding and binding.select and usable(binding.curve):
             pen.panel(layout, context, binding)
@@ -334,20 +339,21 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             box.label(text="仅影响共享物体，不影响合成遮罩")
 
 
-classes = (motion.NODE_OT_mg_title, motion.NODE_OT_mg_effect, pen.IMAGE_PT_mg_pen, pen.NODE_OT_mg_hint, pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, pen.NODE_OT_mg_radius, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
+classes = (*preview.classes, *stack.classes, *stroke.classes, motion.NODE_OT_mg_title, motion.NODE_OT_mg_effect, pen.IMAGE_PT_mg_pen, pen.NODE_OT_mg_hint, pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, pen.NODE_OT_mg_radius, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
            NODE_MT_motion_shape_primitives, NODE_PT_motion_shapes)
 
 
 def register():
     api = getattr(bpy, "qcycles_nodes", None)
-    required = {"socket_ui_v1", "curve_splines_v1", "curve_defaults_v1", "node_trust_v1", "socket_schema_v1", "color_device_v1", "curve_2d_v1", "curve_shape_keys_v1",
+    required = {"worker_memory_v1", "initially_hidden_inputs_v1", "socket_ui_v1", "curve_splines_v1", "curve_defaults_v1", "node_trust_v1", "socket_schema_v1", "color_device_v1", "curve_2d_v1", "curve_shape_keys_v1",
                 "node_description_v1", "label_translations_v1", "resource_policy_v1", "worker_warning_v1"}
     if getattr(api, "PROTOCOL", None) != 1 or not required.issubset(getattr(api, "FEATURES", ())):
         raise RuntimeError("UNSUPPORTED_HOST")
     if not api.is_trusted():
         raise RuntimeError("NODE_EXTENSIONS_DISABLED")
     api.register_node_module(__name__, __file__, curve_factories={
-        "path": default_curve, "path_fx": default_curve, "vector_curve": default_curve})
+        "path": default_curve, "path_fx": default_curve, "vector_curve": default_curve,
+        "vector_stack": default_curve, "stroke_style": default_curve})
     done = []
     try:
         for cls in classes:

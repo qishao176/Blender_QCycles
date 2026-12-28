@@ -30,7 +30,7 @@ constexpr int samples = 32;
 constexpr double tolerance = 1.0 / 64.0;
 
 struct Row {
-  std::vector<double> delta;
+  std::vector<uint64_t> delta;
   int width, first, last;
 
   Row(int width, bool enabled)
@@ -46,10 +46,10 @@ struct Row {
       return;
     }
     const int a = int(l), b = int(r);
-    const double f = l - a, g = r - b;
-    delta[a] += 1.0 - f;
+    const uint64_t f = fraction(l - a), g = fraction(r - b);
+    delta[a] += one - f;
     delta[size_t(a) + 1] += f;
-    delta[b] -= 1.0 - g;
+    delta[b] -= one - g;
     delta[size_t(b) + 1] -= g;
     first = std::min(first, a);
     last = std::max(last, b);
@@ -60,12 +60,12 @@ struct Row {
     if (first >= width) {
       return;
     }
-    double sum = 0.0;
+    uint64_t sum = 0;
     for (int x = first; x < width && x <= last; ++x) {
       sum += delta[x];
-      dst[x] = float(std::clamp(sum / samples, 0.0, 1.0));
+      dst[x] = float(sum) * (1.f / (samples * one));
     }
-    std::fill(delta.begin() + first, delta.begin() + last + 2, 0.0);
+    std::fill(delta.begin() + first, delta.begin() + last + 2, 0);
     first = width;
     last = 0;
   }

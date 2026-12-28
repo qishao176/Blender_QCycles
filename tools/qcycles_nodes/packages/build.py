@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Rebuild one package in a VS x64 developer shell. Does not scan or install plug-ins."""
 import argparse
-import json
 import os
 import shutil
 from pathlib import Path
@@ -15,10 +14,7 @@ sdk = Path(os.getenv("QX_SDK", root.parents[2])).resolve()
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("name", choices=["nedo", "motion", "sph", "library", "controls"])
 parser.add_argument("--out", type=Path, default=root / "dist")
-parser.add_argument("--cpu-only", action="store_true", help="Build Motion Shapes without CUDA")
 args = parser.parse_args()
-if args.cpu_only and args.name != "motion":
-    parser.error("--cpu-only applies only to motion")
 dest = args.out.resolve()
 dest.mkdir(parents=True, exist_ok=True)
 ofx = args.name == "library"
@@ -41,7 +37,7 @@ def archive(name, entries):
 def motion_cuda(work):
     nvcc = shutil.which("nvcc")
     if not nvcc:
-        raise RuntimeError("Use CUDA Toolkit 12.x on PATH or build motion --cpu-only")
+        raise RuntimeError("Motion Shapes requires nvcc on PATH (tested with CUDA Toolkit 12.9)")
     ptx = work / "motion.ptx"
     subprocess.run([nvcc, "--ptx", "--std=c++17", "-arch=compute_75", "--fmad=false",
                     "-o", ptx, src / "kernels.cu"], check=True, cwd=work)
@@ -73,23 +69,18 @@ def build(work):
             names.append("THIRD_PARTY.txt")
             name = "qx_sph"
         else:
-            if args.name == "motion" and not args.cpu_only:
+            if args.name == "motion":
                 motion_cuda(work)
             compile_exe(work, "worker.cc", worker.name)
             if args.name == "motion":
                 entry = src / "src"
-                names.extend(["keys.py", "pen.py", "shapes.py", "motion.py"])
+                names.extend(["keys.py", "pen.py", "shapes.py", "motion.py",
+                              "stack.py", "stroke.py", "preview.py"])
                 name = "qx_motion_shapes"
             else:
                 names.append("solver_plus.py")
                 name = "qx_nedo_plus"
         files = {n: entry / n for n in names}
-        if args.cpu_only:
-            data = json.loads(files["nodes.json"].read_text("utf8"))
-            for node in data["nodes"]:
-                node["compute"] = "cpu"
-            files["nodes.json"] = work / "nodes.json"
-            files["nodes.json"].write_text(json.dumps(data, ensure_ascii=False), "utf8")
         archive(name + ".zip", {**files, "worker.exe": worker})
         return
 

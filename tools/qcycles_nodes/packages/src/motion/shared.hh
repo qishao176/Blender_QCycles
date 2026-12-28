@@ -8,6 +8,18 @@ struct Point {
 };
 
 namespace scan {
+/* Keep the subpixel interval endpoints identical on both devices. Signed
+ * differences wrap modulo 2^64 and sum to exactly zero outside the shape.
+ * Downstream shading treats even a tiny positive mask as covered. */
+constexpr unsigned long long one = 1ull << 44;
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline unsigned long long fraction(double x)
+{
+  return static_cast<unsigned long long>(x * one + .5);
+}
+
 #if defined(__CUDACC__)
 __host__ __device__
 #endif

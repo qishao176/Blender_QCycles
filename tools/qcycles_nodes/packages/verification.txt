@@ -1,32 +1,62 @@
 Windows x64 / QCycles 5.3.1 / SDK 1.20
-Install + register + create nodes + open examples / SHA-256
 PASS qx_controls.zip qx_controls@0.1.0 1 ee46b8938b3c0db06506fb848b01d4448c4ab93960499dbefcee144ccec2a404
-PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 11 596cc573488813ca107feadc32d745f9a229b4dbe6a0b617294412da788e902e
+PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 13 553f8f427b0263059c6990655f852e40d037611624278dd38a568a710cd49cdb
 PASS qx_nedo_plus.zip qx_nedo_plus@0.4.0 1 f30c8576208d38fbecad3f92a695c034b5a75100bba3670468229baf65eee8d3
 PASS qx_ofx_library.zip qx_ofx_library@2.0.0 344 73227d508bb67d9bb785c9ae5cf724bafad64a51d4f9b91e9e8b1a09350b7fc8
 PASS qx_sph.zip qx_sph@0.1.0 2 a50503ffa627718747071069179849866232bcbf833b11b35174beb80a7ee58a
-PASS curve defaults, menu and independent New {'qx_motion_shapes': 3, 'qx_ofx_library': 13}
+PASS curve defaults, menu and independent New {'qx_motion_shapes': 5, 'qx_ofx_library': 13}
 PASS example qx_controls.blend 85a38c531e6a949cda20e430cc233cba674a84795b0c3af0ea2a4cb93df3d4a7
-PASS example qx_motion_shapes.blend 1fc6ce8775cfc24c75bf3bbc949bcad373ee69539049595f93ca89d494108c75
+PASS example qx_motion_shapes.blend 53c906a38586a45a905234421ecfdac95b115de3a039c6b2857fe3a4dcb76699
 PASS example qx_nedo_plus.blend 84317dfebfd73b84fdb597b37be833ecd8e46d3e760708dee458bada34e6bfe3
 PASS example qx_ofx_library.blend fc066c71af654a69b1f2cf8c453611b67093226f8edcebe261e3b220968ddef2
 PASS example qx_sph.blend 8c8fc55a22f3c517537132260189276ba8ed0d860d72d4079d54d6a64f0e4740
 PASS example Motion-Orbit.blend fa0dea442c79107d1589d8a4e65c5635c7d12e941883f6e404d3baa08422a0cb
-PASS registration 5 packages 359 nodes
+PASS example Motion-Phase.blend 843d4f6976c0c0c29f24fa7ff3aa29628636c79dd561d2f3f782cc0e360a2160
+PASS example Motion-Pulse.blend 11e434b7293726d098cbce0068e54fd335816ec21aec9ad3f9500302cf8dadb9
+PASS example Motion-Kinetic.blend b0fb45e59270a91306ecb110421f534c27e5a6b11a675afdad6fa2d58d5a3b9f
+PASS registration 5 packages 361 nodes
 
-Motion Shapes 0.4.0 / verify_motion_ui.py
-EV PASS empty curve panel and rebind
-EV PASS draft split and handle restore
-EV PASS alt split, append, drag, selection delete
-EV PASS extend head, tail and interior
-EV PASS append spline with shape keys
-EV PASS Alt S preview cancel commit undo redo 2.319999933242798
-EV PASS delete in first spline preserves second radius
-EV PASS switch, confirm removal and undo
-EV PASS path effects, repeater and native title animation
-EV PASS pen
+Motion Shapes 0.5.0 · Windows x64 · QCycles 5.3.1
+SHA-256 553f8f427b0263059c6990655f852e40d037611624278dd38a568a710cd49cdb
 
-verify_motion_render.py --gpu / 128 x 96 / float EXR
+compare_CPU
+PASS CPU and CUDA EXR comparison, exact repeats and unavailable-device caching CPU
+
+compare_GPU
+PASS CPU and CUDA EXR comparison, exact repeats and unavailable-device caching GPU
+
+examples_CPU
+PASS scene qx_motion_shapes.blend CPU rewind exact
+PASS scene Motion-Orbit.blend CPU rewind exact
+PASS scene Motion-Phase.blend CPU rewind exact
+PASS scene Motion-Pulse.blend CPU rewind exact
+PASS scene Motion-Kinetic.blend CPU rewind exact
+PASS scene qx_motion_shapes.blend GPU rewind exact
+PASS scene Motion-Orbit.blend GPU rewind exact
+PASS movie Orbit 96 (960, 480) 24.0 fps
+PASS scene Motion-Phase.blend GPU rewind exact
+PASS movie Phase 96 (960, 540) 24.0 fps
+PASS scene Motion-Pulse.blend GPU rewind exact
+PASS movie Pulse 72 (1080, 640) 24.0 fps
+PASS scene Motion-Kinetic.blend GPU rewind exact
+PASS movie Kinetic 96 (960, 480) 24.0 fps
+
+examples_GPU
+PASS scene qx_motion_shapes.blend CPU rewind exact
+PASS scene Motion-Orbit.blend CPU rewind exact
+PASS scene Motion-Phase.blend CPU rewind exact
+PASS scene Motion-Pulse.blend CPU rewind exact
+PASS scene Motion-Kinetic.blend CPU rewind exact
+PASS scene qx_motion_shapes.blend GPU rewind exact
+PASS scene Motion-Orbit.blend GPU rewind exact
+PASS scene Motion-Phase.blend GPU rewind exact
+PASS scene Motion-Pulse.blend GPU rewind exact
+PASS scene Motion-Kinetic.blend GPU rewind exact
+
+measuremissing
+PASS one device probe per registration
+
+render
 PASS independent strokes 1 expected 6.0 measured 6.0
 PASS independent strokes 6 expected 9.0 measured 9.002934455871582
 PASS independent strokes 11 expected 12.0 measured 12.007908821105957
@@ -45,4 +75,63 @@ PASS text start, reverse and feather
 PASS editable text, range reveal and centered reflow
 PASS text follows native Bezier position and tangent
 
-Motion-Orbit.blend / 960 x 480 / 96 frames, 24 fps / H.264 export and reopen passed
+stroke
+PASS Shift-A source, independent branches and shared canvas
+PASS stroke branch, native default curve and links
+PASS stroke butt, round and square caps [960.0, 1072.9176025390625, 1104.0]
+PASS stroke miter, round, bevel, reverse and miter limit [1280.0, 1258.51171875, 1230.0]
+PASS stroke crossing splines, self-intersection and cusp
+PASS stroke three dash pairs, phase, trim and overlapping caps
+PASS stroke cyclic seam, original even-odd fill and separate masks
+PASS stroke animated radii, rewind and save/reopen
+PASS stroke GPU compositor staging 0.0
+
+stack
+PASS vector copy, reorder, bypass and HDR
+PASS stack GPU compositor staging 0.0
+PASS winding, animated displacement, detached bindings, save and reopen
+PASS offscreen geometry restored before rasterization
+PASS multiple contours keep holes during conversion
+PASS sequential and parallel arc trim, direction, wrap, point widths and unmodified source
+PASS reorder keeps links, deformation, wiggle rewind and 8-slot boundary
+PASS stack contour budget rejected, no bad frame, recovery
+PASS stack render
+PASS stack UI, native undo, redo and unload
+
+type
+PASS seeded permutation, reverse and rewind [0, 2, 5, 1, 3, 4, 6]
+PASS three selectors, shifted range, overlap, invert, follow shuffle and premultiplied opacity
+PASS multi-line layout, end-line alignment, empty string and editable length
+PASS single glyph position, color, scale, angle, opacity, interpolation and alpha
+GPU compositor max difference 0.0023837387561798096
+PASS save/reopen, overlapping animated selectors and stable rewind
+PASS 64 glyph slots, shortened input and exact shuffle counts CPU
+PASS 64 glyph slots, shortened input and exact shuffle counts GPU
+
+ui
+EV PASS empty curve panel and rebind
+EV PASS draft split and handle restore
+EV PASS alt split, append, drag, selection delete
+EV PASS extend head, tail and interior
+EV PASS append spline with shape keys
+EV PASS Alt S preview cancel commit undo redo 2.319999933242798
+EV PASS delete in first spline preserves second radius
+EV PASS switch, confirm removal and undo
+EV PASS path effects, repeater and native title animation
+EV PASS pen
+
+stroke_ui
+EV PASS stroke branch, N panel and selectors
+EV PASS stroke linked preset protection and new curve
+EV PASS stroke ui
+
+preview
+EV PASS preview branch, selected nodes and exact Viewer reuse
+EV PASS preview per-output switch and original links
+EV PASS preview undo redo
+EV PASS unrelated node rejected, manual mode preserved, native title reuse
+EV PASS preview
+
+upgrade
+DIFF 0.0
+PASS update 0.4.0 to 0.5.0 and original example

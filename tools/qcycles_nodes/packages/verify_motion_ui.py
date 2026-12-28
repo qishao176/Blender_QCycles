@@ -98,7 +98,7 @@ def steps():
                 assert prev != (nn.object if name == 'CompositorNodeBezierPath' else nn.curve)
             report('native', name)
             t.nodes.remove(nn)
-        for name in ('path', 'vector_curve', 'path_fx'):
+        for name in ('path', 'vector_curve', 'path_fx', 'vector_stack', 'stroke_style'):
             assert bpy.ops.node.qcycles_add(package=ui.KEY, effect=name) == {'FINISHED'}
             nn = t.nodes.active
             assert nn.curve and nn.curve.splines[0].use_cyclic_u == (name == 'vector_curve')
