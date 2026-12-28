@@ -357,6 +357,8 @@ class ExternalOperation : public NodeOperation {
       return reason;
     }
     qx::Batch batch{};
+    batch.protected_output = context().render_context() != nullptr;
+    batch.is_canceled = [this]() { return context().is_canceled(); };
     batch.effect = effect.id;
     batch.plan = &plan;
     batch.width = size.x;
@@ -654,6 +656,8 @@ class ExternalOperation : public NodeOperation {
       return fail("Expected a single finite factor");
     }
     qx::Batch batch{};
+    batch.protected_output = context().render_context() != nullptr;
+    batch.is_canceled = [this]() { return context().is_canceled(); };
     batch.compute = effect->compute;
     if (effect->translate) {
       const Result &x = get_input("X");

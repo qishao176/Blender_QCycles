@@ -138,6 +138,17 @@ enum : uint32_t { AuxiliaryVertices = 5, AuxiliaryTriangles = 6 };
  * mask, and the geometry result contains one position per original corner. */
 enum : uint32_t { EdgeScalar = 8, EdgeBoolean = 9, CornerIndices = 10 };
 enum : uint32_t { SurfaceEdges = 7, SurfaceCorners = 8 };
+/* simulation_zone_v1: read-only $simulation, Single. Use memcpy for unaligned
+ * planes. Context includes group, object and all repeat parents. Identity is
+ * session-local, not a persistent cache key. Negative IDs mean absent. */
+enum : uint32_t { SimulationInfo = 11 };
+struct SimulationSample {
+  uint64_t context[2];
+  float frame, fps;
+  int32_t node, zone, iteration;
+  uint32_t scene;
+};
+static_assert(sizeof(SimulationSample) == 40);
 struct SocketPlane {
   char id[40];
   uint32_t type, shape, access, stride;

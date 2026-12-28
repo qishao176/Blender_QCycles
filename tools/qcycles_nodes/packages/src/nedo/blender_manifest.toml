@@ -1,0 +1,10 @@
+schema_version = "1.0.0"
+id = "qx_nedo_plus"
+version = "0.4.1"
+name = "NeDO+ · 布料解算"
+tagline = "Interactive CUDA cloth with mesh collisions and force fields"
+maintainer = "Local research"
+type = "add-on"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
+platforms = ["windows-x64"]

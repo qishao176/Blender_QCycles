@@ -731,7 +731,15 @@ static bool engine_depsgraph_init(RenderEngine *engine, ViewLayer *view_layer)
     BKE_scene_graph_update_for_newframe_ex(engine->depsgraph, false);
   }
 
+  for (const std::string &warning : solve.warnings) {
+    BKE_reportf(engine->re->reports, RPT_WARNING, "QCycles: %s", warning.c_str());
+  }
   if (solve.failed) {
+    BKE_reportf(engine->re->reports,
+                RPT_ERROR,
+                "QCycles solve failed on frame %d: %s",
+                scene->r.cfra,
+                solve.error.c_str());
     return false;
   }
   engine->has_grease_pencil = DRW_render_check_grease_pencil(engine->depsgraph);
@@ -771,8 +779,15 @@ void RE_engine_frame_set(RenderEngine *engine, int frame, float subframe)
    * Let Blender read baked or evaluated geometry first and solve missing samples on demand. */
   nodes::qx::Evaluation resample(engine->depsgraph);
   BKE_scene_graph_update_for_newframe_ex(engine->depsgraph, false);
+  for (const std::string &warning : resample.warnings) {
+    BKE_reportf(re->reports, RPT_WARNING, "QCycles: %s", warning.c_str());
+  }
   if (resample.failed) {
-    BKE_reportf(re->reports, RPT_ERROR, "QCycles solve failed at motion sample %.6f", cfra);
+    BKE_reportf(re->reports,
+                RPT_ERROR,
+                "QCycles solve failed at motion sample %.6f: %s",
+                cfra,
+                resample.error.c_str());
     G.is_break = true;
   }
 
@@ -907,7 +922,6 @@ static void engine_render_view_layer(Render *re,
   if (!engine_depsgraph_init(engine, view_layer)) {
     re->display->draw_unlock();
     engine_depsgraph_free(engine);
-    BKE_reportf(re->reports, RPT_ERROR, "QCycles solve failed on frame %d", re->scene->r.cfra);
     G.is_break = true;
     return;
   }

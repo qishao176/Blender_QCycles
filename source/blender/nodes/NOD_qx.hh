@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -133,6 +134,9 @@ struct GeometrySample {
   bool render = false;
 };
 struct Batch {
+  /* Host-only, valid until the synchronous request returns. */
+  bool protected_output = false;
+  std::function<bool()> is_canceled;
   Preview preview;
   GeometrySample sample;
   const int *triangles = nullptr;
@@ -177,17 +181,24 @@ class Evaluation {
 
  public:
   std::atomic<bool> failed{false};
+  /* Written under evaluations_lock. Read only after joining the evaluation. */
+  std::string error;
+  std::vector<std::string> warnings;
   std::weak_ptr<void> geometry_owner;
   explicit Evaluation(const void *call);
   ~Evaluation();
   void retain(const std::shared_ptr<ResourceLease> &resources);
   static Evaluation *get(const void *call);
-  static void fail(const void *call);
+  static void fail(const void *call, std::string reason);
+  static void warn(const void *call, std::string message);
 };
 struct Usage {
   bool external = false, stateful = false;
 };
 Usage usage(const bNodeTree &tree);
+bool uses_scene_time(const bNodeTree &tree);
+Usage usage(const bNodeTree &tree, bool &r_transient);
+bool has_preview(int object);
 bool uses_extension(const Object &object);
 }  // namespace nodes::qx
 }  // namespace blender

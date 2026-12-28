@@ -256,7 +256,7 @@ static bool depends_on_time(Scene * /*scene*/, ModifierData *md)
     }
   }
   nodes::EvalDependencies eval_deps = nodes::gather_eval_dependencies_recursive(*nmd->node_group);
-  return eval_deps.time_dependent;
+  return eval_deps.time_dependent || nodes::qx::uses_scene_time(*tree);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -949,13 +949,13 @@ static BakeFrameIndices get_bake_frame_indices(
   return frame_indices;
 }
 
-static void ensure_bake_loaded(bake::NodeBakeCache &bake_cache, bake::FrameCache &frame_cache)
+static bool ensure_bake_loaded(bake::NodeBakeCache &bake_cache, bake::FrameCache &frame_cache)
 {
   if (!frame_cache.values.is_empty()) {
-    return;
+    return true;
   }
   if (!frame_cache.meta_data_source.has_value()) {
-    return;
+    return true;
   }
   if (bake_cache.memory_blob_reader) {
     if (const auto *meta_buffer = std::get_if<Span<std::byte>>(&*frame_cache.meta_data_source)) {
@@ -965,27 +965,28 @@ static void ensure_bake_loaded(bake::NodeBakeCache &bake_cache, bake::FrameCache
       std::optional<bake::BakeValues> bake_state = bake::deserialize_bake(
           meta_stream, *bake_cache.memory_blob_reader, *bake_cache.blob_sharing);
       if (!bake_state.has_value()) {
-        return;
+        return false;
       }
       frame_cache.values = std::move(*bake_state);
-      return;
+      return true;
     }
   }
   if (!bake_cache.blobs_dir) {
-    return;
+    return false;
   }
   const auto *meta_path = std::get_if<std::string>(&*frame_cache.meta_data_source);
   if (!meta_path) {
-    return;
+    return false;
   }
   bake::DiskBlobReader blob_reader{*bake_cache.blobs_dir};
   fstream meta_file{*meta_path};
   std::optional<bake::BakeValues> bake_values = bake::deserialize_bake(
       meta_file, blob_reader, *bake_cache.blob_sharing);
   if (!bake_values.has_value()) {
-    return;
+    return false;
   }
   frame_cache.values = std::move(*bake_values);
+  return true;
 }
 
 static bool try_find_baked_data(const NodesModifierBake &bake,
@@ -1072,6 +1073,54 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
   float fps_;
   bool has_invalid_simulation_ = false;
 
+  /* External workers can fail downstream of StoreNewState. Keep a view of the
+   * retained prefix and at most one candidate per zone. Never copy history. */
+  struct Pending {
+    int64_t keep;
+    bake::CacheStatus status;
+    std::unique_ptr<bake::FrameCache> frame;
+  };
+  bool guarded_;
+  mutable Map<bake::SimulationNodeCache *, Pending> pending_;
+
+  Pending &pending(bake::SimulationNodeCache &cache) const
+  {
+    return pending_.lookup_or_add_cb(&cache, [&]() {
+      return Pending{cache.bake.frames.size(), cache.cache_status, nullptr};
+    });
+  }
+
+  void plan_edits()
+  {
+    for (auto item : modifier_cache_->simulation_cache_by_id.items()) {
+      auto &cache = *item.value;
+      if (cache.cache_status == bake::CacheStatus::Baked) {
+        continue;
+      }
+      Pending &edit = pending(cache);
+      if (nmd_.modifier.flag & eModifierFlag_UserModified) {
+        edit.status = bake::CacheStatus::Invalid;
+        /* Recompute from the last state strictly before the edited frame.
+         * Future states derived from the replaced frame cannot survive. */
+        edit.keep = binary_search::first_if(cache.bake.frames, [&](const auto &frame) {
+          return frame->frame >= current_frame_;
+        });
+      }
+      if (edit.status == bake::CacheStatus::Invalid) {
+        const auto range = bake::get_node_bake_frame_range(*scene_, *ctx_.object, nmd_, item.key);
+        if (range && (current_frame_ <= SubFrame(int(range->start())) ||
+                      (edit.keep && current_frame_ < cache.bake.frames.first()->frame)))
+        {
+          edit.keep = 0;
+          edit.status = bake::CacheStatus::Valid;
+        }
+        else {
+          has_invalid_simulation_ = true;
+        }
+      }
+    }
+  }
+
  public:
   struct DataPerZone {
     nodes::SimulationZoneBehavior behavior;
@@ -1080,8 +1129,36 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
 
   mutable Map<int, std::unique_ptr<DataPerZone>> data_by_zone_id;
 
-  NodesModifierSimulationParams(NodesModifierData &nmd, const ModifierEvalContext &ctx)
-      : nmd_(nmd), ctx_(ctx)
+  void commit()
+  {
+    if (pending_.is_empty()) {
+      return;
+    }
+    std::lock_guard lock{modifier_cache_->mutex};
+    /* Allocate before replacing any existing frame. */
+    for (auto item : pending_.items()) {
+      if (item.value.frame) {
+        item.key->bake.frames.reserve(item.value.keep + 1);
+      }
+    }
+    for (auto item : pending_.items()) {
+      auto &cache = *item.key;
+      if (cache.cache_status == bake::CacheStatus::Baked) {
+        continue;
+      }
+      Pending &edit = item.value;
+      cache.cache_status = edit.status;
+      cache.bake.frames.resize(edit.keep);
+      if (edit.frame) {
+        cache.bake.frames.append(std::move(edit.frame));
+      }
+    }
+  }
+
+  NodesModifierSimulationParams(NodesModifierData &nmd,
+                                const ModifierEvalContext &ctx,
+                                const bool guarded)
+      : nmd_(nmd), ctx_(ctx), guarded_(guarded)
   {
     const Depsgraph *depsgraph = ctx_.depsgraph;
     bmain_ = DEG_get_bmain(depsgraph);
@@ -1097,6 +1174,10 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
       return;
     }
     std::lock_guard lock{modifier_cache_->mutex};
+    if (guarded_ && depsgraph_is_active_) {
+      this->plan_edits();
+      return;
+    }
     if (depsgraph_is_active_) {
       /* Invalidate data on user edits. */
       if (nmd.modifier.flag & eModifierFlag_UserModified) {
@@ -1198,16 +1279,74 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
       }
     }
 
+    Pending *edit = guarded_ && depsgraph_is_active_ &&
+                            node_cache.cache_status != bake::CacheStatus::Baked ?
+                        &pending(node_cache) :
+                        nullptr;
+    auto frames = node_cache.bake.frames.as_span();
+    if (edit) {
+      frames = frames.take_front(edit->keep);
+    }
     /* If there are no baked frames, we don't need keep track of the data-blocks. */
-    if (!node_cache.bake.frames.is_empty() || node_cache.prev_cache.has_value()) {
+    if (!frames.is_empty() || node_cache.prev_cache.has_value()) {
       for (const NodesModifierDataBlock &data_block : Span{bake.data_blocks, bake.data_blocks_num})
       {
         data_block_map.old_mappings.add(data_block, data_block.id);
       }
     }
 
-    const BakeFrameIndices frame_indices = get_bake_frame_indices(node_cache.bake.frames,
-                                                                  current_frame_);
+    const BakeFrameIndices frame_indices = get_bake_frame_indices(frames, current_frame_);
+    if (guarded_ && DEG_get_mode(ctx_.depsgraph) == DAG_EVAL_RENDER) {
+      /* Only reached when the lazy graph actually requests this zone. A downstream
+       * Bake can supply the final geometry without any upstream history. */
+      if (current_frame_ < sim_start_frame) {
+        this->input_pass_through(zone_behavior);
+        this->output_pass_through(zone_behavior);
+        return;
+      }
+      /* A viewport jump can append a frame advanced by only one step. Neither an exact
+       * timestamp nor interpolation makes that invalid history safe for final output.
+       * After the simulation range Blender holds its last sample. Validate that too. */
+      const auto sample = std::min(current_frame_, sim_end_frame);
+      const auto indices = sample == current_frame_ ? frame_indices :
+                                                     get_bake_frame_indices(frames, sample);
+      const auto check_sample = [&]() -> const char * {
+        if (node_cache.cache_status == bake::CacheStatus::Invalid) {
+          return "invalid simulation history; replay from the start or bake";
+        }
+        if (indices.current) {
+          return ensure_bake_loaded(node_cache.bake, *frames[*indices.current]) ?
+                     nullptr :
+                     "cannot load simulation frame";
+        }
+        if (sample.subframe() == 0 || !indices.prev || !indices.next ||
+            frames[*indices.prev]->frame != SubFrame(sample.frame()) ||
+            frames[*indices.next]->frame != SubFrame(sample.frame() + 1))
+        {
+          return "missing simulation frame; replay sequentially or bake";
+        }
+        if (!ensure_bake_loaded(node_cache.bake, *frames[*indices.prev]) ||
+            !ensure_bake_loaded(node_cache.bake, *frames[*indices.next]))
+        {
+          return "cannot load simulation interpolation frames";
+        }
+        return nullptr;
+      };
+      if (const char *reason = check_sample()) {
+        nodes::qx::Evaluation::warn(ctx_.depsgraph,
+                                    fmt::format("{}/{} zone {} at {}: {}. Using zone input.",
+                                                ctx_.object->id.name + 2,
+                                                nmd_.modifier.name,
+                                                zone_id,
+                                                float(current_frame_),
+                                                reason));
+        this->input_pass_through(zone_behavior);
+        this->output_pass_through(zone_behavior);
+        return;
+      }
+      this->read_from_cache(indices, node_cache, zone_behavior);
+      return;
+    }
     if (node_cache.cache_status == bake::CacheStatus::Baked) {
       this->read_from_cache(frame_indices, node_cache, zone_behavior);
       return;
@@ -1216,7 +1355,7 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
       /* If the depsgraph is active, we allow creating new simulation states. Otherwise, the access
        * is read-only. */
       if (depsgraph_is_active_) {
-        if (node_cache.bake.frames.is_empty()) {
+        if (frames.is_empty()) {
           if (current_frame_ < sim_start_frame || current_frame_ > sim_end_frame) {
             /* Outside of simulation frame range, so ignore the simulation if there is no cache. */
             this->input_pass_through(zone_behavior);
@@ -1225,7 +1364,7 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
           }
           /* Initialize the simulation. */
           if (current_frame_ > sim_start_frame || has_invalid_simulation_) {
-            node_cache.cache_status = bake::CacheStatus::Invalid;
+            (edit ? edit->status : node_cache.cache_status) = bake::CacheStatus::Invalid;
           }
           this->input_pass_through(zone_behavior);
           this->output_store_frame_cache(node_cache, zone_behavior);
@@ -1239,7 +1378,7 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
           const bake::FrameCache &prev_frame_cache = *node_cache.bake.frames[*frame_indices.prev];
           const float real_delta_frames = float(current_frame_) - float(prev_frame_cache.frame);
           if (real_delta_frames != 1) {
-            node_cache.cache_status = bake::CacheStatus::Invalid;
+            (edit ? edit->status : node_cache.cache_status) = bake::CacheStatus::Invalid;
           }
           const float delta_frames = std::min(max_delta_frames, real_delta_frames);
           use_cache_info.delta_time = delta_frames / fps_;
@@ -1308,14 +1447,19 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
   {
     auto &store_new_state_info = zone_behavior.output.emplace<sim_output::StoreNewState>();
     store_new_state_info.store_fn =
-        [simulation_cache = modifier_cache_,
+        [this, simulation_cache = modifier_cache_,
          node_cache = &node_cache,
          current_frame = current_frame_](bke::bake::BakeValues values) {
           std::lock_guard lock{simulation_cache->mutex};
           auto frame_cache = std::make_unique<bake::FrameCache>();
           frame_cache->frame = current_frame;
           frame_cache->values = std::move(values);
-          node_cache->bake.frames.append(std::move(frame_cache));
+          if (guarded_) {
+            pending(*node_cache).frame = std::move(frame_cache);
+          }
+          else {
+            node_cache->bake.frames.append(std::move(frame_cache));
+          }
         };
   }
 
@@ -1739,10 +1883,26 @@ static void modifyGeometry(ModifierData *md,
 
   const bNodeTree &tree = *nmd->node_group;
 
-  const auto usage = nodes::qx::usage(tree);
-  if (usage.external && usage.stateful) {
-    nodes::qx::Evaluation::fail(ctx->depsgraph);
-    BKE_modifier_set_error(ctx->object, md, "QCycles feedback simulation is not supported");
+  bool transient = false;
+  const auto usage = nodes::qx::usage(tree, transient);
+  const auto fail_output = [&](const char *reason) {
+    nodes::qx::Evaluation::fail(ctx->depsgraph,
+                                fmt::format("{}/{} at {}: {}",
+                                            ctx->object->id.name + 2,
+                                            md->name,
+                                            DEG_get_ctime(ctx->depsgraph),
+                                            reason));
+  };
+  const bool guarded = usage.external && usage.stateful;
+  /* These constraints protect state writes. Rendering only reads the requested
+   * zones and must not reject an upstream branch hidden by a downstream bake. */
+  if (DEG_get_mode(ctx->depsgraph) != DAG_EVAL_RENDER && usage.stateful &&
+      ((guarded && (!(ctx->object->flag & OB_FLAG_USE_SIMULATION_CACHE) || transient)) ||
+       nodes::qx::has_preview(int(DEG_get_original_id(&ctx->object->id)->session_uid))))
+  {
+    fail_output("Simulation requires frame caching and persistent inputs");
+    BKE_modifier_set_error(
+        ctx->object, md, "Simulation requires frame caching and persistent inputs");
     return;
   }
 
@@ -1751,7 +1911,7 @@ static void modifyGeometry(ModifierData *md,
   if (output_node == nullptr) {
     BKE_modifier_set_error(ctx->object, md, "Node group must have a group output node");
     if (usage.external) {
-      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      fail_output(md->error);
       return;
     }
     geometry_set.clear();
@@ -1762,7 +1922,7 @@ static void modifyGeometry(ModifierData *md,
   if (group_outputs.is_empty()) {
     BKE_modifier_set_error(ctx->object, md, "Node group must have an output socket");
     if (usage.external) {
-      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      fail_output(md->error);
       return;
     }
     geometry_set.clear();
@@ -1773,7 +1933,7 @@ static void modifyGeometry(ModifierData *md,
   if (!STREQ(first_output_socket->idname, "NodeSocketGeometry")) {
     BKE_modifier_set_error(ctx->object, md, "Node group's first output must be a geometry");
     if (usage.external) {
-      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      fail_output(md->error);
       return;
     }
     geometry_set.clear();
@@ -1785,7 +1945,7 @@ static void modifyGeometry(ModifierData *md,
   if (lf_graph_info == nullptr) {
     BKE_modifier_set_error(ctx->object, md, "Cannot evaluate node group");
     if (usage.external) {
-      nodes::qx::Evaluation::fail(ctx->depsgraph);
+      fail_output(md->error);
       return;
     }
     geometry_set.clear();
@@ -1809,7 +1969,7 @@ static void modifyGeometry(ModifierData *md,
   auto eval_log = std::make_unique<nodes::eval_log::NodesEvalLog>();
   call_data.modifier_data = &modifier_eval_data;
 
-  NodesModifierSimulationParams simulation_params(*nmd, *ctx);
+  NodesModifierSimulationParams simulation_params(*nmd, *ctx, guarded);
   call_data.simulation_params = &simulation_params;
   NodesModifierBakeParams bake_params{*nmd, *ctx};
   call_data.bake_params = &bake_params;
@@ -1837,8 +1997,8 @@ static void modifyGeometry(ModifierData *md,
   bke::GeometrySet original;
   if (usage.external) {
     /* Bake runs its own transaction. Never read or seed live samples during that job. */
-    if (DEG_get_mode(ctx->depsgraph) == DAG_EVAL_RENDER ||
-        (DEG_is_active(ctx->depsgraph) && !nodes::qx::Evaluation::get(ctx->depsgraph)))
+    if (!guarded && (DEG_get_mode(ctx->depsgraph) == DAG_EVAL_RENDER ||
+                     (DEG_is_active(ctx->depsgraph) && !nodes::qx::Evaluation::get(ctx->depsgraph))))
     {
       evaluation.geometry_owner = nmd->runtime->cache;
     }
@@ -1846,16 +2006,18 @@ static void modifyGeometry(ModifierData *md,
   }
   geometry_set = nodes::execute_geometry_nodes_on_geometry(
       tree, properties_ptr, modifier_compute_context, call_data, std::move(geometry_set));
-  if (evaluation.failed) {
-    nodes::qx::Evaluation::fail(ctx->depsgraph);
+  if (evaluation.failed || (guarded && G.is_break)) {
+    const char *reason = evaluation.error.empty() ? "CANCELLED" : evaluation.error.c_str();
+    fail_output(reason);
     geometry_set = std::move(original);
-    BKE_modifier_set_error(ctx->object, md, "QCycles extension failed, modifier rolled back");
+    BKE_modifier_set_error(ctx->object, md, "QCycles modifier rolled back: %s", reason);
     if (logging_enabled(ctx)) {
       nmd_orig->runtime->eval_log = std::move(eval_log);
     }
     return;
   }
 
+  simulation_params.commit();
   if (logging_enabled(ctx)) {
     nmd_orig->runtime->eval_log = std::move(eval_log);
   }

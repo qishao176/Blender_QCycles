@@ -242,11 +242,51 @@ static std::string execute_schema(GeoNodeExecParams &params,
   using namespace qx_wire;
   const auto &ports = effect.ports;
   const size_t size = ports.size();
+  const bool full = effect.schema.starts_with("1F\n");
+  const bool step = effect.schema.starts_with("1D\n");
+  SimulationSample sample{};
+  if (full || step) {
+    const ComputeContext *context = params.user_data()->compute_context;
+    const ComputeContextHash &hash = context->hash();
+    const Scene *scene = DEG_get_input_scene(params.depsgraph());
+    sample = {{hash.v1, hash.v2},
+              DEG_get_ctime(params.depsgraph()),
+              float(scene->r.frs_sec) / scene->r.frs_sec_base,
+              params.node().identifier,
+              -1,
+              -1,
+              uint32_t(scene->id.session_uid)};
+    if (!std::isfinite(sample.frame) || !(sample.fps > 0) || !std::isfinite(sample.fps)) {
+      return "INVALID_SCENE_TIME";
+    }
+    for (; context; context = context->parent()) {
+      if (auto *zone = dynamic_cast<const bke::SimulationZoneComputeContext *>(context)) {
+        if (sample.zone == -1) {
+          sample.zone = zone->output_node_id();
+        }
+      }
+      if (auto *repeat = dynamic_cast<const bke::RepeatZoneComputeContext *>(context)) {
+        if (sample.iteration == -1) {
+          sample.iteration = repeat->iteration();
+        }
+      }
+    }
+  }
   if (effect.preview) {
     const auto *data = params.user_data()->call_data->modifier_data;
     const auto *context = dynamic_cast<const bke::GeometryNodesModifierComputeContext *>(
         params.user_data()->compute_context);
-    if (context && data && data->self_object) {
+    const bool render = DEG_get_mode(params.depsgraph()) == DAG_EVAL_RENDER;
+    if (render) {
+      /* Never sample or stop an interactive session on behalf of a render. */
+      const std::string owner = data && data->self_object ? data->self_object->id.name + 2 : "";
+      qx::Evaluation::warn(params.depsgraph(),
+                           owner + "/" + params.node().name + " " +
+                               qx::binding(params.node(), "qx_package") + " at " +
+                               std::to_string(DEG_get_ctime(params.depsgraph())) +
+                               ": PREVIEW_ONLY. Using input geometry.");
+    }
+    else if (context && data && data->self_object) {
       batch.preview = qx::preview_for(
           package,
           int(DEG_get_original_id(&data->self_object->id)->session_uid),
@@ -254,6 +294,9 @@ static std::string execute_schema(GeoNodeExecParams &params,
           params.node());
     }
     if (!batch.preview.session) {
+      if (!render && batch.protected_output) {
+        return "PREVIEW_ONLY: cannot bake an inactive preview as solver output";
+      }
       for (const auto &port : ports) {
         if (port.output) {
           params.set_output(UString(port.id),
@@ -325,6 +368,12 @@ static std::string execute_schema(GeoNodeExecParams &params,
     {
       return "BAD_INPUT_LAYOUT";
     }
+  }
+  if (full || step) {
+    if (!plan.add(Single, 1, true)) {
+      return "BAD_TIME_LAYOUT";
+    }
+    plan.inputs[size] = reinterpret_cast<const float *>(&sample);
   }
   if (effect.triangles) {
     for (const size_t i : auxiliary) {
@@ -444,10 +493,10 @@ static std::string execute_schema(GeoNodeExecParams &params,
         corners[c] = int3(verts[c], edges[c], face);
       }
     }
+    plan.inputs[size + auxiliary.size()] = reinterpret_cast<const float *>(corners.get());
     const Scene *scene = DEG_get_input_scene(params.depsgraph());
     scene_time[0] = DEG_get_ctime(params.depsgraph());
     scene_time[1] = float(scene->r.frs_sec) / scene->r.frs_sec_base;
-    plan.inputs[size + auxiliary.size()] = reinterpret_cast<const float *>(corners.get());
     plan.inputs[size + auxiliary.size() + 1] = scene_time;
   }
   std::vector<std::unique_ptr<int[]>> indices;
@@ -600,7 +649,17 @@ static void execute(GeoNodeExecParams params)
   auto *scope = qx::Evaluation::get(params.user_data()->call_data);
   auto fail = [&](const std::string &message) {
     if (scope) {
-      scope->failed = true;
+      std::string path = node.name;
+      for (const ComputeContext *ctx = params.user_data()->compute_context; ctx;
+           ctx = ctx->parent())
+      {
+        if (const auto *group = dynamic_cast<const bke::GroupNodeComputeContext *>(ctx)) {
+          path = std::to_string(group->node_id()) + "/" + path;
+        }
+      }
+      qx::Evaluation::fail(params.user_data()->call_data,
+                           qx::binding(node, "qx_package") + " " + qx::binding(node, "qx_effect") +
+                               " [" + path + "] " + message);
     }
     params.error_message_add(NodeWarningType::Error, message);
     if (!(node.custom2 & 1)) {
@@ -626,7 +685,7 @@ static void execute(GeoNodeExecParams params)
     return fail("Node extensions are disabled. Enable Trust Node Extensions in Preferences");
   }
   if (!scope) {
-    return fail("This node requires a stateless Geometry Nodes modifier");
+    return fail("This node requires a Geometry Nodes modifier");
   }
   if (scope->failed) {
     return fail("An earlier node failed in this modifier");
@@ -637,6 +696,7 @@ static void execute(GeoNodeExecParams params)
     return fail("Render evaluation requires a guarded dependency graph");
   }
   qx::Batch batch{};
+  batch.protected_output = render || qx::Evaluation::get(graph);
   if (graph && !scope->geometry_owner.expired()) {
     const ComputeContextHash &hash = params.user_data()->compute_context->hash();
     batch.sample.owner = scope->geometry_owner;

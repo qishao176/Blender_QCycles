@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "BKE_curve.hh"
+#include "BKE_global.hh"
 #include "BKE_idprop.hh"
 #include "BKE_key.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_memory_cache.hh"
 #include "BLI_memory_counter.hh"
+#include "BLI_path_utils.hh"
 #include "BLI_simd.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_string_utf8.hh"
@@ -363,7 +365,8 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     pending = 3;
   }
   else if (compositor ? (line != "1C" && line != "1B") :
-                        (line != "1G" && line != "1P" && line != "1T" && line != "1S"))
+                        (line != "1G" && line != "1P" && line != "1T" && line != "1S" &&
+                         line != "1F" && line != "1D"))
   {
     return false;
   }
@@ -723,6 +726,20 @@ bool install(std::string key,
       return false;
     }
     const bool surface = effect.schema.starts_with("1S\n");
+    const bool full = effect.schema.starts_with("1F\n");
+    const bool step = effect.schema.starts_with("1D\n");
+    if (full || step) {
+      bool delta = false;
+      for (const Port &port : effect.ports) {
+        if (port.type == Private) {
+          return false;
+        }
+        delta |= !port.output && !port.varying && port.id == "delta_time" && port.type == Scalar;
+      }
+      if (step && !delta) {
+        return false;
+      }
+    }
     effect.triangles = surface || effect.schema.starts_with("1T\n");
     effect.preview = effect.triangles || effect.schema.starts_with("1P\n");
     if (effect.preview) {
@@ -776,6 +793,10 @@ bool install(std::string key,
       effect.layout.push_back({"$corners", CornerIndices, SurfaceCorners, 1, 12, 0, 0});
       effect.layout.push_back({"$time", Vec3, Single, 1, 12, 0, 0});
       effect.layout.push_back({"$split", EdgeBoolean, SurfaceEdges, 2, 4, 0, 0});
+    }
+    if (full || step) {
+      effect.layout.push_back(
+          {"$simulation", SimulationInfo, Single, 1, sizeof(SimulationSample), 0, 0});
     }
     effect.curve_2d = effect.schema.starts_with("1B\n");
     if (effect.curve_2d) {
@@ -1147,9 +1168,43 @@ static std::string reply_diagnostic(const Reply &reply)
   return std::string(reply.diagnostic, length);
 }
 
-static std::string exchange_task(
-    const Module &p, Task &task, Reply &reply, uint64_t epoch, Clock::time_point end)
+/* A package may specify a tighter deadline. A missing package deadline must not
+ * strand an unattended render. Read the host setting once, outside the polling loop. */
+static int output_timeout_ms()
 {
+  static const int limit = []() {
+    if (const char *setting = BLI_getenv("QCYCLES_NODE_OUTPUT_TIMEOUT_MS")) {
+      const char *end = setting + strlen(setting);
+      int value = 0;
+      const auto parsed = std::from_chars(setting, end, value);
+      if (parsed.ec == std::errc{} && parsed.ptr == end && value > 0) {
+        return value;
+      }
+    }
+    return 300000;
+  }();
+  return limit;
+}
+
+static bool canceled(const Module &p, const Batch &b, const uint64_t epoch)
+{
+  return !current(p, epoch) || ((G.background || b.protected_output) && G.is_break) ||
+         (b.is_canceled && b.is_canceled());
+}
+
+static std::string exchange_task(const Module &p,
+                                 const Batch &b,
+                                 Task &task,
+                                 Reply &reply,
+                                 uint64_t epoch,
+                                 Clock::time_point end)
+{
+  if (canceled(p, b, epoch)) {
+    return "CANCELLED";
+  }
+  if (Clock::now() >= end) {
+    return "TIMEOUT";
+  }
   Child &c = *p->child;
   task.header.generation = c.generation;
   memcpy(task.package, p->key.c_str(), p->key.size() + 1);
@@ -1160,7 +1215,7 @@ static std::string exchange_task(
   }
   HANDLE waits[] = {c.process.h, c.done.h};
   while (true) {
-    if (!current(p, epoch)) {
+    if (canceled(p, b, epoch)) {
       return "CANCELLED";
     }
     if (Clock::now() >= end) {
@@ -1178,7 +1233,7 @@ static std::string exchange_task(
     break;
   }
   memcpy(&reply, c.response.data, sizeof(reply));
-  if (!current(p, epoch)) {
+  if (canceled(p, b, epoch)) {
     return "CANCELLED";
   }
   if (Clock::now() >= end) {
@@ -1637,7 +1692,8 @@ static std::string attempt(const Module &p,
         }
         memcpy(dst, &ticket, sizeof(ticket));
       }
-      else if (plane.type == TriangleIndices || plane.type == CornerIndices) {
+      else if (plane.type == TriangleIndices || plane.type == CornerIndices ||
+               plane.type == SimulationInfo) {
         memcpy(dst, plan.inputs[i], plane.count * plane.stride);
       }
       else if (!copy_finite(dst, plan.inputs[i], plane.count * plane.stride / 4)) {
@@ -1734,9 +1790,12 @@ static std::string attempt(const Module &p,
       memcpy(out.data.get(), data + prefix_size + input_bytes, bytes);
       out.epoch = epoch;
       out.warning = cached->warning;
+      if (Clock::now() >= end) {
+        return "TIMEOUT";
+      }
       {
         std::lock_guard lock(registry_lock);
-        if (!current(p, epoch)) {
+        if (!current(p, epoch) || G.is_break) {
           return "CANCELLED";
         }
         recycle_input();
@@ -1787,7 +1846,7 @@ static std::string attempt(const Module &p,
       p->info.pid = p->child->pid;
       p->info.generation = p->child->generation;
     }
-    const std::string err = exchange_task(p, task, reply, epoch, end);
+    const std::string err = exchange_task(p, b, task, reply, epoch, end);
     if (!err.empty() || reply.bytes || reply.count || reply.offset || reply.stride ||
         reply.format || reply.access)
     {
@@ -1835,7 +1894,7 @@ static std::string attempt(const Module &p,
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
   memcpy(task.offset, b.offset, sizeof(task.offset));
-  const std::string err = exchange_task(p, task, reply, epoch, end);
+  const std::string err = exchange_task(p, b, task, reply, epoch, end);
   if (!err.empty()) {
     if (gpu && (err == "GPU_OOM" || err == "UNSUPPORTED")) {
       if (reply.offset || reply.bytes || reply.count || reply.stride || reply.format || reply.access)
@@ -1909,8 +1968,11 @@ static std::string attempt(const Module &p,
   if (!finite) {
     return fail("NON_FINITE");
   }
-  if (!current(p, epoch)) {
+  if (canceled(p, b, epoch)) {
     return fail("CANCELLED");
+  }
+  if (Clock::now() >= end) {
+    return fail("TIMEOUT");
   }
   out.epoch = epoch;
   const auto checked = Clock::now();
@@ -1986,22 +2048,27 @@ std::string run(const Module &p, const Batch &b, Reservation &lease, Candidate &
 #ifndef _WIN32
   return "UNSUPPORTED_PLATFORM";
 #else
-  /* A package may opt into one deadline for queueing, startup, execution and fallback.
-   * Without one, keep polling for cancellation and process exit just as before. */
-  const auto end = p->timeout ? Clock::now() + std::chrono::milliseconds(p->timeout) :
-                                Clock::time_point::max();
+  int timeout = p->timeout;
+  if (G.background || b.protected_output) {
+    timeout = timeout ? std::min(timeout, output_timeout_ms()) : output_timeout_ms();
+  }
+  const auto end = timeout ? Clock::now() + std::chrono::milliseconds(timeout) :
+                             Clock::time_point::max();
   const uint64_t epoch = p->epoch;
   std::unique_lock lock(p->lane, std::defer_lock);
   while (!lock.try_lock_for(std::chrono::milliseconds(10))) {
-    if (!current(p, epoch)) {
+    if (canceled(p, b, epoch)) {
       return "CANCELLED";
     }
     if (Clock::now() >= end) {
       return "QUEUE_TIMEOUT";
     }
   }
-  if (!current(p, epoch)) {
+  if (canceled(p, b, epoch)) {
     return "CANCELLED";
+  }
+  if (Clock::now() >= end) {
+    return "QUEUE_TIMEOUT";
   }
   bool retryable = false;
   const std::string error = attempt(
@@ -2010,7 +2077,7 @@ std::string run(const Module &p, const Batch &b, Reservation &lease, Candidate &
     return error;
   }
   /* Never extend the original deadline or capture a new cancellation token on retry. */
-  if (!current(p, epoch)) {
+  if (canceled(p, b, epoch)) {
     return "CANCELLED";
   }
   if (Clock::now() >= end) {
@@ -2038,7 +2105,8 @@ Evaluation::~Evaluation()
     std::lock_guard lock(evaluations_lock);
     if (previous_) {
       evaluations[call_] = previous_;
-      if (failed) {
+      if (failed && !previous_->failed) {
+        previous_->error = std::move(error);
         previous_->failed = true;
       }
     }
@@ -2060,16 +2128,31 @@ void Evaluation::retain(const std::shared_ptr<ResourceLease> &resources)
   resources_.push_back(resources);
 }
 
-void Evaluation::fail(const void *call)
+void Evaluation::fail(const void *call, std::string reason)
 {
   std::lock_guard lock(evaluations_lock);
   auto it = evaluations.find(call);
-  if (it != evaluations.end()) {
+  if (it != evaluations.end() && !it->second->failed) {
+    it->second->error = std::move(reason);
     it->second->failed = true;
   }
 }
 
-static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTree *> &visited)
+void Evaluation::warn(const void *call, std::string message)
+{
+  std::lock_guard lock(evaluations_lock);
+  auto it = evaluations.find(call);
+  if (it != evaluations.end()) {
+    it->second->warnings.push_back(std::move(message));
+  }
+}
+
+struct Inspection : Usage {
+  bool scene_time = false;
+  bool transient = false;
+};
+
+static void inspect(const bNodeTree &tree, Inspection &flags, std::set<const bNodeTree *> &visited)
 {
   tree.ensure_topology_cache();
   if (!tree.group_nodes().is_empty() && !visited.insert(&tree).second) {
@@ -2080,9 +2163,24 @@ static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTre
   /* Blender routes muted nodes through their internal links without executing the worker.
    * A bypassed extension must not block native operations such as applying a modifier. */
   for (const bNode *node : tree.nodes_by_type(bridge)) {
+    /* Geometry workers have no implicit side effects. An unlinked output cannot
+     * feed a viewer, bake or group output. Keep linked and nested paths conservative. */
+    if (tree.type == NTREE_GEOMETRY &&
+        std::ranges::none_of(node->output_sockets(), [](const bNodeSocket *socket) {
+          return socket->is_directly_linked();
+        }))
+    {
+      continue;
+    }
     if (!node->is_muted()) {
       flags.external = true;
-      break;
+      if (node->custom2 & 1) {
+        const std::string schema = binding(*node, "qx_schema");
+        flags.scene_time |= schema.starts_with("1F\n") || schema.starts_with("1D\n");
+        flags.transient |= schema.starts_with("1P\n") || schema.starts_with("1T\n") ||
+                           schema.starts_with("1S\n") ||
+                           schema.find(" NodeSocketBundle#") != std::string::npos;
+      }
     }
   }
   flags.stateful |= !tree.nodes_by_type("GeometryNodeSimulationOutput"_ustr).is_empty();
@@ -2092,12 +2190,37 @@ static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTre
     }
   }
 }
-Usage usage(const bNodeTree &tree)
+static Inspection inspect_tree(const bNodeTree &tree)
 {
-  Usage flags;
+  Inspection flags;
   std::set<const bNodeTree *> visited;
   inspect(tree, flags, visited);
   return flags;
+}
+
+Usage usage(const bNodeTree &tree)
+{
+  return inspect_tree(tree);
+}
+bool uses_scene_time(const bNodeTree &tree)
+{
+  return inspect_tree(tree).scene_time;
+}
+Usage usage(const bNodeTree &tree, bool &r_transient)
+{
+  const Inspection flags = inspect_tree(tree);
+  r_transient = flags.transient;
+  return flags;
+}
+bool has_preview(const int object)
+{
+  std::lock_guard lock(registry_lock);
+  for (const auto &item : registry) {
+    if (item.second->preview.session && item.second->object == object) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool uses_extension(const Object &object)

@@ -1265,9 +1265,19 @@ bool modifier_apply(Main *bmain,
                     bool keep_modifier,
                     const bool do_all_keyframes)
 {
-  if (nodes::qx::uses_extension(*ob)) {
-    BKE_report(reports, RPT_ERROR, "Applying a stack with QCycles extensions is unavailable");
-    return false;
+  /* Apply can force its target on even when disabled. Keep the write-back guard for
+   * that target and enabled predecessors, not unrelated modifiers below it. */
+  for (const ModifierData &item : ob->modifiers) {
+    if (item.type == eModifierType_Nodes && (&item == md || (item.mode & eModifierMode_Realtime))) {
+      const auto *tree = reinterpret_cast<const NodesModifierData &>(item).node_group;
+      if (tree && nodes::qx::usage(*tree).external) {
+        BKE_report(reports, RPT_ERROR, "Applying a stack with QCycles extensions is unavailable");
+        return false;
+      }
+    }
+    if (&item == md) {
+      break;
+    }
   }
   if (BKE_object_is_in_editmode(ob)) {
     BKE_report(reports, RPT_ERROR, "Modifiers cannot be applied in edit mode");

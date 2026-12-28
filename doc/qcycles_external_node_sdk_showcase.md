@@ -1,4 +1,4 @@
-# QCycles 节点 SDK 开发指引与验收 1.17
+# QCycles 节点 SDK 开发指引与验收 1.19
 
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
 
@@ -509,6 +509,38 @@ $env:BLENDER_USER_DATAFILES = "$dir/datafiles"
 
 脚本覆盖端点、分段中点、闭合回绕、分辨率 1 与 64、坐标修改、单独请求各输出、动画、错误帧不落盘、禁用后重开再启用。预期打印 `PATH2D PASS`。另用窗口验证两个编辑器的拖动、图标开关、取消、撤销、重做、静音、已动画曲线和关闭信任。用 CPU 与 GPU 合成器各渲染第 1、49、97 帧，标记中心相对于画面中心应为 (−296, −96)、(0, 0)、(290, 92)。检查导线没有写入 EXR。此例 Worker 始终用 CPU，GPU 合成器只消费单值。此测试不覆盖 Worker 设备分配或显存不足。
 
+### 批量创建原生几何操控器
+
+[示例包](../tools/qcycles_nodes/controls/nodes.json)在原始网格的每个点上声明一个移动圆环，再用一个向量输入控制三轴中心，三个标量输入控制范围、方向和高度。[独立 Worker](../tools/qcycles_nodes/controls/worker.cc)计算高度衰减，下游使用原生 Instance on Points。示例需同时支持 `dynamic_gizmo_v1` 与 `gizmo_interaction_v1`。点树脚小圈可展开原生三轴。Shift 单击切换多选，点空白收起。点击中心圆环可切换附属的范围、旋转与高度工具。
+
+本例按物体管理显示，复用宿主对活动物体的筛选。选中 Grove 时可在视口直接编辑树木，取消选择 Grove 或切换到其他活动物体后，Grove 的整组控件隐藏。仅取消选择 Scatter 节点仍能编辑树木。点空白收起三轴与取消选择物体是两个操作。
+
+按[显示约定](qcycles_external_node_sdk_contract.md#插件的-gizmo-显示责任)，若改用插件一键开关，可让 tree、field、extent、direction、height 五项都声明 `"enable":"show_handles"`，并在同一节点提供未连线的 SINGLE Float 输入 `show_handles`。插件面板按钮一次把该值切换到 0 或 1。验证关闭后连已展开的工具也无法拾取，其他插件的控件和几何结果保持不变。
+
+Windows x64 Native Tools 终端在仓库根目录执行下面的命令，替换 Blender 路径。示例创建工厂配置的临时会话，请勿在已有工程直接运行 example.py。
+
+```powershell
+python tools/qcycles_nodes/controls/build.py .
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test-undo
+```
+
+[界面测试](../tests/qcycles_nodes/test_dynamic_gizmos.py)用真实窗口事件拖动树旁圆环、中心圆环、三轴、方头杆、旋转环和单轴箭头。核对另七棵树不动、撤销重做、保存重开、三轮重复区、4,225 个点中仅 ID 4224 变化、命名属性和可见性。密集测试将目标点与其余点错开，未评估重叠控件的挑选精度。最后故意传空 Mesh 并关闭扩展信任，预期出现两条修改器回滚提示。单独的 --test-undo 进程模拟 Ctrl+Z 和 Ctrl+Shift+Z，逐步核对网格、节点值和求值结果，覆盖取消、删除物体后恢复和重绑。行为与限制详见[控件契约](qcycles_external_node_sdk_contract.md#动态视口操控器)。
+
+可选的[高负载 IPR 回归](../tests/qcycles_nodes/test_gizmo_ipr.py)需要带 DLSS RR 视口读回探针的 QCycles、支持 OptiX 的设备和可用的 DLSS 驱动。使用临时工厂配置、合成场景和真实窗口事件。以下两种负载分别运行。请先确认机器有足够的空闲内存和显存。
+
+```powershell
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test-ipr
+$env:QX_IPR_DISTINCT = '1'
+$env:QX_IPR_OBJECTS = '8192'
+python tools/qcycles_nodes/controls/launch.py --blender <blender.exe> --zip qx_controls.zip --test-ipr
+```
+
+默认 128×128 个原生点手柄，2048×2048 面网格和 1024 个共享网格的额外物体。可用 QX_IPR_SIDE、QX_IPR_GRID、QX_IPR_OBJECTS 改变规模。QX_IPR_DISTINCT=1 时改用独立网格数据块，停用大平面作为光源的采样，单独考察大量网格的负担。两种负载不作等量性能对比。手柄全部显示，单独移开被测试的点以免遮挡。密集区的点选精度不在验收范围。
+
+在两个视图层间切换，分别检查红蓝表面。连续快速发出切换请求后只验最终层。日志要有 OptiX 设备、DLSS RR progressive 与 realtime 成功记录，逐轮检查 64 样本的渐进重建 RGBA 尺寸、有限值与主色。测试在 IPR 中拖动、撤销、重做、取消和重启预览。以 Blender 退出码、日志和实际几何共同判断。计时包含依赖图同步、GPU 读回与测试轮询，并非渲染帧率。此用例不测试单独的 DLSS 5 NR 合成节点。
+
 ### 在原生界面控制 Gizmo
 
 1. 安装 qx_schema.zip。在几何编辑器中添加 Blend Points，接入同点序的两份网格。将一个原生 Value 同时连接到 Strength 和 Linear Gizmo 的 Value。用 Join Geometry 合并 Moved 与 Linear Gizmo 的 Transform，再接组输出。选中 Value 或固定其输出插槽的操控器。在 3D 视图的操控器弹出面板中打开总开关和活动修改器。保持对应节点编辑器打开。拖动箭头时 Blender 修改 Value，再由常规节点树重新求值。
@@ -936,7 +968,7 @@ $exe = "./build/prod/install/blender.exe"
 
 ### 抓取与解算验收
 
-- 后台 zones 用例保持帧号不变，Object Info 连接外部位移，连续移动与重复读取分别验证更新和无新增请求。重复区 3 次迭代派发 3 次。同一修改器里无论外挂在模拟区内外都拒绝且不派发。上游单独原生模拟修改器、下游普通外部修改器可更新。
+- 后台 zones 用例保持帧号不变，Object Info 连接外部位移，连续移动与重复读取分别验证更新和无新增请求。重复区 3 次迭代派发 3 次。同一修改器里外挂可在模拟区内外按需执行。上游单独原生模拟修改器、下游普通外部修改器可更新。
 - 本机独立工具实验采用可信 WorkSpaceTool 和模态操作器，射线命中固定拓扑布面的最近面顶点，独立控制物体传递索引与局部位移。原生节点组合权重与固定边界，Worker 更新目标，原生 Cloth 修改器在下一步使用动态固定组。直改布料对象并强制刷新曾令模拟停滞。改用独立输入后，在重开的工程播放时用事件模拟验证连续拖拽、停住时邻点仍运动、释放与 Esc 解除约束。示例只验证单点抓取，未验证任意模型、碰撞或神经推理。工具与示例工程不随基座分发。
 
 ## 1.13 暂停时间线的持续求解
@@ -971,3 +1003,9 @@ api.start_preview(obj, modifier, node, hz=30)
 | 独立本机研究包 | 原生 ZIP 安装入口、示例重开、神经布料 CUDA 推理、按住抓扯继续求解、松开和 Esc 释放、复制独立网格、停止复位通过。重启后修改静止形态会结束会话并保留首次错误，原始编辑和独立副本均保留。示例、上游算法和运行库均不随基座分发 |
 
 本机研究样例使用 625 点、1152 个三角形，时间线停在第 1 帧。一次冷启动约 21.6 秒，随后 0.55 秒增加 25 次请求，每次双向 31928 字节。异步线程合并待处理输入，内部可多步计算。刷新频率、网络推理速度与实际物理时间彼此独立。桥接仍使用 CPU 映射，每次重新传输网格和拓扑，未实现 GPU 共享。未验证碰撞、任意拓扑、镜头级历史回放、长期内存稳定性、交互延迟上界或生产级动画缓存。
+
+## 原生模拟区样例
+
+隔离工厂配置运行 tests/qcycles_nodes/test_windows.py 的 --zones 与 --simulation。qx_schema 中 sim_full 在区外以第一帧为起点按恒速解析重建，在显式循环或反馈区内取用户的 delta_time。sim_step 只取用户传入的步长。把前者放在原生区前后，在区内用 Repeat 执行三轮 full 后再运行 step，迭代编号和所在区由返回坐标验证。样例有故障注入开关，仅供验收。
+
+用相连的两个区、嵌套组和动画故障依次验证非有限值、CPU/GPU OOM、Worker 退出与取消。跳过失败帧后检查数值，防止只回滚显示几何。原生 Split Edges 检验撕裂拓扑提交与继承。第三帧中断 Packed Bake，再试、保存及重开。原生 RenderEngine 探针检查六帧和乱序子帧采样。最后覆盖同包多节点、两物体、堆叠修改器和撤销重做。

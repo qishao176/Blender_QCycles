@@ -517,6 +517,8 @@ static void process_sockets(const Task &t, Reply &r)
 #      else
   const bool offset = !strcmp(t.effect, "offset");
 #      endif
+  const bool full = !strcmp(t.effect, "sim_full");
+  const bool simulation = full || !strcmp(t.effect, "sim_step");
   const bool number = !strcmp(t.effect, "double");
   const bool comp = planes || combine;
   /* The fixture knows its own expected types. Lower-case letters are inputs,
@@ -525,6 +527,7 @@ static void process_sockets(const Task &t, Reply &r)
                       planes  ? "fcscvffSCV" :
                       combine ? "csvC" :
                       offset  ? "pvP" :
+                      simulation ? "pfffPi" :
                       number  ? "fF" :
                                 "";
 #    endif
@@ -550,6 +553,13 @@ static void process_sockets(const Task &t, Reply &r)
       continue;
     }
 #    endif
+    if (types[i] == 'i') {
+      valid = !strncmp(p.id, "$simulation", sizeof(p.id)) && p.type == SimulationInfo &&
+              p.shape == Single && p.stride == sizeof(SimulationSample) && p.count == 1 &&
+              p.access == 1 && p.offset == bytes[0];
+      bytes[0] += sizeof(SimulationSample);
+      continue;
+    }
     const char code = types[i] | 32;
     const bool output = types[i] != code;
     const uint32_t type = code == 'r' ? Private :
@@ -673,10 +683,43 @@ static void process_sockets(const Task &t, Reply &r)
         }
       }
     }
+    else if (simulation) {
+      SimulationSample sample;
+      memcpy(&sample, b[5].in, sizeof(sample));
+      /* Constant velocity has an exact replay from frame 1. Within a zone
+       * both examples take the graph's explicit delta and previous state.
+       * The Y and Z increments make iteration identity observable. */
+      const bool feedback = sample.zone >= 0 || sample.iteration >= 0;
+      const float dt = full && !feedback ? (sample.frame - 1) / sample.fps : *b[2].in;
+      for (size_t i = 0; i < t.count; i++) {
+        b[4].out[i * 3] = b[0].in[i * 3] + dt * *b[1].in;
+        b[4].out[i * 3 + 1] = b[0].in[i * 3 + 1] + (sample.iteration + 1) * dt;
+        b[4].out[i * 3 + 2] = b[0].in[i * 3 + 2] + (sample.zone >= 0 ? dt : 0);
+      }
+    }
     else {
       *b[1].out = *b[0].in * 2;
     }
     r.status = Ok;
+    if (simulation) {
+      const float fault = *b[3].in;
+      if (fault == 1) {
+        *b[4].out = NAN;
+      }
+      if (fault == 2) {
+        r.status = CpuOom;
+      }
+      if (fault == 3) {
+        r.status = GpuOom;
+      }
+      if (fault == 4) {
+        ExitProcess(42);
+      }
+      if (fault == 5) {
+        Sleep(4000);
+        r.status = ComputationFailed;
+      }
+    }
 #    endif
 #    ifdef QX_PREVIEW
     const auto *vertices = reinterpret_cast<const uint32_t *>(src + topology);

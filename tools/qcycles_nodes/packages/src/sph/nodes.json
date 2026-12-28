@@ -1,0 +1,26 @@
+{
+  "id": "qx_sph",
+  "version": "0.1.0",
+  "protocol": 1,
+  "platform": "windows-x64",
+  "worker": "worker.exe",
+  "dependencies": {},
+  "menu_label": "SPH · 流体",
+  "budget_mb": 128,
+  "worker_memory_mb": 1536,
+  "timeout_ms": 15000,
+  "nodes": [
+    {
+      "id": "step",
+      "template": "mesh_point",
+      "label": "单步流体",
+      "description": "在模拟区使用上帧粒子、碰撞采样和时间增量推进一步"
+    },
+    {
+      "id": "replay",
+      "template": "mesh_point",
+      "label": "起始帧回放",
+      "description": "从初始粒子按场景时间重建，适用于固定边界和力场"
+    }
+  ]
+}
