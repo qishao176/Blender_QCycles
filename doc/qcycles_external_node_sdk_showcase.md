@@ -475,6 +475,8 @@ for frame, progress in ((1, 0.0), (97, 1.0)):
 
 **操作边界**　画面中心对应 (0, 0)，正 X 向右、正 Y 向上，单位为 Viewer 像素。此示例不反算节点之后的裁剪、缩放或旋转。Viewer 操控器负责移动已有锚点。增删点、手柄模式和拓扑继续用原生曲线编辑或 bpy。需要在三维视图编辑时，可用 `obj = bpy.data.objects.new("Flight", node.curve)` 和 `bpy.context.collection.objects.link(obj)` 把这份数据挂到对象上，编辑完成后退出编辑模式。对象变换和修改器不改变这里读取的局部坐标。共享引用会一起更新。
 
+**曲线形态键**　要让运动路径本身随时间变形，先检查 `"curve_shape_keys_v1" in bpy.qcycles_nodes.FEATURES`。在共享曲线物体上创建 Basis 和目标形态键，调整目标的锚点与手柄，给相对权重或绝对求值时间打关键帧。扩展路径接收局部坐标，采样曲线节点还会应用物体变换。多个形态键共用拓扑，增删点后须保持各键的顶点对应。原生 Viewer 在有形态键时保持编辑保护。可参考[手柄动画与拓扑保护](../tests/qcycles_nodes/test_path2d.py)和[绝对形态键与物体动画](../tests/qcycles_nodes/test_sample_curve.py)。
+
 **开发边界**　查看[声明](../tools/qcycles_nodes/path2d/nodes.json)、[注册器](../tools/qcycles_nodes/path2d/__init__.py)和[独立 Worker](../tools/qcycles_nodes/path2d/worker.cc)。数据布局见[曲线快照](qcycles_external_node_sdk_contract.md#二维曲线快照)。每段取当前锚点 A、它的右手柄 B、下一点的左手柄 C 和下一锚点 D。令 s = 1 − t，使用双精度计算 s³A + 3s²tB + 3st²C + t³D，最后输出 float32。显示细分只影响预览。仅添加类似效果时直接修改插件即可。需要新的 ID 种类、编辑器交互或传输形状时，才需扩展宿主的 `rna_nodetree.cc::def_bezier_path`、`compositor_gizmos.cc::active_path`、`qx_worker.cc::bezier_2d` 和 `node_composite_qx_external.cc::plan_schema`。
 
 **回归方法**　自动化脚本 `tests/qcycles_nodes/test_path2d.py` 在隔离的出厂配置下运行。以下 PowerShell 示例从开发包根目录执行，变量 `$Blender` 指向包含本能力的主程序。在新的临时 PowerShell 会话中使用，完成后关闭该会话。

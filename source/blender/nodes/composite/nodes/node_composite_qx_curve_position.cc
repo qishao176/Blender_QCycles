@@ -256,6 +256,7 @@ struct Cubic {
 };
 
 static bool sample_path(const Nurb &nu,
+                        const float *positions,
                         const CurvePixelTransform &transform,
                         const double value,
                         const bool factor,
@@ -263,10 +264,13 @@ static bool sample_path(const Nurb &nu,
                         float3 &tangent)
 {
   const int segments = nu.pntsu - ((nu.flagu & CU_NURB_CYCLIC) ? 0 : 1);
-  const auto point = [&](const float *v) { return transform.project(v); };
+  const auto point = [&](int i, int part) {
+    const float *co = positions ? positions + 9 * i + 3 * part : nu.bezt[i].vec[part];
+    return transform.project(co);
+  };
   const auto segment = [&](int i) {
-    const BezTriple &a = nu.bezt[i], &b = nu.bezt[(i + 1) % nu.pntsu];
-    return Cubic{point(a.vec[1]), point(a.vec[2]), point(b.vec[0]), point(b.vec[1])};
+    const int next = (i + 1) % nu.pntsu;
+    return Cubic{point(i, 1), point(i, 2), point(next, 0), point(next, 1)};
   };
   const auto finite = [](const double2 &p) { return std::isfinite(p.x) && std::isfinite(p.y); };
   double total = 0.0;
@@ -337,18 +341,24 @@ class BezierPathOperation : public NodeOperation {
     const bool factor = node().custom1 == GEO_NODE_CURVE_SAMPLE_FACTOR;
     const Result &progress = get_input(factor ? "Factor" : "Length");
     float3 position, tangent;
-    if (!spline || !progress.is_single_value() ||
+    std::unique_ptr<float[]> positions;
+    const char *error = spline ? qx::bezier_shape_keys(*data, *spline, positions) : nullptr;
+    if (error || !spline || !progress.is_single_value() ||
         !std::isfinite(progress.get_single_value<float>()) ||
         !sample_path(*spline,
+                     positions.get(),
                      CurvePixelTransform(*object),
                      progress.get_single_value<float>(),
                      factor,
                      position,
                      tangent))
     {
-      const char *message = !spline ?
-                                "Select a 2D curve object with one Bezier spline and at least two points" :
-                                "Sample Curve requires finite coordinates and one finite input";
+      const char *message = error;
+      if (!message) {
+        message = !spline ?
+                      "Select a 2D curve object with one Bezier spline and at least two points" :
+                      "Sample Curve requires finite coordinates and one finite input";
+      }
       add_warning(NodeWarningType::Error, message);
       for (const char *name : {"Position", "Tangent", "Normal", "X", "Y"}) {
         Result &result = get_result(name);

@@ -12,6 +12,7 @@
 #include "BKE_report.hh"
 #include "BLT_translation.hh"
 #include "COM_node_operation.hh"
+#include "DNA_key_types.h"
 #include "GPU_capabilities.hh"
 #include "GPU_state.hh"
 #include "GPU_texture.hh"
@@ -303,6 +304,7 @@ class ExternalOperation : public NodeOperation {
         return "BAD_INPUT_LAYOUT";
       }
     }
+    uint64_t scratch_bytes = 0;
     if (effect.curve_2d) {
       const Nurb *nu = qx::bezier_2d(node().id);
       if (!nu) {
@@ -315,8 +317,14 @@ class ExternalOperation : public NodeOperation {
       {
         return "BAD_CURVE_LAYOUT";
       }
+      if (id_cast<const Curve *>(node().id)->key) {
+        /* The plan already reserves nine packed floats per point. */
+        scratch_bytes = uint64_t(nu->pntsu) * (KEYELEM_FLOAT_LEN_BEZTRIPLE - 9) * sizeof(float);
+      }
     }
-    return plan.reserve(package, lease_, context().use_gpu()) ? nullptr : "BUDGET_EXCEEDED";
+    return plan.reserve(package, lease_, context().use_gpu(), scratch_bytes) ?
+               nullptr :
+               "BUDGET_EXCEEDED";
   }
 
   std::string execute_schema(const qx::Module &package, const qx::Effect &effect)
@@ -389,12 +397,17 @@ class ExternalOperation : public NodeOperation {
       if (!nu || plan.planes.back().count != 3 * uint64_t(nu->pntsu)) {
         return "BAD_CURVE_LAYOUT";
       }
-      curve.reset(new (std::nothrow) float[9 * size_t(nu->pntsu)]);
-      if (!curve) {
-        return "HOST_CPU_CURVE_OOM";
+      if (const char *error = qx::bezier_shape_keys(*node().id, *nu, curve)) {
+        return error;
       }
-      for (const int i : IndexRange(nu->pntsu)) {
-        memcpy(&curve[9 * size_t(i)], nu->bezt[i].vec, 9 * sizeof(float));
+      if (!curve) {
+        curve.reset(new (std::nothrow) float[9 * size_t(nu->pntsu)]);
+        if (!curve) {
+          return "HOST_CPU_CURVE_OOM";
+        }
+        for (const int i : IndexRange(nu->pntsu)) {
+          memcpy(&curve[9 * size_t(i)], nu->bezt[i].vec, 9 * sizeof(float));
+        }
       }
       plan.inputs.back() = curve.get();
     }
