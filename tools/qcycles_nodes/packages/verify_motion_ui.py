@@ -106,9 +106,21 @@ def steps():
             with ctx.temp_override(node=nn):
                 assert bpy.ops.node.new_bezier_path() == {'FINISHED'}
             assert nn.curve != before
+            nn.curve = None
+            assert not pen.sketching(nn)
+            with ctx.temp_override(node=nn):
+                assert bpy.ops.node.new_bezier_path() == {'FINISHED'}
+            assert nn.curve and nn.curve != before
             t.nodes.remove(nn)
             report('default', name)
         ui.shapes.select(t, n)
+    original = n.curve
+    n.curve = None
+    a.tag_redraw()
+    yield 0.35  # Force the Motion panel to draw while the curve slot is empty.
+    assert not pen.sketching(n) and not pen.binding(s)
+    n.curve = original
+    report('PASS empty curve panel and rebind')
     yield 0.6
     with ctx.temp_override(area=a, region=reg):
         report('canvas', bpy.ops.node.mg_action(action='CANVAS'))

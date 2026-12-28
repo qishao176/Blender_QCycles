@@ -1,7 +1,7 @@
 Windows x64 / QCycles 5.3.1 / SDK 1.20
 Install + register + create nodes + open examples / SHA-256
 PASS qx_controls.zip qx_controls@0.1.0 1 ee46b8938b3c0db06506fb848b01d4448c4ab93960499dbefcee144ccec2a404
-PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 11 814cc19b3ddff54833301dce532a25e616e39c2f67f34ed44f7e1f9d4887e5e6
+PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 11 596cc573488813ca107feadc32d745f9a229b4dbe6a0b617294412da788e902e
 PASS qx_nedo_plus.zip qx_nedo_plus@0.4.0 1 f30c8576208d38fbecad3f92a695c034b5a75100bba3670468229baf65eee8d3
 PASS qx_ofx_library.zip qx_ofx_library@2.0.0 344 73227d508bb67d9bb785c9ae5cf724bafad64a51d4f9b91e9e8b1a09350b7fc8
 PASS qx_sph.zip qx_sph@0.1.0 2 a50503ffa627718747071069179849866232bcbf833b11b35174beb80a7ee58a
@@ -15,6 +15,7 @@ PASS example Motion-Orbit.blend fa0dea442c79107d1589d8a4e65c5635c7d12e941883f6e4
 PASS registration 5 packages 359 nodes
 
 Motion Shapes 0.4.0 / verify_motion_ui.py
+EV PASS empty curve panel and rebind
 EV PASS draft split and handle restore
 EV PASS alt split, append, drag, selection delete
 EV PASS extend head, tail and interior
