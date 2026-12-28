@@ -149,14 +149,13 @@ struct List {
 
 /* Fixed-point signed differences modulo 2^64 make overlapping endpoint
  * updates independent of execution order. The scan is always within [0,32]. */
-constexpr U64 one = 1ull << 44;
 __device__ void interval(U64 *delta, int w, double l, double r)
 {
   l = fmax(0., l);
   r = fmin(double(w), r);
   if (r <= l) return;
   const int a = int(l), b = int(r);
-  const U64 u = __double2ull_rn((l - a) * one), v = __double2ull_rn((r - b) * one);
+  const U64 u = fraction(l - a), v = fraction(r - b);
   atomicAdd(delta + a, one - u);
   atomicAdd(delta + a + 1, u);
   atomicAdd(delta + b, v - one);
@@ -173,17 +172,32 @@ extern "C" __global__ void coverage(int w, int start, int stop, int offset, cons
   const double y = row + (lane + .5) / 32;
   List spans{scratch + 32 * (rows[row] - offset) + lane};
   int n = 0;
+  Span pending{};
+  bool have_pending = false;
   for (int j = rows[row]; j < rows[row + 1]; ++j) {
     const Edge &e = edges[index[j]];
     if (mode == 2) {
       Span span;
-      if ((e.ra || e.rb) && e.capsule(y, span)) spans[n++] = span;
+      if ((e.ra || e.rb) && e.capsule(y, span)) {
+        // Adjacent capsules normally overlap. Union each connected run in
+        // registers before the global sort, even for reversed paths.
+        if (have_pending && span.l <= pending.r && span.r >= pending.l) {
+          pending.l = fmin(pending.l, span.l);
+          pending.r = fmax(pending.r, span.r);
+        }
+        else {
+          if (have_pending) spans[n++] = pending;
+          pending = span;
+          have_pending = true;
+        }
+      }
     }
     else if (e.closed && y >= e.a.y && y < e.b.y) {
       const double t = (y - e.a.y) / (e.b.y - e.a.y);
       spans[n++] = {e.a.x + t * (e.b.x - e.a.x), double(e.winding)};
     }
   }
+  if (have_pending) spans[n++] = pending;
   if (!n) return;
   spans.sort(n);
   U64 *dst = delta + row * (w + 2);

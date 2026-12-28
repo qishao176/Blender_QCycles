@@ -4,6 +4,8 @@ static constexpr char package_key[] = "qx_motion_shapes@0.2.0";
 #include "trim.hh"
 #include "effects.hh"
 #include "bevel.hh"
+#include "stack.hh"
+#include "stroke.hh"
 #include <memory>
 #ifdef MOTION_CUDA
 #  include "gpu_raster.hh"
@@ -19,6 +21,26 @@ constexpr Port shapes[] = {
     {"image", RGBA, true}, {"inside", Scalar, true}, {"outline", Scalar, true},
     {"$curve", Vec3},
     {"$splines", Scalar}, {"$radius", Scalar}};
+#define STACK_SLOT(n) \
+    {#n "_op", Scalar}, {#n "_order", Scalar}, {#n "_count", Scalar}, \
+    {#n "_x", Scalar}, {#n "_y", Scalar}, {#n "_turn", Scalar}, \
+    {#n "_scale_x", Scalar}, {#n "_scale_y", Scalar}, {#n "_pivot_x", Scalar}, \
+    {#n "_pivot_y", Scalar}, {#n "_offset", Scalar}, {#n "_amount", Scalar}, \
+    {#n "_seed", Scalar}, {#n "_time", Scalar}, {#n "_start", Scalar}, \
+    {#n "_end", Scalar}
+constexpr Port stack_ports[] = {
+    shapes[0], shapes[1], shapes[2], shapes[3], shapes[4], shapes[5], shapes[6],
+    STACK_SLOT(a), STACK_SLOT(b), STACK_SLOT(c), STACK_SLOT(d),
+    STACK_SLOT(e), STACK_SLOT(f), STACK_SLOT(g), STACK_SLOT(h), {"nonzero", Scalar},
+    shapes[7], shapes[8], shapes[9], shapes[10], shapes[11], shapes[12]};
+#undef STACK_SLOT
+static_assert(std::size(stack_ports) == 7 + motion::stack::slots * motion::stack::Fields + 1 + 6);
+constexpr Port styled[] = {
+    shapes[0], shapes[1], shapes[2], shapes[3], shapes[4], shapes[5], shapes[6],
+    {"cap", Scalar}, {"join", Scalar}, {"miter", Scalar},
+    {"dash1", Scalar}, {"gap1", Scalar}, {"dash2", Scalar}, {"gap2", Scalar},
+    {"dash3", Scalar}, {"gap3", Scalar}, {"phase", Scalar},
+    shapes[7], shapes[8], shapes[9], shapes[10], shapes[11], shapes[12]};
 constexpr Port effects[] = {
     {"canvas", Scalar, true},
     {"fill", RGBA},
@@ -89,7 +111,7 @@ struct Batch {
   Section input, output;
   const int w, h;
   const size_t pixels;
-  SocketPlane planes[sizeof(effects) / sizeof(Port)]{};
+  SocketPlane planes[std::size(stack_ports)]{};
   bool image = false;
 #ifdef MOTION_CUDA
   motion::gpu::Device *gpu = nullptr;
@@ -183,10 +205,13 @@ struct Batch {
     return i == total;
   }
 
-  uint32_t draw(bool fx)
+  enum class Drawing { Path, Effects, Stack, Stroke };
+
+  template<size_t N> uint32_t draw(const Port (&ports)[N], Drawing kind)
   {
-    const int out = fx ? int(std::size(effects))-6 : 7;
-    if (const auto s = fx ? open(effects, out, true) : open(shapes, out, true)) return s;
+    constexpr int out = int(N) - 6;
+    const bool advanced = kind == Drawing::Stroke;
+    if (const auto s = open(ports, out, true)) return s;
     if (!image) return error("Connect an image to Canvas or use Motion Shapes in the sidebar");
     const float width = *read(3), start = unit(*read(4)), end = unit(*read(5));
     if (width < 0) return error("Stroke width must be nonnegative");
@@ -197,7 +222,11 @@ struct Batch {
     std::vector<motion::Contour> paths;
     if (!read_curve(out+3, paths)) return error(failure);
     motion::Style style{};
-    if (fx) {
+    const bool nonzero = kind == Drawing::Stack && *read(out-1) >= .5f;
+    if (kind == Drawing::Stack &&
+        !motion::stack::apply(paths, w, h, [&](int i) { return *read(i+7); }))
+      return error("Invalid vector stack or contour budget exceeded");
+    if (kind == Drawing::Effects) {
       for (int i = 7; i < out; ++i) if (!std::isfinite(*read(i))) return error(failure);
       style = {*read(7), *read(8), *read(9), *read(10), *read(11), *read(12), *read(13),
                *read(14), *read(15), *read(16), *read(17), *read(18), *read(19), *read(20),
@@ -208,9 +237,15 @@ struct Batch {
     const bool cyclic = std::any_of(paths.begin(), paths.end(), [](const auto &p) { return p.cyclic; });
     const bool need_fill = fill || (rgba && cyclic && fc[3] > 0);
     const bool need_stroke = stroke || (rgba && width > 0 && sc[3] > 0);
-    const bool split = need_stroke && (start > 0 || end < 1 || patterned);
+    const bool split = need_stroke && (advanced || start > 0 || end < 1 || patterned);
     std::vector<motion::Contour> parts;
-    if (split) {
+    if (advanced && need_stroke) {
+      const motion::StrokeStyle settings{*read(7), *read(8), *read(9),
+          {*read(10), *read(11), *read(12), *read(13), *read(14), *read(15)}, *read(16)};
+      if (!motion::expand_stroke(paths, width, start, end, settings, parts))
+        return error("Invalid stroke settings or contour budget");
+    }
+    else if (split) {
       motion::StrokeBuilder builder;
       for (const auto &path : paths) {
         if (patterned) {
@@ -231,10 +266,13 @@ struct Batch {
       const CUdeviceptr df = need_fill ? d.allocate(pixels*4) : 0;
       const CUdeviceptr ds = need_stroke ? d.allocate(pixels*4) : 0;
       if (split) {
-        if (df && !motion::gpu::raster(d, paths, w, h, 0, df, 0)) return error(failure);
-        if (!motion::gpu::raster(d, parts, w, h, width, 0, ds)) return error(failure);
+        if (df && !motion::gpu::raster(d, paths, w, h, 0, df, 0, false, nonzero)) return error(failure);
+        if (advanced) {
+          if (!motion::gpu::raster(d, parts, w, h, 0, ds, 0, false, true)) return error(failure);
+        }
+        else if (!motion::gpu::raster(d, parts, w, h, width, 0, ds)) return error(failure);
       }
-      else if ((df || ds) && !motion::gpu::raster(d, paths, w, h, width, df, ds))
+      else if ((df || ds) && !motion::gpu::raster(d, paths, w, h, width, df, ds, false, nonzero))
         return error(failure);
       if (rgba) {
         const auto dst = d.allocate(pixels*16);
@@ -250,10 +288,13 @@ struct Batch {
     if (need_fill && !fill) { a.reset(new float[pixels]); fill = a.get(); }
     if (need_stroke && !stroke) { b.reset(new float[pixels]); stroke = b.get(); }
     if (split) {
-      if (fill && !motion::raster(paths, w, h, 0, fill, nullptr)) return error(failure);
-      if (!motion::raster(parts, w, h, width, nullptr, stroke)) return error(failure);
+      if (fill && !motion::raster(paths, w, h, 0, fill, nullptr, false, nonzero)) return error(failure);
+      if (advanced) {
+        if (!motion::raster(parts, w, h, 0, stroke, nullptr, false, true)) return error(failure);
+      }
+      else if (!motion::raster(parts, w, h, width, nullptr, stroke)) return error(failure);
     }
-    else if ((fill || stroke) && !motion::raster(paths, w, h, width, fill, stroke))
+    else if ((fill || stroke) && !motion::raster(paths, w, h, width, fill, stroke, false, nonzero))
       return error(failure);
     if (rgba) {
       for (size_t i = 0; i < pixels; ++i) {
@@ -532,8 +573,10 @@ struct Batch {
       return Unsupported;
 #endif
     }
-    if (same(task.effect,"path")) return draw(false);
-    if (same(task.effect,"path_fx")) return draw(true);
+    if (same(task.effect,"path")) return draw(shapes, Drawing::Path);
+    if (same(task.effect,"path_fx")) return draw(effects, Drawing::Effects);
+    if (same(task.effect,"vector_stack")) return draw(stack_ports, Drawing::Stack);
+    if (same(task.effect,"stroke_style")) return draw(styled, Drawing::Stroke);
     if (same(task.effect,"repeater")) return repeat();
     if (same(task.effect,"radial_fill") || same(task.effect,"radial_stroke")) return paint(true,true);
     if (same(task.effect,"fill") || same(task.effect,"stroke")) return paint(false);
@@ -560,8 +603,10 @@ static uint32_t run(const Task &task, Reply &r)
   }
 #ifdef MOTION_CUDA
   catch (const motion::gpu::Failure &failure) {
-    if (failure.status == ComputationFailed)
-      sprintf_s(r.diagnostic, "CUDA execution failed (%d)", failure.code);
+    if (failure.unavailable)
+      strcpy_s(r.diagnostic, "GPU_UNAVAILABLE");
+    else if (failure.status == ComputationFailed)
+      sprintf_s(r.diagnostic, "CUDA execution failed code=%d", failure.code);
     status = failure.status;
   }
 #endif

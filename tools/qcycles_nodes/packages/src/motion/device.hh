@@ -13,6 +13,7 @@ namespace motion::gpu {
 struct Failure {
   uint32_t status;
   int code;
+  bool unavailable = false;
 };
 
 #define MOTION_DRIVER_FUNCS(X) \
@@ -44,19 +45,24 @@ class Device {
   static void check(CUresult code, bool init = false)
   {
     if (code == CUDA_SUCCESS) return;
-    // Only capability negotiation and genuine device OOM allow the SDK to retry.
+    // Do not persist temporary resource or input failures for this registration.
+    const bool unavailable = init && (code == CUDA_ERROR_NO_DEVICE ||
+        code == CUDA_ERROR_INVALID_DEVICE || code == CUDA_ERROR_SYSTEM_DRIVER_MISMATCH ||
+        code == CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE ||
+        code == CUDA_ERROR_UNSUPPORTED_PTX_VERSION || code == CUDA_ERROR_NO_BINARY_FOR_GPU ||
+        code == CUDA_ERROR_JIT_COMPILER_NOT_FOUND || code == CUDA_ERROR_JIT_COMPILATION_DISABLED);
     throw Failure{code == CUDA_ERROR_OUT_OF_MEMORY ? GpuOom :
-                      init ? Unsupported : ComputationFailed, int(code)};
+                      init ? Unsupported : ComputationFailed, int(code), unavailable};
   }
 
   void init()
   {
     if (module) return;
     library = LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!library) throw Failure{Unsupported, 0};
+    if (!library) throw Failure{Unsupported, 0, true};
 #define RESOLVE(fn) \
     p_##fn = reinterpret_cast<decltype(p_##fn)>(GetProcAddress(library, MOTION_STR(fn))); \
-    if (!p_##fn) throw Failure{Unsupported, 0};
+    if (!p_##fn) throw Failure{Unsupported, 0, true};
     MOTION_DRIVER_FUNCS(RESOLVE)
 #undef RESOLVE
     check(p_cuInit(0), true);
@@ -66,7 +72,8 @@ class Device {
     const CUresult code = p_cuModuleLoadData(&module, motion_ptx);
     check(code, code == CUDA_ERROR_UNSUPPORTED_PTX_VERSION ||
                 code == CUDA_ERROR_NO_BINARY_FOR_GPU ||
-                code == CUDA_ERROR_JIT_COMPILER_NOT_FOUND);
+                code == CUDA_ERROR_JIT_COMPILER_NOT_FOUND ||
+                code == CUDA_ERROR_JIT_COMPILATION_DISABLED);
   }
 
   void release(Buffer &buf)
