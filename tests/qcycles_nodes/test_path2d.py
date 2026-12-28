@@ -53,18 +53,19 @@ for i, p in enumerate(spline.bezier_points):
     p.handle_right = i + 0.25, 2 * i + 2, 0
 
 
-def check(label, expected):
+def check(label, expected, error="2D Curve"):
     scene = bpy.context.scene
     dest = root / (label + ".exr")
     scene.render.filepath = str(dest)
     try:
         result = bpy.ops.render.render(write_still=True)
     except RuntimeError as exc:
-        assert expected is None and '2D Curve' in str(exc), str(exc)
+        assert expected is None and error in str(exc), str(exc)
     else:
         assert expected is not None and result == {"FINISHED"}
     if expected is None:
         assert not dest.exists()
+        print("PASS rejected", label, flush=True)
         return
     image = bpy.data.images.load(str(dest), check_existing=False)
     pixels = tuple(image.pixels[:len(expected)])
@@ -78,6 +79,48 @@ for label, t, expected in [("start", -1, (0, 0, 0)), ("mid", 0.125, (0.5, 1.75, 
                            ("end", 1, (4, 8, 0)), ("anchor", 0.5, (2, 4, 0))]:
     path.inputs[0].default_value = t
     check(label, expected)
+# The Worker still sees the same local-space plane. Only the two inner handles
+# move, so a snapshot that reads just the keyed anchors would miss the change.
+assert "curve_shape_keys_v1" in api.FEATURES
+obj = bpy.data.objects.new("Shape owner", curve)
+obj.location = (100, 50, 0)
+obj.shape_key_add(name="Basis", from_mix=False)
+bend = obj.shape_key_add(name="Bend", from_mix=False)
+bend.data[0].handle_right.y += 4
+bend.data[1].handle_left.y += 4
+path.inputs[0].default_value = 0.125
+for frame, value in ((1, 0), (5, 1)):
+    bend.value = value
+    bend.keyframe_insert(data_path="value", frame=frame)
+# Leave only the node as a user of the curve. Geometry dependencies must
+# evaluate its embedded Key even without an object in the view layer.
+bpy.data.objects.remove(obj, do_unlink=True)
+for label, frame, y in (("high", 5, 4.75), ("low", 1, 1.75), ("half", 3, 3.25)):
+    scene.frame_set(frame)
+    check("key_" + label, (0.5, y, 0))
+scene.frame_set(2, subframe=0.5)
+check("key_subframe", (0.5, 1.75 + 3 * bend.value, 0))
+assert 0 < bend.value < 0.5
+scene.frame_set(3)
+bend.data[1].handle_left.y += 8
+check("key_edit", (0.5, 4.75, 0))
+assert spline.bezier_points[1].handle_left.y == 2
+# A point appended outside Edit Mode does not extend existing KeyBlocks.
+# Reject that transient topology before dispatch, then recover on the same graph.
+invalid = curve.copy()
+invalid.splines[0].bezier_points.add(1)
+path.curve = invalid
+requests = api.status(key)["requests"]
+check("key_topology", None, "shape keys must match")
+assert api.status(key)["requests"] == requests
+path.curve = curve
+bpy.data.curves.remove(invalid)
+check("key_recovered", (0.5, 4.75, 0))
+obj = bpy.data.objects.new("Remove keys", curve)
+obj.shape_key_clear()
+bpy.data.objects.remove(obj, do_unlink=True)
+check("key_cleared", (0.5, 1.75, 0))
+path.inputs[0].default_value = 0.5
 spline.bezier_points[2].co.x = 6
 check("edit", (6, 4, 0))
 path.inputs[0].default_value = 0.125

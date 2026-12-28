@@ -2,6 +2,7 @@
 
 #include "BKE_curve.hh"
 #include "BKE_idprop.hh"
+#include "BKE_key.hh"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_memory_cache.hh"
@@ -846,6 +847,79 @@ const Nurb *bezier_2d(const ID *id)
   return nu;
 }
 
+const char *bezier_shape_keys(const ID &id,
+                              const Nurb &spline,
+                              std::unique_ptr<float[]> &positions)
+{
+  positions.reset();
+  const Curve &curve = *id_cast<const Curve *>(&id);
+  const Key *key = curve.key;
+  if (!key) {
+    return nullptr;
+  }
+  /* BKE uses signed int counts and allocation sizes for legacy curves. Validate
+   * all blocks before mixing, including the basis and relative references. */
+  constexpr int stride = KEYELEM_FLOAT_LEN_BEZTRIPLE;
+  if (!key->refkey || key->block.is_empty() ||
+      key->elemsize != int(sizeof(float) * KEYELEM_ELEM_SIZE_CURVE) ||
+      spline.pntsu > std::numeric_limits<int>::max() / int(stride * sizeof(float)))
+  {
+    return "Invalid Bezier shape key layout";
+  }
+  const int elements = BKE_keyblock_curve_element_count(&curve.nurb);
+  /* Absolute interpolation uses float element indices. */
+  if (key->type == KEY_NORMAL && elements > (1 << std::numeric_limits<float>::digits)) {
+    return "Bezier shape key exceeds the absolute interpolation range";
+  }
+  int blocks = 0;
+  bool has_basis = false;
+  for (const KeyBlock &block : key->block) {
+    if (!block.data || block.totelem != elements) {
+      return "Bezier shape keys must match the curve topology";
+    }
+    if (key->type == KEY_RELATIVE && (block.relative < 0 || block.relative >= key->totkey)) {
+      return "Invalid relative Bezier shape key reference";
+    }
+    has_basis |= &block == key->refkey;
+    blocks++;
+  }
+  if (!has_basis || blocks != key->totkey) {
+    return "Invalid Bezier shape key list";
+  }
+
+  /* The BKE API takes an Object even for local-space curves. A stack view avoids
+   * looking up an owner or importing per-object edit/shape-lock state. With our
+   * own output buffer and no obdata destination, BKE only reads the evaluated ID. */
+  Object view{};
+  view.type = OB_CURVES_LEGACY;
+  view.data = const_cast<ID *>(&id);
+  const size_t floats = size_t(spline.pntsu) * stride;
+  positions.reset(new (std::nothrow) float[floats]);
+  if (!positions) {
+    return "HOST_CPU_CURVE_OOM";
+  }
+  int evaluated = 0;
+  if (!BKE_key_evaluate_object_ex(
+          &view, &evaluated, positions.get(), floats * sizeof(float), std::nullopt, nullptr) ||
+      evaluated != elements)
+  {
+    return "Could not evaluate Bezier shape keys";
+  }
+
+  /* Discard tilt, radius and padding in place. Slots can overlap during compaction. */
+  static_assert(stride >= 9);
+  for (int i = 0; i < spline.pntsu; i++) {
+    const float *src = positions.get() + i * stride;
+    for (int j = 0; j < 9; j++) {
+      if (!std::isfinite(src[j])) {
+        return "Non-finite Bezier shape key coordinates";
+      }
+    }
+    std::memmove(positions.get() + i * 9, src, 9 * sizeof(float));
+  }
+  return nullptr;
+}
+
 bool has_curve_gizmo(const bNode &node)
 {
   if ((node.custom2 & 3) != 3 || StringRef(node.idname) != "CompositorNodeQXExternal" ||
@@ -1156,7 +1230,10 @@ bool Plan::add(uint32_t shape, uint64_t count, bool needed)
   return true;
 }
 
-bool Plan::reserve(const Module &module, Reservation &lease, bool gpu) const
+bool Plan::reserve(const Module &module,
+                   Reservation &lease,
+                   bool gpu,
+                   uint64_t scratch_bytes) const
 {
   /* Account for private results, readback and padded GPU vectors before allocation. */
   if (planes.size() != inputs.size() || !output_bytes || input_bytes > SIZE_MAX / 4 ||
@@ -1169,6 +1246,10 @@ bool Plan::reserve(const Module &module, Reservation &lease, bool gpu) const
     return false;
   }
   size += guard_size;
+  if (scratch_bytes > SIZE_MAX - size) {
+    return false;
+  }
+  size += scratch_bytes;
   if (gpu) {
     uint64_t upload = 0;
     for (const SocketPlane &plane : planes) {

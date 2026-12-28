@@ -13,7 +13,8 @@ PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
-                      "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1"})
+                      "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
+                      "curve_shape_keys_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {

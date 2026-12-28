@@ -190,6 +190,30 @@ assert not bpy.context.preferences.extensions.use_node_extensions and not api.pa
 check("saved", (1, 1.5, 0))
 bpy.context.scene.frame_set(3)
 check("animated", (14, 0, 0))
+# Absolute shape keys on a native path require neither extension trust nor a
+# registered Worker. Blend before the animated object transform and arc length.
+obj = path.object
+basis = obj.shape_key_add(name="Basis", from_mix=False)
+shift = obj.shape_key_add(name="Shift", from_mix=False)
+keys = obj.data.shape_keys
+keys.use_relative = False
+basis.interpolation = shift.interpolation = 'KEY_LINEAR'
+for point in shift.data:
+    for attr in ("co", "handle_left", "handle_right"):
+        getattr(point, attr).y += 8
+for f, value in ((1, basis.frame), (3, shift.frame)):
+    keys.eval_time = value
+    keys.keyframe_insert(data_path="eval_time", frame=f)
+# The active key and its editor-only solo switch must not override animation.
+obj.active_shape_key_index = 0
+obj.show_only_shape_key = True
+path.mode = 'FACTOR'
+path.inputs['Factor'].default_value = 0.5
+for f, expected in ((3, (13, 9.5, 0)), (1, (1, 1.5, 0)), (2, (7, 5.5, 0))):
+    bpy.context.scene.frame_set(f)
+    check("absolute_" + str(f), expected)
+assert obj.data.splines[0].bezier_points[0].co.y == 0
+assert not bpy.context.preferences.extensions.use_node_extensions and not api.packages()
 print("NATIVE SAMPLE CURVE PASS", flush=True)
 
 # Replace the entire source with the standalone procedural example. No curve or path input.

@@ -79,6 +79,11 @@ Module lookup(const std::string &key,
 bool valid_private_link(const bNodeLink &link);
 bool matches(const bNode &node, const Effect &effect);
 const Nurb *bezier_2d(const ID *id);
+/* Read the evaluated Curve before modifiers. Without shape keys, positions stays null
+ * and the original BezTriple coordinates can be used directly. */
+const char *bezier_shape_keys(const ID &id,
+                              const Nurb &spline,
+                              std::unique_ptr<float[]> &positions);
 bool has_curve_gizmo(const bNode &node);
 bool has_translate_gizmo(const bNode &node, std::string *bindings = nullptr);
 struct Layers {
@@ -105,7 +110,10 @@ struct Plan {
   bool private_output = false;
   explicit Plan(const Effect &effect);
   bool add(uint32_t shape, uint64_t count, bool needed);
-  bool reserve(const Module &module, Reservation &reservation, bool gpu = false) const;
+  bool reserve(const Module &module,
+               Reservation &reservation,
+               bool gpu = false,
+               uint64_t scratch_bytes = 0) const;
 };
 struct Preview {
   uint64_t session = 0, tick = 0;
