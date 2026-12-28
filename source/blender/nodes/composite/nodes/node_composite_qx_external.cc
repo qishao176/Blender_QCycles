@@ -113,10 +113,10 @@ static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
   const auto package = module(node, &effect);
   if (package ? effect->curve_2d : qx::binding(node, "qx_schema").starts_with("1B\n")) {
     ui::Layout &row = layout.row(true);
-    const char *new_op = package ? "node.new_bezier_path" : nullptr;
-    template_id(&row, C, ptr, "curve", new_op, nullptr, nullptr);
+    template_id(&row, C, ptr, "curve", nullptr, nullptr, nullptr);
     if (package) {
       row.prop(ptr, "show_curve_gizmo", ui::ITEM_R_TOGGLE, "", ICON_GIZMO);
+      layout.op("node.new_bezier_path", IFACE_("New"), ICON_ADD);
     }
   }
   if (!package) {

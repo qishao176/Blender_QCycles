@@ -38,7 +38,8 @@ static void node_declare(NodeDeclarationBuilder &b)
 
 static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
 {
-  template_id(&layout, C, ptr, "curve", "node.new_bezier_path", nullptr, nullptr);
+  template_id(&layout, C, ptr, "curve", nullptr, nullptr, nullptr);
+  layout.op("node.new_bezier_path", IFACE_("New"), ICON_ADD);
 }
 
 /* Use the same parameter interval and wrapping as BKE_nurb_makeCurve. Evaluate only
@@ -182,8 +183,9 @@ static void draw_path(ui::Layout &layout, bContext *C, PointerRNA *ptr)
 {
   layout.prop(ptr, "mode", ui::ITEM_R_EXPAND, std::nullopt, ICON_NONE);
   ui::Layout &row = layout.row(true);
-  template_id(&row, C, ptr, "object", "node.new_bezier_path", nullptr, nullptr);
+  template_id(&row, C, ptr, "object", nullptr, nullptr, nullptr);
   row.prop(ptr, "show_curve_gizmo", ui::ITEM_R_TOGGLE, "", ICON_GIZMO);
+  layout.op("node.new_bezier_path", IFACE_("New"), ICON_ADD);
 }
 
 static void update_path(bNodeTree *tree, bNode *node)
