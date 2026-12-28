@@ -16,6 +16,12 @@ struct Point {
 
 struct Knot {
   Point left, co, right;
+  double radius = 1;
+};
+
+struct Contour {
+  std::vector<Knot> knots;
+  bool cyclic = false;
 };
 
 namespace scan {
@@ -72,33 +78,47 @@ struct Span {
 };
 
 struct Edge {
-  Point a, b, normal;
+  Point a, b;
+  double ra, rb;
   int first, limit;
+  bool closed;
+  Point normals[2]{};
 
-  /* Horizontal section of the Minkowski sum of a segment and a disk.
-   * Its extrema lie on an endpoint disk or one of the parallel sides. */
-  void capsule(double y, double radius, std::vector<Span> &spans) const
+  /* A linear radius sweep is the convex hull of two disks. Its straight
+   * boundaries are their two external tangents, unless one contains the other. */
+  void tangents()
   {
-    if (y < a.y - radius || y >= b.y + radius) {
+    const double dx = b.x - a.x, dy = b.y - a.y;
+    const double len = std::hypot(dx, dy);
+    if (len <= std::abs(ra - rb)) {
       return;
     }
+    const double u = (ra - rb) / len;
+    const double v = std::sqrt(std::max(0.0, 1.0 - u * u));
+    normals[0] = {(dx * u - dy * v) / len, (dy * u + dx * v) / len};
+    normals[1] = {(dx * u + dy * v) / len, (dy * u - dx * v) / len};
+  }
+
+  void capsule(double y, std::vector<Span> &spans) const
+  {
     Span cut{std::numeric_limits<double>::max(), std::numeric_limits<double>::lowest()};
-    for (const Point p : {a, b}) {
+    auto disk = [&](Point p, double radius) {
       const double dy = std::abs(y - p.y);
       if (dy <= radius) {
         const double dx = std::sqrt((radius - dy) * (radius + dy));
         cut.l = std::min(cut.l, p.x - dx);
         cut.r = std::max(cut.r, p.x + dx);
       }
-    }
-    if (b.y > a.y) {
-      for (const double side : {-1.0, 1.0}) {
-        const double t = (y - a.y - side * normal.y) / (b.y - a.y);
-        if (t >= 0 && t <= 1) {
-          const double x = a.x + side * normal.x + t * (b.x - a.x);
-          cut.l = std::min(cut.l, x);
-          cut.r = std::max(cut.r, x);
-        }
+    };
+    disk(a, ra);
+    disk(b, rb);
+    for (const Point n : normals) {
+      const double y0 = a.y + ra * n.y, y1 = b.y + rb * n.y;
+      if (y0 != y1 && y >= std::min(y0, y1) && y <= std::max(y0, y1)) {
+        const double t = (y - y0) / (y1 - y0);
+        const double x = a.x + t * (b.x - a.x) + n.x * (ra + t * (rb - ra));
+        cut.l = std::min(cut.l, x);
+        cut.r = std::max(cut.r, x);
       }
     }
     if (cut.l < cut.r) {
@@ -124,15 +144,20 @@ inline bool near_chord(const Point p, const Point a, const Point b)
 
 struct Path {
   int width, height;
-  double radius;
+  bool closed = false;
   std::vector<Edge> edges;
   /* Bound subdivision scratch memory and the number of candidate edge/row
    * pairs per request, including broad strokes. Never truncate a contour. */
   uint64_t remaining = 4000000;
   size_t subdivisions = 262144;
 
-  bool flatten(Point a, Point b, Point c, Point d, int depth = 0)
+  bool flatten(Point a, Point b, Point c, Point d, double ra, double rb, int depth = 0)
   {
+    const double radius = std::max(ra, rb);
+    // With a taper, even collinear handles can change the parameter speed.
+    const bool linear = std::abs(rb - ra) <= tolerance ||
+        (std::hypot(3*b.x-2*a.x-d.x, 3*b.y-2*a.y-d.y) <= 3*tolerance &&
+         std::hypot(3*c.x-a.x-2*d.x, 3*c.y-a.y-2*d.y) <= 3*tolerance);
     if (!subdivisions) {
       return false;
     }
@@ -146,10 +171,11 @@ struct Path {
      * chord has the same parity as a cubic entirely on that side. */
     if (std::max({a.x, b.x, c.x, d.x}) < -radius ||
         std::min({a.x, b.x, c.x, d.x}) > width + radius ||
-        (near_chord(b, a, d) && near_chord(c, a, d)))
+        (linear && near_chord(b, a, d) && near_chord(c, a, d)))
     {
       if (d.y < a.y) {
         std::swap(a, d);
+        std::swap(ra, rb);
       }
       const int first = int(std::clamp(a.y - radius, 0.0, double(height)));
       const int limit = int(std::ceil(std::clamp(d.y + radius, 0.0, double(height))));
@@ -160,10 +186,10 @@ struct Path {
         return false;
       }
       remaining -= uint64_t(limit - first);
-      const double dx = d.x - a.x, dy = d.y - a.y;
-      const double len = std::sqrt(dx * dx + dy * dy);
-      const double scale = len > 0.0 ? radius / len : 0.0;
-      edges.push_back({a, d, {-dy * scale, dx * scale}, first, limit});
+      edges.push_back({a, d, ra, rb, first, limit, closed});
+      if (radius) {
+        edges.back().tangents();
+      }
       return true;
     }
     if (depth >= 32) {
@@ -171,7 +197,9 @@ struct Path {
     }
     const Point ab = midpoint(a, b), bc = midpoint(b, c), cd = midpoint(c, d);
     const Point left = midpoint(ab, bc), right = midpoint(bc, cd), mid = midpoint(left, right);
-    return flatten(a, ab, left, mid, depth + 1) && flatten(mid, right, cd, d, depth + 1);
+    const double rm = (ra + rb) * 0.5;
+    return flatten(a, ab, left, mid, ra, rm, depth + 1) &&
+           flatten(mid, right, cd, d, rm, rb, depth + 1);
   }
 };
 
@@ -180,28 +208,20 @@ struct Path {
 /* Tight float masks, origin at the bottom left edge of the image. The caller
  * owns the two distinct outputs, either of which may be null. Scratch allocation
  * failures propagate to the Worker boundary. A failed request is not published. */
-inline bool raster(const std::vector<Knot> &knots,
-                   bool cyclic,
+inline bool raster(const std::vector<Contour> &contours,
                    int width,
                    int height,
                    double stroke_width,
                    float *fill,
-                   float *stroke)
+                   float *stroke,
+                   bool open_only = false)
 {
-  if (width <= 0 || height <= 0 || knots.size() < 2 ||
+  if (width <= 0 || height <= 0 ||
       size_t(width) > std::numeric_limits<size_t>::max() / sizeof(float) / size_t(height) ||
       !std::isfinite(stroke_width) || stroke_width < 0 || stroke_width > 0x1p42 ||
       (fill && fill == stroke))
   {
     return false;
-  }
-  for (const Knot &k : knots) {
-    for (const Point p : {k.left, k.co, k.right}) {
-      /* Keep sub-pixel precision after coordinate arithmetic. */
-      if (!(std::abs(p.x) <= 0x1p42 && std::abs(p.y) <= 0x1p42)) {
-        return false;
-      }
-    }
   }
   const size_t pixels = size_t(width) * size_t(height);
   if (fill) {
@@ -210,17 +230,35 @@ inline bool raster(const std::vector<Knot> &knots,
   if (stroke) {
     std::fill_n(stroke, pixels, 0.0f);
   }
-  const bool paint = fill && cyclic;
+  const bool paint = fill != nullptr;
   const double radius = stroke ? stroke_width * 0.5 : 0;
-  if (!paint && !radius) {
-    return true;
-  }
-  scan::Path path{width, height, radius, {}};
-  const size_t count = knots.size() - (cyclic ? 0 : 1);
-  for (size_t i = 0; i < count; ++i) {
-    const auto &a = knots[i], &b = knots[(i + 1) % knots.size()];
-    if (!path.flatten(a.co, a.right, b.left, b.co)) {
+  scan::Path path{width, height};
+  for (const Contour &contour : contours) {
+    const auto &knots = contour.knots;
+    if (knots.size() < 2) {
       return false;
+    }
+    path.closed = contour.cyclic;
+    const double scale = open_only && contour.cyclic ? 0.0 : radius;
+    if (!scale && !(paint && contour.cyclic)) {
+      continue;
+    }
+    for (const Knot &k : knots) {
+      if (!(k.radius >= 0 && scale * k.radius <= 0x1p42)) {
+        return false;
+      }
+      for (const Point p : {k.left, k.co, k.right}) {
+        if (!(std::abs(p.x) <= 0x1p42 && std::abs(p.y) <= 0x1p42)) {
+          return false;
+        }
+      }
+    }
+    const size_t count = knots.size() - (contour.cyclic ? 0 : 1);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &a = knots[i], &b = knots[(i + 1) % knots.size()];
+      if (!path.flatten(a.co, a.right, b.left, b.co, scale * a.radius, scale * b.radius)) {
+        return false;
+      }
     }
   }
 
@@ -251,12 +289,12 @@ inline bool raster(const std::vector<Knot> &knots,
       crossings.clear();
       spans.clear();
       for (const scan::Edge *e : active) {
-        if (paint && y >= e->a.y && y < e->b.y) {
+        if (paint && e->closed && y >= e->a.y && y < e->b.y) {
           const double t = (y - e->a.y) / (e->b.y - e->a.y);
           crossings.push_back(e->a.x + t * (e->b.x - e->a.x));
         }
-        if (radius) {
-          e->capsule(y, radius, spans);
+        if (e->ra || e->rb) {
+          e->capsule(y, spans);
         }
       }
       if (!crossings.empty()) {

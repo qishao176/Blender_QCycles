@@ -126,6 +126,9 @@ enum : uint32_t { Single = 0, ImagePlane = 1, MeshVertices = 2 };
 /* curve_2d_v1 appends a read-only "$curve" Vec3 plane. Each anchor contributes
  * three vectors in native order: left handle, anchor, right handle. */
 enum : uint32_t { BezierOpen = 3, BezierCyclic = 4 };
+/* curve_splines_v1 uses BezierSplines for $curve and adds read-only Scalar planes:
+ * $splines (signed anchor counts, negative for cyclic) and $radius (one per anchor). */
+enum : uint32_t { BezierSplines = 9, SplineSizes = 10, BezierRadii = 11 };
 struct SocketPlane {
   char id[40];
   uint32_t type, shape, access, stride;

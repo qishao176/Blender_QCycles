@@ -7,7 +7,8 @@ import bpy
 KEY = "qx_motion_shapes@0.2.0"
 KINDS = {"rectangle": "矩形", "rounded": "圆角矩形", "ellipse": "椭圆",
          "polygon": "多边形", "star": "星形", "path": "自由路径"}
-PAINT = {"fill": "填充", "stroke": "描边", "gradient_fill": "渐变填充", "gradient_stroke": "渐变描边"}
+PAINT = {"fill": "填充", "stroke": "描边", "gradient_fill": "渐变填充", "gradient_stroke": "渐变描边",
+         "radial_fill": "径向填充", "radial_stroke": "径向描边"}
 
 
 def fillet(coords, radius):
@@ -123,7 +124,7 @@ def default_curve(node, curve, scene):
 def active_shape(tree):
     n = tree.nodes.active
     if (n and n.bl_idname == "CompositorNodeQXExternal" and n.get("qx_package") == KEY
-            and n.get("qx_effect") == "path" and len(n.inputs) == 7 and len(n.outputs) == 3):
+            and n.get("qx_effect") in {"path", "path_fx"} and len(n.inputs) >= 7 and len(n.outputs) == 3):
         return n
     return None
 
@@ -274,8 +275,8 @@ def curve_source(tree):
 
 
 def usable(curve):
-    return (curve is not None and curve.dimensions == '2D' and len(curve.splines) == 1 and
-            curve.splines[0].type == 'BEZIER' and len(curve.splines[0].bezier_points) >= 2)
+    return (curve is not None and curve.dimensions == '2D' and len(curve.splines) > 0 and
+            all(s.type == 'BEZIER' and len(s.bezier_points) >= 2 for s in curve.splines))
 
 
 def add_vector(tree, scene, source, stroke=False, location=None, preview=False):
@@ -303,7 +304,7 @@ def add_vector(tree, scene, source, stroke=False, location=None, preview=False):
         if native:
             tree.links.new(source.outputs['Tangent'], node.inputs[7])
             node.inputs[4].default_value = 0
-        if stroke or not curve.splines[0].use_cyclic_u:
+        if stroke or not any(s.use_cyclic_u for s in curve.splines):
             node.inputs[9].default_value = 6 if native else max(.01, source.inputs[3].default_value)
         return node
     except Exception:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import bpy
-from . import pen
+from . import pen, motion
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 from .shapes import (default_curve, KEY, KINDS, PAINT, active_shape, active_vector, create, add_style,
                      size, curve_source, usable, add_vector, object_for, link_curve)
@@ -117,7 +117,7 @@ class NODE_OT_motion_shape(bpy.types.Operator):
                                and curve and not active_vector(tree))
             if self.shared:
                 if not usable(curve):
-                    self.report({'WARNING'}, "所选曲线应为单条二维贝塞尔样条，至少两点。取消选择可新建路径")
+                    self.report({'WARNING'}, "所选曲线应为二维贝塞尔曲线，每条样条至少两点。取消选择可新建路径")
                     return {'CANCELLED'}
                 add_vector(tree, context.scene, source, location=(x, y), preview=self.preview)
             else:
@@ -233,6 +233,7 @@ def draw_package_tools(self, context):
     op = col.operator("node.motion_shape", text="新建钢笔路径", icon='GREASEPENCIL')
     op.kind, op.place, op.sketch = "path", True, True
     col.menu("NODE_MT_motion_shape_primitives")
+    col.operator("node.mg_title", text="逐字动画", icon="FONT_DATA")
     preset(col, "path", vector=True, place=True)
     col.separator()
 
@@ -268,6 +269,8 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             else:
                 op = box.operator("node.motion_shape", text="连接画布", icon='ADD')
                 op.kind, op.complete, op.vector = "path", True, bool(vector)
+        if not binding or not pen.sketching(binding):
+            motion.tools(layout, tree)
         if binding and binding.select and usable(binding.curve):
             pen.panel(layout, context, binding)
             if pen.sketching(binding):
@@ -293,7 +296,7 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             layout.separator()
             layout.label(text="矢量曲线 · 合成挤出和倒角")
             row = layout.row(align=True)
-            if curve.splines[0].use_cyclic_u:
+            if any(s.use_cyclic_u for s in curve.splines):
                 row.operator("node.motion_vector_curve", text="从填充").stroke = False
             row.operator("node.motion_vector_curve", text="从描边").stroke = True
             if not current:
@@ -306,7 +309,7 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
                 grid.operator("node.motion_paint", text=label).effect = key
         if usable(curve):
             layout.separator()
-            if not binding or (not pen.editing(binding) and not curve.shape_keys):
+            if len(curve.splines) == 1 and (not binding or (not pen.editing(binding) and not curve.shape_keys)):
                 layout.prop(source, "show_curve_gizmo", text="原生查看器操控器")
             box = layout.box()
             box.label(text="原生三维曲线 · 共享数据", icon='OUTLINER_OB_CURVE')
@@ -324,20 +327,20 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             box.label(text="仅影响共享物体，不影响合成遮罩")
 
 
-classes = (pen.IMAGE_PT_mg_pen, pen.NODE_OT_mg_hint, pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
+classes = (motion.NODE_OT_mg_title, motion.NODE_OT_mg_effect, pen.IMAGE_PT_mg_pen, pen.NODE_OT_mg_hint, pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, pen.NODE_OT_mg_radius, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
            NODE_MT_motion_shape_primitives, NODE_PT_motion_shapes)
 
 
 def register():
     api = getattr(bpy, "qcycles_nodes", None)
-    required = {"curve_defaults_v1", "node_trust_v1", "socket_schema_v1", "color_device_v1", "curve_2d_v1", "curve_shape_keys_v1",
+    required = {"socket_ui_v1", "curve_splines_v1", "curve_defaults_v1", "node_trust_v1", "socket_schema_v1", "color_device_v1", "curve_2d_v1", "curve_shape_keys_v1",
                 "node_description_v1", "label_translations_v1", "resource_policy_v1", "worker_warning_v1"}
     if getattr(api, "PROTOCOL", None) != 1 or not required.issubset(getattr(api, "FEATURES", ())):
         raise RuntimeError("UNSUPPORTED_HOST")
     if not api.is_trusted():
         raise RuntimeError("NODE_EXTENSIONS_DISABLED")
     api.register_node_module(__name__, __file__, curve_factories={
-        "path": default_curve, "vector_curve": default_curve})
+        "path": default_curve, "path_fx": default_curve, "vector_curve": default_curve})
     done = []
     try:
         for cls in classes:

@@ -2,6 +2,7 @@
 static constexpr char package_key[] = "qx_motion_shapes@0.2.0";
 #include "example_worker.hh"
 #include "trim.hh"
+#include "effects.hh"
 #include "bevel.hh"
 #include <memory>
 
@@ -12,7 +13,59 @@ constexpr Port shapes[] = {
     {"canvas", Scalar, true}, {"fill", RGBA}, {"stroke", RGBA}, {"width", Scalar},
     {"start", Scalar}, {"end", Scalar}, {"opacity", Scalar},
     {"image", RGBA, true}, {"inside", Scalar, true}, {"outline", Scalar, true},
-    {"$curve", Vec3}};
+    {"$curve", Vec3},
+    {"$splines", Scalar}, {"$radius", Scalar}};
+constexpr Port effects[] = {
+    {"canvas", Scalar, true},
+    {"fill", RGBA},
+    {"stroke", RGBA},
+    {"width", Scalar},
+    {"start", Scalar},
+    {"end", Scalar},
+    {"opacity", Scalar},
+    {"offset", Scalar},
+    {"dash", Scalar},
+    {"gap", Scalar},
+    {"phase", Scalar},
+    {"taper_in", Scalar},
+    {"taper_out", Scalar},
+    {"wave", Scalar},
+    {"wavelength", Scalar},
+    {"corner", Scalar},
+    {"pucker", Scalar},
+    {"twist", Scalar},
+    {"zigzag", Scalar},
+    {"ridges", Scalar},
+    {"wiggle", Scalar},
+    {"seed", Scalar},
+    {"time", Scalar},
+    {"image", RGBA, true},
+    {"inside", Scalar, true},
+    {"outline", Scalar, true},
+    {"$curve", Vec3}, {"$splines", Scalar}, {"$radius", Scalar}};
+constexpr Port repeater[] = {
+    {"source", RGBA, true},
+    {"copies", Scalar},
+    {"offset", Scalar},
+    {"dx", Scalar},
+    {"dy", Scalar},
+    {"angle", Scalar},
+    {"scale", Scalar},
+    {"pivot_x", Scalar},
+    {"pivot_y", Scalar},
+    {"alpha_start", Scalar},
+    {"alpha_end", Scalar},
+    {"image", RGBA, true}};
+constexpr Port radial_ports[] = {
+    {"mask", Scalar, true},
+    {"base", RGBA, true},
+    {"tint", RGBA},
+    {"opacity", Scalar},
+    {"other", RGBA},
+    {"cx", Scalar},
+    {"radius", Scalar},
+    {"cy", Scalar},
+    {"image", RGBA, true}};
 constexpr Port paints[] = {{"mask", Scalar, true}, {"base", RGBA, true}, {"tint", RGBA},
                            {"opacity", Scalar}, {"image", RGBA, true}};
 constexpr Port gradients[] = {{"mask", Scalar, true}, {"base", RGBA, true}, {"tint", RGBA},
@@ -21,7 +74,8 @@ constexpr Port gradients[] = {{"mask", Scalar, true}, {"base", RGBA, true}, {"ti
 constexpr Port relief_ports[] = {{"mask", Scalar, true}, {"face", RGBA, true}, {"wall", RGBA},
     {"depth", Scalar}, {"angle", Scalar}, {"bevel", Scalar}, {"light", Scalar},
     {"direction", Vec3}, {"canvas", Scalar, true}, {"curve_width", Scalar},
-    {"image", RGBA, true}, {"side", Scalar, true}, {"shading", Scalar, true}, {"$curve", Vec3}};
+    {"image", RGBA, true}, {"side", Scalar, true}, {"shading", Scalar, true}, {"$curve", Vec3},
+    {"$splines", Scalar}, {"$radius", Scalar}};
 constexpr Port masks[] = {{"a", Scalar, true}, {"b", Scalar, true}, {"union_mask", Scalar, true},
     {"subtract", Scalar, true}, {"intersect", Scalar, true}, {"difference", Scalar, true}};
 
@@ -31,7 +85,7 @@ struct Batch {
   Section input, output;
   const int w, h;
   const size_t pixels;
-  SocketPlane planes[sizeof(relief_ports) / sizeof(Port)]{};
+  SocketPlane planes[sizeof(effects) / sizeof(Port)]{};
   bool image = false;
 
   Batch(const Task &t, Reply &r)
@@ -48,13 +102,13 @@ struct Batch {
     for (int i = 0; i < int(N); ++i) {
       const auto &p = planes[i];
       const auto &expected = schema[i];
-      const bool curve = path && i == int(N) - 1;
+      const bool curve = path && i >= int(N) - 3;
       const bool out = !curve && i >= first_out;
       if (!same(p.id, expected.id) || p.type != expected.type || p.stride != p.type * 4)
         return Unsupported;
       if (curve) {
-        if ((p.shape != BezierCyclic && p.shape != BezierOpen) ||
-            p.count < 6 || p.count % 3 || p.count > max_points) return Unsupported;
+        constexpr uint32_t kinds[] = {BezierSplines, SplineSizes, BezierRadii};
+        if (p.shape != kinds[i + 3 - N] || !p.count || p.count > max_points) return Unsupported;
       }
       else {
         if ((p.shape != Single && (p.shape != ImagePlane || !expected.dynamic)) ||
@@ -88,28 +142,52 @@ struct Batch {
     return ComputationFailed;
   }
 
-  bool read_curve(int index, std::vector<motion::Knot> &knots) const
+  bool read_curve(int index, std::vector<motion::Contour> &paths) const
   {
-    if (planes[index].count / 3 > 262145) return false;
-    knots.resize(planes[index].count / 3);
+    const size_t total = planes[index+2].count, count = planes[index+1].count;
+    if (total > 262145 || count > total/2 || planes[index].count != total*3) return false;
     auto point = [&](const float *v) { return motion::Point{w * .5 + v[0], h * .5 + v[1]}; };
-    for (size_t i = 0; i < knots.size(); ++i) {
-      const float *v = read(index) + 9 * i;
-      knots[i] = {point(v), point(v+3), point(v+6)};
+    size_t i = 0;
+    for (size_t j = 0; j < count; ++j) {
+      const float size = read(index+1)[j], len = std::abs(size);
+      if (!(len >= 2 && len <= total-i && len == std::floor(len))) return false;
+      auto &path = paths.emplace_back();
+      path.cyclic = size < 0;
+      path.knots.resize(size_t(len));
+      for (auto &k : path.knots) {
+        const float *v = read(index) + 9*i;
+        const float radius = read(index+2)[i++];
+        if (!std::isfinite(radius) || radius < 0) return false;
+        for (int l = 0; l < 9; ++l) if (!std::isfinite(v[l])) return false;
+        k = {point(v), point(v+3), point(v+6), radius};
+      }
     }
-    return true;
+    return i == total;
   }
 
-  uint32_t draw()
+  uint32_t draw(bool fx)
   {
-    if (const auto s = open(shapes, 7, true)) return s;
+    const int out = fx ? int(std::size(effects))-6 : 7;
+    if (const auto s = fx ? open(effects, out, true) : open(shapes, out, true)) return s;
     if (!image) return error("Connect an image to Canvas or use Motion Shapes in the sidebar");
     const float width = *read(3), start = unit(*read(4)), end = unit(*read(5));
     if (width < 0) return error("Stroke width must be nonnegative");
     const float *fc = read(1), *sc = read(2);
     const float opacity = unit(*read(6));
-    float *rgba = write(7), *fill = write(8), *stroke = write(9);
-    const bool cyclic = planes[10].shape == BezierCyclic;
+    float *rgba = write(out), *fill = write(out+1), *stroke = write(out+2);
+    const char *failure = "Path too complex or coordinates out of range";
+    std::vector<motion::Contour> paths;
+    if (!read_curve(out+3, paths)) return error(failure);
+    motion::Style style{};
+    if (fx) {
+      for (int i = 7; i < out; ++i) if (!std::isfinite(*read(i))) return error(failure);
+      style = {*read(7), *read(8), *read(9), *read(10), *read(11), *read(12), *read(13),
+               *read(14), *read(15), *read(16), *read(17), *read(18), *read(19), *read(20),
+               *read(21), *read(22)};
+      if (!motion::deform(paths, style)) return error(failure);
+    }
+    const bool patterned = style.offset || style.dash || style.taper_start || style.taper_end || style.wave;
+    const bool cyclic = std::any_of(paths.begin(), paths.end(), [](const auto &p) { return p.cyclic; });
     std::unique_ptr<float[]> a, b;
     if (rgba && !fill && cyclic && fc[3] > 0) {
       a.reset(new float[pixels]); fill = a.get();
@@ -117,19 +195,25 @@ struct Batch {
     if (rgba && !stroke && width > 0 && sc[3] > 0) {
       b.reset(new float[pixels]); stroke = b.get();
     }
-    const char *failure = "Path too complex or coordinates out of range";
-    std::vector<motion::Knot> knots;
-    if (!read_curve(10, knots)) return error(failure);
-    if (stroke && (start > 0 || end < 1)) {
-      std::vector<motion::Knot> part;
-      if (fill && !motion::raster(knots, cyclic, w, h, 0, fill, nullptr)) return error(failure);
-      if (width && !motion::trim(knots, cyclic, start, end, part)) return error(failure);
-      if (part.empty()) std::fill_n(stroke, pixels, 0.f);
-      else if (!motion::raster(part, false, w, h, width, nullptr, stroke)) return error(failure);
+    if (stroke && (start > 0 || end < 1 || patterned)) {
+      if (fill && !motion::raster(paths, w, h, 0, fill, nullptr)) return error(failure);
+      std::vector<motion::Contour> parts;
+      motion::StrokeBuilder builder;
+      for (const auto &path : paths) {
+        if (patterned) {
+          if (width && !builder.build(path, style, start, end, parts)) return error(failure);
+          continue;
+        }
+        motion::Contour part;
+        if (width && !motion::trim(path.knots, path.cyclic, start, end, part.knots))
+          return error(failure);
+        if (!part.knots.empty()) parts.push_back(std::move(part));
+      }
+      if (!motion::raster(parts, w, h, width, nullptr, stroke)) return error(failure);
     }
-    else if ((fill || stroke) && !motion::raster(knots, cyclic, w, h, width, fill, stroke))
+    else if ((fill || stroke) && !motion::raster(paths, w, h, width, fill, stroke))
       return error(failure);
-    if (!cyclic && write(8)) strcpy_s(reply.diagnostic, "WARNING Open paths have stroke but no fill");
+    if (!cyclic && write(out+1)) strcpy_s(reply.diagnostic, "WARNING Open paths have stroke but no fill");
     if (rgba) {
       for (size_t i = 0; i < pixels; ++i) {
         const float s = stroke ? stroke[i] * unit(sc[3]) : 0;
@@ -142,9 +226,9 @@ struct Batch {
     return Ok;
   }
 
-  uint32_t paint(bool gradient)
+  uint32_t paint(bool gradient, bool radial = false)
   {
-    if (const auto s = gradient ? open(gradients, 8) : open(paints, 4)) return s;
+    if (const auto s = radial ? open(radial_ports, 8) : gradient ? open(gradients, 8) : open(paints, 4)) return s;
     const float *mask = read(0), *base = read(1), *a = read(2), *b = gradient ? read(4) : a;
     const float opacity = unit(*read(3));
     const double angle = gradient ? std::remainder(double(*read(5)), 360.0) * .017453292519943295 : 0;
@@ -155,7 +239,9 @@ struct Batch {
     for (int y = 0; y < h; ++y) {
       const double offset = (y + .5 - .5*h) * dy - shift;
       for (int x = 0; x < w; ++x, dst += 4) {
-        const float t = gradient ? float(std::clamp(.5 + ((x+.5-.5*w)*dx+offset)/length, 0., 1.)) : 0;
+        const float t = radial ? float(std::min(1., std::hypot(x+.5-.5*w-*read(5),
+                                                             y+.5-.5*h-shift)/length)) :
+                        gradient ? float(std::clamp(.5 + ((x+.5-.5*w)*dx+offset)/length, 0., 1.)) : 0;
         const float weight = unit(*mask) * opacity;
         const float fa = (1-t) * unit(a[3]) * weight, fb = t * unit(b[3]) * weight;
         const float remain = std::max(0.f, 1 - (fa + fb));
@@ -192,14 +278,19 @@ struct Batch {
     // coverage. relief copies coverage to its own face plane before touching side.
     const float *mask = read(0);
     if (!override_mask) {
-      const bool cyclic = planes[13].shape == BezierCyclic;
       const double width = *read(9);
       if (width < 0) return error("Stroke width must be nonnegative");
-      const bool stroke = !cyclic || width > 0;
-      std::vector<motion::Knot> knots;
-      if (!read_curve(13, knots) || !motion::raster(knots, cyclic, w, h,
-            !cyclic && width == 0 ? 6 : width, stroke ? nullptr : side, stroke ? side : nullptr))
+      std::vector<motion::Contour> paths;
+      if (!read_curve(13, paths)) return error("Path too complex or coordinates out of range");
+      // Width zero fills closed contours and draws only the open ones at 6 px.
+      const bool mixed = !width && std::any_of(paths.begin(), paths.end(),
+                                              [](const auto &p) { return !p.cyclic; });
+      if (!motion::raster(paths, w, h, width ? width : 6, width ? nullptr : side,
+                          width ? side : mixed ? coverage.get() : nullptr, !width))
         return error("Path too complex or coordinates out of range");
+      if (mixed) {
+        for (size_t i = 0; i < pixels; ++i) side[i] = std::max(side[i], coverage[i]);
+      }
       mask = side;
     }
     if (!motion::relief(mask, w, h, (rgba || write(11)) ? depth : 0, angle,
@@ -227,6 +318,66 @@ struct Batch {
     return Ok;
   }
 
+  uint32_t repeat()
+  {
+    if (const auto status = open(repeater, 11)) return status;
+    const char *invalid = "Invalid repeater transform or copy budget";
+    for (int i = 1; i <= 10; ++i) if (!std::isfinite(*read(i))) return error(invalid);
+    if (*read(1) < 0 || *read(1) > 256 || *read(6) <= 0) return error(invalid);
+    const float *src = read(0);
+    float *dst = write(11);
+    std::fill_n(dst, 4*pixels, 0.f);
+    const int count = int(std::ceil(*read(1)));
+    const double px = (w-1)*.5+*read(7), py = (h-1)*.5+*read(8);
+    // Restrict resampling to the transformed nonzero bounds, including a filter border.
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const float *v = src+4*(size_t(y)*w+x);
+        if (!(v[0] || v[1] || v[2] || v[3])) continue;
+        x0 = std::min(x0,x); y0 = std::min(y0,y);
+        x1 = std::max(x1,x); y1 = std::max(y1,y);
+      }
+    }
+    if (x1 < 0) return Ok;
+    uint64_t remaining = 256ull*1024*1024;
+    for (int i = 0; i < count; ++i) {
+      const double index = i+double(*read(2)), angle = index * *read(5);
+      const double scale = std::pow(double(*read(6)),index);
+      if (!(scale >= 1e-8 && scale <= 1e8 && std::abs(index) <= 1e6)) return error(invalid);
+      const double c = std::cos(angle), s = std::sin(angle);
+      const double tx = px+index * *read(3), ty = py+index * *read(4);
+      double xmin = w, ymin = h, xmax = 0, ymax = 0;
+      for (int x : {x0-1,x1+1}) for (int y : {y0-1,y1+1}) {
+        const double u = tx+scale*((x-px)*c-(y-py)*s), v = ty+scale*((x-px)*s+(y-py)*c);
+        xmin = std::min(xmin,u); xmax = std::max(xmax,u);
+        ymin = std::min(ymin,v); ymax = std::max(ymax,v);
+      }
+      const int l = int(std::max(xmin,0.)), b = int(std::max(ymin,0.));
+      const int r = int(std::ceil(std::min(xmax,double(w)))), t = int(std::ceil(std::min(ymax,double(h))));
+      if (r <= l || t <= b) continue;
+      const uint64_t cost = uint64_t(r-l)*(t-b);
+      if (remaining < cost) return error(invalid);
+      remaining -= cost;
+      const float f = count == 1 ? 0 : float(i)/(count-1);
+      const float opacity = ((1-f)*unit(*read(9))+f*unit(*read(10))) * unit(*read(1)-i);
+      for (int y = b; y < t; ++y) for (int x = l; x < r; ++x) {
+        const double u = px+((x-tx)*c+(y-ty)*s)/scale, v = py+((y-ty)*c-(x-tx)*s)/scale;
+        if (u <= -1 || v <= -1 || u >= w || v >= h) continue;
+        const int a = int(std::floor(u)), d = int(std::floor(v));
+        float color[4]{};
+        for (int j = d; j <= d+1; ++j) for (int k = a; k <= a+1; ++k) {
+          if (j < 0 || j >= h || k < 0 || k >= w) continue;
+          const float weight = opacity*float((1-std::abs(j-v))*(1-std::abs(k-u)));
+          for (int ch = 0; ch < 4; ++ch) color[ch] += src[4*(size_t(j)*w+k)+ch]*weight;
+        }
+        float *pixel = dst + 4*(size_t(y)*w+x);
+        for (int ch = 0; ch < 4; ++ch) pixel[ch] = color[ch]+pixel[ch]*(1-unit(color[3]));
+      }
+    }
+    return Ok;
+  }
+
   uint32_t combine()
   {
     if (const auto s = open(masks, 2)) return s;
@@ -250,7 +401,10 @@ struct Batch {
     if (task.header.opcode != SocketBatch || w < 1 || h < 1 || w > 32768 || h > 32768 ||
         pixels != uint64_t(w)*h || task.source_size || task.session || task.tick || task.triangles)
       return Unsupported;
-    if (same(task.effect,"path")) return draw();
+    if (same(task.effect,"path")) return draw(false);
+    if (same(task.effect,"path_fx")) return draw(true);
+    if (same(task.effect,"repeater")) return repeat();
+    if (same(task.effect,"radial_fill") || same(task.effect,"radial_stroke")) return paint(true,true);
     if (same(task.effect,"fill") || same(task.effect,"stroke")) return paint(false);
     if (same(task.effect,"gradient_fill") || same(task.effect,"gradient_stroke")) return paint(true);
     if (same(task.effect,"vector_curve")) return vector_curve();
