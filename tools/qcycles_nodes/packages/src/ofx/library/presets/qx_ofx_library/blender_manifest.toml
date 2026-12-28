@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_ofx_library"
-version = "2.0.1"
+version = "2.0.2"
 name = "OFX Library"
 tagline = "Run trusted local OpenFX effects in separate processes"
 maintainer = "QCycles OFX Lab"

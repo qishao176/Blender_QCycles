@@ -2,7 +2,7 @@
 import bpy
 from . import pen
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
-from .shapes import (KEY, KINDS, PAINT, active_shape, active_vector, create, add_style,
+from .shapes import (default_curve, KEY, KINDS, PAINT, active_shape, active_vector, create, add_style,
                      size, curve_source, usable, add_vector, object_for, link_curve)
 
 
@@ -21,6 +21,7 @@ class NODE_OT_motion_shape(bpy.types.Operator):
 
     kind: EnumProperty(name="基本体", items=[(k, v, "") for k, v in KINDS.items()])
     vector: BoolProperty(name="矢量曲线", options={'HIDDEN', 'SKIP_SAVE'})
+    sketch: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     shared: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     place: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     pos: FloatVectorProperty(size=2, options={'HIDDEN', 'SKIP_SAVE'})
@@ -73,6 +74,7 @@ class NODE_OT_motion_shape(bpy.types.Operator):
     def execute(self, context):
         space = context.space_data
         tree = space.edit_tree
+        blank = self.sketch and not any(n.bl_idname == "CompositorNodeViewer" for n in tree.nodes)
         target = (active_vector(tree) if self.vector else active_shape(tree)) if self.complete else None
         if self.complete and not target:
             self.report({'WARNING'}, "请先选中待初始化的形状")
@@ -120,13 +122,20 @@ class NODE_OT_motion_shape(bpy.types.Operator):
                 add_vector(tree, context.scene, source, location=(x, y), preview=self.preview)
             else:
                 create(tree, context.scene, self.kind, (x,y), target, self.preview,
-                       vector=self.vector, w=self.w, h=self.h, radius=self.radius, sides=self.sides,
+                       vector=self.vector, link_object=not self.sketch, w=self.w, h=self.h, radius=self.radius, sides=self.sides,
                        inner=self.inner, rotation=self.rotation, x=self.x, y=self.y)
         except Exception as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
-        if self.preview and not space.show_backdrop and not space.is_property_readonly("show_backdrop"):
+        if self.preview and not self.sketch and not space.show_backdrop and not space.is_property_readonly("show_backdrop"):
             space.show_backdrop = True
+        if self.sketch:
+            result = bpy.ops.node.mg_action('EXEC_DEFAULT', False, action='SKETCH')
+            if 'FINISHED' in result and blank:
+                pen.blank_preview(tree.nodes.active)
+            if 'FINISHED' not in result:
+                self.report({'WARNING'}, "已创建曲线，请放大编辑器后打开钢笔画布")
+            return {'FINISHED'}
         if self.shared:
             self.report({'INFO'}, "已共享曲线。查看挤出效果请将矢量曲线的图像接入查看器")
         elif not target:
@@ -221,6 +230,8 @@ def draw_package_tools(self, context):
         return
     col = self.layout.column()
     col.operator_context = 'INVOKE_REGION_WIN'
+    op = col.operator("node.motion_shape", text="新建钢笔路径", icon='GREASEPENCIL')
+    op.kind, op.place, op.sketch = "path", True, True
     col.menu("NODE_MT_motion_shape_primitives")
     preset(col, "path", vector=True, place=True)
     col.separator()
@@ -248,7 +259,7 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
         binding = current or vector
         if binding and (not binding.curve or not binding.inputs[8 if vector else 0].is_linked):
             box = layout.box()
-            box.label(text="当前节点 · 手动绑定")
+            box.label(text="当前节点 · 画布与曲线")
             if not binding.curve:
                 grid = box.grid_flow(columns=2, even_columns=True, row_major=True, align=True)
                 for kind, label in KINDS.items():
@@ -258,7 +269,12 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
                 op = box.operator("node.motion_shape", text="连接画布", icon='ADD')
                 op.kind, op.complete, op.vector = "path", True, bool(vector)
         if binding and binding.select and usable(binding.curve):
-            pen.panel(layout,context,binding)
+            pen.panel(layout, context, binding)
+            if pen.sketching(binding):
+                return
+        elif not binding or not binding.select:
+            op = layout.operator("node.motion_shape", text="新建钢笔路径", icon='GREASEPENCIL')
+            op.kind, op.sketch = 'path', True
         layout.label(text="新建基本体", icon='CURVE_BEZCURVE')
         grid = layout.grid_flow(columns=2, even_columns=True, row_major=True, align=True)
         for key in KINDS:
@@ -308,19 +324,20 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             box.label(text="仅影响共享物体，不影响合成遮罩")
 
 
-classes = (pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
+classes = (pen.IMAGE_PT_mg_pen, pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
            NODE_MT_motion_shape_primitives, NODE_PT_motion_shapes)
 
 
 def register():
     api = getattr(bpy, "qcycles_nodes", None)
-    required = {"node_trust_v1", "socket_schema_v1", "color_device_v1", "curve_2d_v1", "curve_shape_keys_v1",
+    required = {"curve_defaults_v1", "node_trust_v1", "socket_schema_v1", "color_device_v1", "curve_2d_v1", "curve_shape_keys_v1",
                 "node_description_v1", "label_translations_v1", "resource_policy_v1", "worker_warning_v1"}
     if getattr(api, "PROTOCOL", None) != 1 or not required.issubset(getattr(api, "FEATURES", ())):
         raise RuntimeError("UNSUPPORTED_HOST")
     if not api.is_trusted():
         raise RuntimeError("NODE_EXTENSIONS_DISABLED")
-    api.register_node_module(__name__, __file__)
+    api.register_node_module(__name__, __file__, curve_factories={
+        "path": default_curve, "vector_curve": default_curve})
     done = []
     try:
         for cls in classes:

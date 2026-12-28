@@ -32,12 +32,43 @@ repo = next(r for r in prefs.extensions.repos if r.module == 'user_default')
 assert '--factory-startup' in sys.argv and not bpy.data.filepath
 assert Path(repo.directory).resolve().is_relative_to(Path.cwd())
 prefs.extensions.use_node_extensions = True
+
+
+def check_curve(tree, key, effect, node):
+    old = node.curve
+    assert old and old.dimensions == "2D" and len(old.splines) == 1
+    spline = old.splines[0]
+    points = spline.bezier_points
+    assert spline.type == "BEZIER" and len(points) >= 2
+    assert spline.use_cyclic_u == (effect == "vector_curve")
+    coords = [tuple(p.co) for p in points]
+    if key.startswith("qx_ofx_library@"):
+        addon = sys.modules["bl_ext.user_default.qx_ofx_library"]
+        spec = addon.FX[effect]
+        channel = int(addon.socket(node, spec, "curve_channel").default_value + .5)
+        knots = spec["lanes"][channel][1]
+        assert len(coords) == len(knots)
+        for point, (x, y) in zip(points, knots):
+            assert point.handle_left_type == point.handle_right_type == "VECTOR"
+            assert abs(point.co.x - (320 * x / spec["xspan"] - 160)) < .001
+            assert abs(point.co.y - (200 * y - 100)) < .001
+    other = api._new_from_menu(tree, key, effect, bpy.context.scene)
+    points[0].co.x += 1
+    new = api.new_curve(node)
+    assert new == node.curve and new != old and other.curve not in (old, new)
+    assert abs(points[0].co.x - coords[0][0] - 1) < .001
+    for curve in (new, other.curve):
+        assert [tuple(p.co) for p in curve.splines[0].bezier_points] == coords
+    tree.nodes.remove(other)
+
+
+curves = {}
 count = 0
 total = 0
 examples = {}
 checksums = {name: digest for digest, name in (line.split("  ", 1)
              for line in (root / "SHA256SUMS.txt").read_text("utf8").splitlines())}
-for path in (root / "win64").glob("qx_*"):
+for path in (root / "win64").glob("*"):
     if path.suffix in {".zip", ".blend"}:
         assert hashlib.sha256(path.read_bytes()).hexdigest() == checksums["win64/" + path.name]
 for file in sorted((root / 'win64').glob("qx_*.zip")):
@@ -57,6 +88,9 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
         tree = trees[kind]
         node = api.new(tree, key, n['id'])
         assert node['qx_effect'] == n['id']
+        if n.get("gizmo") == {"type": "curve_2d"}:
+            check_curve(tree, key, n["id"], node)
+            curves[spec["id"]] = curves.get(spec["id"], 0) + 1
         tree.nodes.remove(node)
         total += 1
     for tree in trees.values():
@@ -72,6 +106,8 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
     examples[file.with_suffix(".blend")] = key
     count += 1
     print("PASS", file.name, key, len(pkg["nodes"]), hashlib.sha256(file.read_bytes()).hexdigest(), flush=True)
+assert curves == {"qx_motion_shapes": 2, "qx_ofx_library": 13}, curves
+print("PASS curve defaults, menu and independent New", curves, flush=True)
 assert count and total
 assert set(examples) == set((root / "win64").glob("qx_*.blend"))
 for path, key in examples.items():

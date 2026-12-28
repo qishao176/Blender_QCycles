@@ -40,18 +40,18 @@ def locked(s):
                 for bag in getattr(strip,'channelbags',()):
                     if any(fc.data_path==path for fc in bag.fcurves):return '动画'
     return ''
-def default_curve(n,p,index=None):
-    if index is None:index=max(0,min(len(p['lanes'])-1,math.floor(socket(n,p,'curve_channel').default_value+.5)))
+def populate_curve(n,curve,scene):
+    p=FX[n.get("qx_effect")]
+    if locked(socket(n,p,'curve_channel')):raise ValueError('曲线通道由连线或动画控制')
+    index=max(0,min(len(p['lanes'])-1,math.floor(socket(n,p,'curve_channel').default_value+.5)))
     name,knots=p['lanes'][index]
     if len(knots)<2:raise ValueError('此通道没有可编辑的初始曲线')
-    curve=bpy.data.curves.new('OFX · '+p['label']+' · '+name,'CURVE')
+    curve.name='OFX · '+p['label']+' · '+name
     curve.dimensions='2D'
     sp=curve.splines.new('BEZIER');sp.bezier_points.add(len(knots)-1)
     for pt,(x,y) in zip(sp.bezier_points,knots):
         pt.co=(320*x/p['xspan']-160,200*y-100,0)
         pt.handle_left_type=pt.handle_right_type='VECTOR'
-    n.curve=curve
-    return curve
 def points(n):
     c=n.curve
     if c and c.dimensions=='2D' and len(c.splines)==1:
@@ -85,7 +85,6 @@ def new_node(tree,k,attach=True,condensed=True):
         node.width=220
         if src:node.location=(src.location_absolute.x+src.width+65,src.location_absolute.y)
         else:node.location=tree.view_center
-        if p['curve']:default_curve(node,p)
         if port:tree.links.new(port,node.inputs[0])
         if condensed:compact(node,p,True)
         focus(tree,node)
@@ -265,7 +264,10 @@ def copy_peer(tree,n,p,other,condensed):
                     v=d['options'].index(desc['options'][i])
                 s.default_value=v
         new.location=(n.location.x+n.width+60,n.location.y-120)
-        if p['curve'] and p['curve']==other['curve'] and n.curve:new.curve=n.curve.copy()
+        if p['curve'] and p['curve']==other['curve'] and n.curve:
+            unused=new.curve
+            new.curve=n.curve.copy()
+            if unused and not unused.users:bpy.data.curves.remove(unused)
         if condensed:compact(new,other)
         focus(tree,new)
     except Exception:
@@ -327,7 +329,7 @@ class QXSTUDIO_OT_tool(Operator):
                 self.report({'INFO'},'已连接 %d 个偏移帧，请检查序列首尾'%count)
             elif op=='CURVE' and p['curve']:
                 if locked(socket(n,p,'curve_channel')):raise ValueError('曲线通道由连线或动画控制')
-                default_curve(n,p)
+                bpy.qcycles_nodes.new_curve(n,ctx.scene)
                 n.show_curve_gizmo=True
             elif op=='COPY' and p['curve'] and n.curve:n.curve=n.curve.copy()
             elif op=='PORT' and 0<=self.index<len(n.inputs):
@@ -620,7 +622,7 @@ CLASSES=(QXSTUDIO_OT_coordinate,QXSTUDIO_OT_tool,QXSTUDIO_OT_choice,QXSTUDIO_PT_
 PROPS=[]
 def register():
     api=bpy.qcycles_nodes
-    required={'socket_ui_v1','socket_schema_v1','worker_children_v1','worker_memory_v1','node_description_v1','label_translations_v1','resource_policy_v1','optional_timeout_v1','worker_warning_v1'}
+    required={'curve_defaults_v1','socket_ui_v1','socket_schema_v1','worker_children_v1','worker_memory_v1','node_description_v1','label_translations_v1','resource_policy_v1','optional_timeout_v1','worker_warning_v1'}
     INFO.update(json.loads(Path(__file__).with_name('catalog.json').read_text('utf8')))
     FX.update({p['id']:p for p in INFO['fx']})
     required.update(p['gizmo']['type']+'_v1' for p in FX.values() if p['gizmo'])
@@ -631,7 +633,8 @@ def register():
         for i,c in enumerate(p['controls']):
             if c['options']:OPTIONS[p['id'],i]=[(str(j),label or '(空)',c['hint'] or label or '',j)for j,label in enumerate(c['options'])]
     QXSTUDIO_PT_tools.bl_label=INFO['title']
-    api.register_node_module(__name__,__file__)
+    api.register_node_module(__name__,__file__,curve_factories={
+        p['id']:populate_curve for p in FX.values() if p['curve']})
     try:
         def prop(k,typ,**kw):
             field='qxstudio_'+k;setattr(WindowManager,field,typ(options={'SKIP_SAVE'},**kw));PROPS.append(field)

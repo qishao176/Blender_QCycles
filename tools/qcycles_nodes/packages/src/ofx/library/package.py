@@ -53,7 +53,7 @@ def schema(p):
 def manifest(name,title):
     return f'''schema_version = "1.0.0"
 id = "{name}"
-version = "2.0.1"
+version = "2.0.2"
 name = "{title}"
 tagline = "Run trusted local OpenFX effects in separate processes"
 maintainer = "QCycles OFX Lab"
