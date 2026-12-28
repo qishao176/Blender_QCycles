@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_nedo_plus"
-version = "0.4.0"
+version = "0.4.1"
 name = "NeDO+ · 布料解算"
 tagline = "Interactive CUDA cloth with mesh collisions and force fields"
 maintainer = "Local research"

@@ -4,22 +4,6 @@ w=Path(__file__).resolve().parent
 out=w/'dist'
 src=out/'Source'
 src.mkdir(exist_ok=True,parents=True)
-manifest="""schema_version = "1.0.0"
-id = "qx_sph"
-version = "0.1.0"
-name = "SPH · SPlisHSPlasH"
-tagline = "WCSPH particle steps and replay with sampled boundaries"
-maintainer = "Local research"
-type = "add-on"
-blender_version_min = "5.3.0"
-license = ["SPDX:GPL-3.0-or-later"]
-platforms = ["windows-x64"]
-"""
-(w/'blender_manifest.toml').write_text(manifest,'utf8')
-nodes=dict(id="qx_sph",version="0.1.0",protocol=1,platform="windows-x64",worker="worker.exe",dependencies={},
-           menu_label="SPH · 内部运算",budget_mb=128,worker_memory_mb=1536,timeout_ms=15000,
-           nodes=[dict(id=k,template="mesh_point",label='WCSPH '+k,description='Internal operator for the SPH group') for k in ('step','replay')])
-(w/'nodes.json').write_text(json.dumps(nodes,ensure_ascii=False,indent=2),'utf8')
 licenses={}
 u=w/'upstream'
 licenses['SPlisHSPlasH 3.0.0 '+subprocess.check_output(['git','rev-parse','HEAD'],cwd=u).decode().strip()]=(u/'LICENSE').read_text()

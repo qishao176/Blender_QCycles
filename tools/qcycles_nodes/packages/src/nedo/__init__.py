@@ -46,10 +46,111 @@ def live(ctx):
     return item and api.preview_matches(*item) and not bpy.app.is_job_running("RENDER")
 
 
+_draw_handles = []
+
+
+def cache_range():
+    if not _session or not api.preview_active(KEY):
+        return None
+    status = api.status(KEY)
+    parts = status['message'].split()
+    if not status['preview_ready'] or parts[:4] != ['cloth', 'OK', 'TIMELINE', 'cache']:
+        return None
+    if len(parts) == 10 and parts[6] == 'cuts' and parts[8] == 'step':
+        try:
+            first, last = int(parts[4]), int(parts[5])
+            if 0 <= last - first < 250:
+                return first, last
+        except ValueError:
+            pass
+    return None
+
+
+def cache_pixels(ctx):
+    span = cache_range()
+    if not span:
+        return None
+    ob, modifier, node = _session
+    if (ctx.active_object != ob or not ob.select_get() or not modifier.show_viewport or
+            not api.preview_matches(ob, modifier, node) or node.mute):
+        return None
+    start, end = span
+    region, space = ctx.region, ctx.space_data
+    point = region.view2d.view_to_region
+    scale = ctx.preferences.system.ui_scale
+    if space.type == 'DOPESHEET_EDITOR':
+        if space.mode != 'TIMELINE' or not space.show_cache:
+            return None
+        x0 = point(start - .5, 0, clip=False)[0]
+        x1 = point(end + .5, 0, clip=False)[0]
+        return (x0, x1, 13 * scale, None)
+    if (space.type != 'NODE_EDITOR' or space.tree_type != 'GeometryNodeTree'
+            or space.edit_tree != node.id_data or node.hide or not node.select):
+        return None
+    loc = node.location_absolute
+    x, y = point(loc.x * scale, loc.y * scale, clip=False)
+    right = point((loc.x + node.width) * scale, loc.y * scale, clip=False)[0]
+    scene = ctx.scene
+    a, b = ((scene.frame_preview_start, scene.frame_preview_end) if scene.use_preview_range
+            else (scene.frame_start, scene.frame_end))
+    if start > b or end < a or b < a or right <= x:
+        return None
+    step = (right - x) / (b - a + 1)
+    return (x + (max(a, start) - a) * step, x + (min(b, end) + 1 - a) * step,
+            y + 5 * scale, (x, right))
+
+
+def draw_cache():
+    # UI context only. The solver retains all tensors and checkpoints.
+    ctx = bpy.context
+    try:
+        pixels = cache_pixels(ctx)
+    except (ReferenceError, AttributeError, RuntimeError):
+        return
+    if not pixels:
+        return
+    x0, x1, y, track = pixels
+    if y < 0 or y >= ctx.region.height or x1 < 0 or x0 >= ctx.region.width:
+        return
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+    height = max(2, round(3 * ctx.preferences.system.ui_scale))
+
+    def strip(left, right, color):
+        right = max(right, left + 1)
+        vertices = ((left, y), (right, y), (left, y + height), (right, y + height))
+        batch = batch_for_shader(shader, 'TRI_STRIP', {"pos": vertices})
+        shader.bind()
+        shader.uniform_float("color", color)
+        batch.draw(shader)
+
+    if track:
+        strip(*track, (.11, .16, .18, 1))
+    strip(x0, x1, (.08, .79, .68, 1))
+
+
+def remove_bars():
+    while _draw_handles:
+        space, handle = _draw_handles.pop()
+        space.draw_handler_remove(handle, 'WINDOW')
+
+
+def install_bars():
+    remove_bars()
+    try:
+        for space in (bpy.types.SpaceNodeEditor, bpy.types.SpaceDopeSheetEditor):
+            handle = space.draw_handler_add(draw_cache, (), 'WINDOW', 'POST_PIXEL')
+            _draw_handles.append((space, handle))
+    except Exception:
+        remove_bars()
+        raise
+
+
 def redraw():
     for win in bpy.context.window_manager.windows:
         for area in win.screen.areas:
-            if area.type == 'NODE_EDITOR':
+            if area.type == 'NODE_EDITOR' or area.ui_type == 'TIMELINE':
                 area.tag_redraw()
 
 
@@ -73,6 +174,7 @@ def reset(node):
 def stop(*args):
     global _session
     disarm()
+    remove_bars()
     item, _session = _session, None
     if api.preview_active(KEY):
         api.stop_preview(KEY)
@@ -160,6 +262,7 @@ class QXPLUS_OT_timeline(bpy.types.Operator):
         return bool(live(ctx) and phase() == 'READY')
 
     def execute(self, ctx):
+        install_bars()
         socket(selected(ctx), 'run').default_value = 2
         ctx.view_layer.update()
         return {'FINISHED'}
@@ -206,7 +309,7 @@ class QXPLUS_OT_snapshot(bpy.types.Operator):
         item = target(ctx)
         state = api.status(KEY)
         return bool(item and ctx.mode=='OBJECT' and api.preview_matches(*item) and state['preview_ready']
-                    and state['message'].startswith(('cloth OK CUDA cuts ', 'cloth OK PAUSED cuts ', 'cloth OK TIMELINE cuts ')) and not bpy.app.is_job_running("RENDER"))
+                    and state['message'].startswith(('cloth OK CUDA cuts ', 'cloth OK PAUSED cuts ', 'cloth OK TIMELINE ')) and not bpy.app.is_job_running("RENDER"))
 
     def execute(self,ctx):
         src = target(ctx)[0]
@@ -354,6 +457,45 @@ class QXPLUS_OT_grab(bpy.types.Operator):
 
 
 
+class QXPLUS_OT_viewer(bpy.types.Operator):
+    bl_idname = 'node.qx_nedo_viewer'
+    bl_label = '查看解算结果'
+    bl_description = '连接并激活原生查看器，保留现有组输出和下游连线'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, ctx):
+        item = target(ctx)
+        return bool(item and ctx.space_data.id == item[0] and item[2].id_data.is_editable
+                    and not bpy.app.is_job_running('RENDER'))
+
+    def execute(self, ctx):
+        ob, modifier, node = target(ctx)
+        tree = node.id_data
+        viewer = next((l.to_node for l in node.outputs[0].links if l.is_valid and not l.is_muted
+                       and l.to_node.bl_idname == 'GeometryNodeViewer' and not l.to_node.mute), None)
+        created = viewer is None
+        try:
+            if created:
+                viewer = tree.nodes.new('GeometryNodeViewer')
+                viewer.location = (node.location_absolute.x + node.width + 60, node.location_absolute.y + 215)
+                link = tree.links.new(node.outputs[0], viewer.inputs[0], handle_dynamic_sockets=True)
+                if not link or not link.is_valid:
+                    raise RuntimeError('无法连接查看器')
+                viewer.select = False
+            with ctx.temp_override(node=viewer):
+                if bpy.ops.node.activate_viewer() != {'FINISHED'}:
+                    raise RuntimeError('无法激活查看器')
+            tree.nodes.active = node
+            node.select = True
+            return {'FINISHED'}
+        except (RuntimeError, ValueError) as exc:
+            if created and viewer:
+                tree.nodes.remove(viewer)
+            self.report({'WARNING'}, str(exc))
+            return {'CANCELLED'}
+
+
 class QXPLUS_PT_cloth(bpy.types.Panel):
     bl_space_type = 'NODE_EDITOR'
     bl_region_type = 'UI'
@@ -372,8 +514,13 @@ class QXPLUS_PT_cloth(bpy.types.Panel):
             l.label(text='其他实例正在预览')
             l.operator('node.qx_nedo_stop', icon='CANCEL')
             return
-        if not target(ctx):
+        item = target(ctx)
+        if not item:
             l.label(text='请选择使用此节点组的网格物体')
+        elif ctx.space_data.id != item[0]:
+            l.label(text='查看器需要物体上下文，请取消固定节点树', icon='INFO')
+        else:
+            l.operator('node.qx_nedo_viewer', icon='HIDE_OFF')
         if mode == 'IDLE':
             l.operator('node.qx_nedo_preheat', icon='TIME')
             msg = api.status(KEY)['message']
@@ -409,6 +556,8 @@ class QXPLUS_PT_cloth(bpy.types.Panel):
                 else:
                     l.operator('screen.animation_play', text='暂停播放' if ctx.screen.is_animation_playing else '播放动画',
                                icon='PAUSE' if ctx.screen.is_animation_playing else 'PLAY').sync = False
+                    span = cache_range()
+                    l.label(text=('预览缓存 · %d – %d 帧' % span if span else '无连续整帧缓存'), icon='TIME')
                     l.label(text='空格播放或暂停 · 请逐帧播放')
                 l.operator('object.qx_nedo_plus_snapshot', icon='DUPLICATE')
             l.operator('node.qx_nedo_stop', icon='CANCEL')
@@ -477,5 +626,5 @@ def unregister():
     api.unregister_node_module(__package__)
 
 
-classes = (QXPLUS_OT_preheat, QXPLUS_OT_play, QXPLUS_OT_timeline, QXPLUS_OT_pause, QXPLUS_OT_stop,
+classes = (QXPLUS_OT_viewer, QXPLUS_OT_preheat, QXPLUS_OT_play, QXPLUS_OT_timeline, QXPLUS_OT_pause, QXPLUS_OT_stop,
            QXPLUS_OT_snapshot, QXPLUS_OT_grab, QXPLUS_PT_cloth)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Offline registration and node-construction smoke test for trusted release ZIPs."""
+"""Offline registration and node-construction smoke test with matching examples for trusted release ZIPs."""
 import hashlib
 import json
 import os
@@ -34,6 +34,12 @@ assert Path(repo.directory).resolve().is_relative_to(Path.cwd())
 prefs.extensions.use_node_extensions = True
 count = 0
 total = 0
+examples = {}
+checksums = {name: digest for digest, name in (line.split("  ", 1)
+             for line in (root / "SHA256SUMS.txt").read_text("utf8").splitlines())}
+for path in (root / "win64").glob("qx_*"):
+    if path.suffix in {".zip", ".blend"}:
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == checksums["win64/" + path.name]
 for file in sorted((root / 'win64').glob("qx_*.zip")):
     with zipfile.ZipFile(file) as z:
         assert z.testzip() is None
@@ -55,7 +61,22 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
         total += 1
     for tree in trees.values():
         bpy.data.node_groups.remove(tree)
+    if spec["id"] == "qx_sph":
+        for effect in ("step", "replay"):
+            outer = bpy.data.node_groups.new("Menu test", "GeometryNodeTree")
+            group = api._new_from_menu(outer, key, effect, bpy.context.scene)
+            assert group.type == 'GROUP' and any(n.get("qx_effect") == effect for n in group.node_tree.nodes)
+            inner = group.node_tree
+            bpy.data.node_groups.remove(outer)
+            bpy.data.node_groups.remove(inner)
+    examples[file.with_suffix(".blend")] = key
     count += 1
     print("PASS", file.name, key, len(pkg["nodes"]), hashlib.sha256(file.read_bytes()).hexdigest(), flush=True)
 assert count and total
+assert set(examples) == set((root / "win64").glob("qx_*.blend"))
+for path, key in examples.items():
+    assert path.is_file()
+    assert bpy.ops.wm.open_mainfile(filepath=str(path), use_scripts=False, load_ui=False) == {'FINISHED'}
+    assert any(n.get("qx_package") == key for tree in bpy.data.node_groups for n in tree.nodes)
+    print("PASS example", path.name, hashlib.sha256(path.read_bytes()).hexdigest(), flush=True)
 print("PASS registration", count, "packages", total, "nodes", flush=True)

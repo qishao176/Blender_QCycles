@@ -25,6 +25,7 @@ struct Data {
   int mode = 0;
   float frame = 0;
   uint32_t broken = 0;
+  int cache_first = 0, cache_last = -1;
   bool pending = false, ready = false;
   vector<float> input, output;
   char diagnostic[240]{};
@@ -40,7 +41,8 @@ extern "C" __declspec(dllexport) size_t read_state(float *dst, size_t length) {
   return length;
 }
 extern "C" __declspec(dllexport) void solved(const float *src, size_t length,
-                                             uint64_t steps, uint32_t broken) {
+                                             uint64_t steps, uint32_t broken,
+                                             int cache_first, int cache_last) {
   std::lock_guard lock(job.m);
   if (length != job.output.size()) {
     job.error = ComputationFailed;
@@ -50,6 +52,8 @@ extern "C" __declspec(dllexport) void solved(const float *src, size_t length,
   memcpy(job.output.data(), src, length * 4);
   job.broken = broken;
   job.steps = steps;
+  job.cache_first = cache_first;
+  job.cache_last = cache_last;
   job.ready = true;
   job.busy = false;
   job.cv.notify_all();
@@ -255,6 +259,9 @@ static void process(const Task &t, Reply &r) {
   r.stride = 4;
   if (!job.ready)
     strcpy_s(r.diagnostic, " WARMING_UP");
+  else if (timeline && job.cache_first <= job.cache_last)
+    snprintf(r.diagnostic, sizeof(r.diagnostic), " TIMELINE cache %d %d cuts %u step %llu",
+             job.cache_first, job.cache_last, job.broken, job.steps);
   else
     snprintf(r.diagnostic, sizeof(r.diagnostic), " %s cuts %u step %llu",
              timeline    ? "TIMELINE"

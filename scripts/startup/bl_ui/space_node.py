@@ -330,7 +330,7 @@ class NODE_OT_qcycles_add(bpy.types.Operator):
         if not tree or not tree.is_editable:
             return {'CANCELLED'}
         try:
-            node = bpy.qcycles_nodes.new(tree, self.package, self.effect)
+            node = bpy.qcycles_nodes._new_from_menu(tree, self.package, self.effect, context.scene)
         except ValueError as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}

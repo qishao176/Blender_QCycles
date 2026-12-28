@@ -1,10 +1,10 @@
-# QCycles 节点 SDK 约定 1.19-draft
+# QCycles 节点 SDK 约定 1.20-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[开发指引与验收](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 声明速查
 
-初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.19、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
+初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.20、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
 
 ### nodes.json 根对象
 
@@ -77,6 +77,14 @@
 ## 声明与端口形状
 
 扩展入口先检查协议主版本及所需能力。包提供 nodes.json 数据。menu_label 可选，缺省读取 blender_manifest.toml 的 name，不可用时用包 ID。submenu 为零至四个相对菜单名组成的列表。标题和各级名称为 1 至 63 字节可打印 UTF-8，禁止首尾空白、斜线、反斜线、单点或双点。未知字段或无效路径使整个包注册失败。空列表表示在包菜单内直接显示该节点。
+
+### 包内节点组菜单
+
+需要以组合节点作为添加入口时，先检查 `"menu_group_v1" in api.FEATURES`。可信扩展可用 `api.register_node_module(__package__, __file__, menu_groups={"step": add_solver})` 为本包已声明的节点 ID 提供工厂。沿用包名、相对子菜单和翻译。节点组入口放在所属包内，不向根添加菜单重复挂载。仅用于包装的内部组可用点号开头的名称，避免重复出现在通用组菜单。
+
+用户通过添加操作选择该条目时，工厂接收目标节点树和当前场景，在目标树创建并返回一个已关联原生组的组节点。使用 `api.new(tree, key, effect)` 仍得到原始外部节点，可用于搭建组内图。回调只由启用的扩展注册，注销即移除，工程只保存原生节点组和节点数据。读档和求值不运行组工厂。
+
+发布独立节点包时，在 ZIP 旁放同名的 `.blend` 参考工程，列明外部依赖。参考工程不自动预热或启动预览，不内嵌安装器。独立建包工具无需对应工程。
 
 ### 原生插槽声明 v1
 
@@ -414,6 +422,10 @@ f@weight = dot(v@P, set(1, 0, 0));
 ## 求解与工具
 
 协议 1 的 `mesh_preview_v1` 是按需协商的几何预览能力，使用前检查 `bpy.qcycles_nodes.FEATURES`。节点顶层可选 `"preview": "mesh"`、`"triangles"` 或 `"surface"`。仅适用于 socket_schema_v1 的 GeometryNodeTree。第一份 Geometry 输入是主网格，唯一的 Geometry 输出必须从它派生，声明 mute 时也只能指向它。mesh 只允许一个几何输入。可附加已支持的数值或 Field 输入，不能带私有 Bundle、其他输出或模板。普通节点省略此项。保存的声明首行分别为 `1P`、`1T` 和 `1S`。
+
+原生几何查看器可单独消费预览输出，也能与下游或组输出并联。激活查看器时，编辑器必须具有目标物体上下文。只固定节点树而没有物体 ID 时，应提示恢复物体上下文。查看器不会替代修改器的最终输出，抓取写回仍须单独验证目标。
+
+扩展可用 Blender 绘制回调显示自己的预览缓存。只标示当前会话实际保留、可回看的帧，回跳、失效与淘汰后同步更新，停止预览或卸载时清除。时间线遵循用户的缓存显示设置。临时范围不能当作原生模拟区烘焙依赖。
 
 - 主线程调用 `start_preview(obj, modifier, node, hz=30)`。频率须为有限正数，代表请求刷新频率，不保证实际帧率或每秒物理时间。只允许可见对象的顶层节点，按包独占。工具通过 `preview_matches(obj, modifier, node)` 验证当前目标，用 `preview_active(key)` 和 `stop_preview(key)` 查询及结束会话。启动和停止由可信 UI 或用户脚本控制，打开工程不自动开始。非活动实例透传，不派发预览请求。
 - SocketBatch 使用 Task 的字节 216、224、232 各一个小端 uint64，依次为 session、tick、triangles。普通请求全零。会话和刷新序号从非零开始，同一 tick 可重复求值，重复读取不得额外推进。按会话、进程代次及 tick 区分状态，旧代次不能续接。tick 不代表时间线帧号。进程退出后需重新显式启动。

@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import bpy
-from bpy.props import BoolProperty
 
 KEY = 'qx_sph@0.1.0'
 
 
 def group_for(scene, replay):
     title = 'SPH · 起始帧回放' if replay else 'SPH · 单步流体'
-    tree = bpy.data.node_groups.new(title, 'GeometryNodeTree')
+    tree = bpy.data.node_groups.new('.' + title, 'GeometryNodeTree')
 
     def port(name, kind, value=None, low=None, high=None, output=False):
         p = tree.interface.new_socket(name=name, in_out='OUTPUT' if output else 'INPUT',
@@ -149,44 +148,15 @@ def add_solver(tree, scene, replay=False):
     return group
 
 
-class QXSPH_OT_add(bpy.types.Operator):
-    bl_idname = 'node.qx_sph_add'
-    bl_label = '添加 SPH 流体'
-    bl_options = {'REGISTER', 'UNDO'}
-    replay: BoolProperty(name='从起始帧回放', default=False)
-
-    @classmethod
-    def poll(cls, ctx):
-        space = ctx.space_data
-        return (space and space.type == 'NODE_EDITOR' and space.tree_type == 'GeometryNodeTree'
-                and space.edit_tree is not None and space.edit_tree.is_editable)
-
-    def execute(self, ctx):
-        tree = ctx.space_data.edit_tree
-        group = add_solver(tree, ctx.scene, self.replay)
-        for n in tree.nodes:
-            n.select = n == group
-        tree.nodes.active = group
-        group.location = ctx.space_data.cursor_location
-        return {'FINISHED'}
-
-
-def menu(self, ctx):
-    if QXSPH_OT_add.poll(ctx):
-        self.layout.separator()
-        for replay, label in ((False, 'SPH · 单步流体'), (True, 'SPH · 起始帧回放')):
-            self.layout.operator('node.qx_sph_add', text=label).replay = replay
-
-
 def register():
-    if 'simulation_zone_v1' not in bpy.qcycles_nodes.FEATURES:
-        raise RuntimeError('需要带原生模拟区支持的 QCycles SDK')
-    bpy.qcycles_nodes.register_node_module(__package__, __file__)
-    bpy.utils.register_class(QXSPH_OT_add)
-    bpy.types.NODE_MT_add.append(menu)
+    api = bpy.qcycles_nodes
+    if not {'simulation_zone_v1', 'menu_group_v1'} <= api.FEATURES:
+        raise RuntimeError('需要带模拟区和节点组菜单支持的 QCycles SDK')
+    api.register_node_module(__package__, __file__, menu_groups={
+        'step': add_solver,
+        'replay': lambda tree, scene: add_solver(tree, scene, replay=True),
+    })
 
 
 def unregister():
-    bpy.types.NODE_MT_add.remove(menu)
-    bpy.utils.unregister_class(QXSPH_OT_add)
     bpy.qcycles_nodes.unregister_node_module(__package__)

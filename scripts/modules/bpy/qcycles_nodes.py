@@ -15,9 +15,11 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
-                      "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1", "gizmo_interaction_v1"})
+                      "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1", "gizmo_interaction_v1",
+                      "menu_group_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
+_menu_groups = {}
 _TEMPLATES = {
     # Wire template index, native tree, permanent node type.
     "mesh_point": (0, "GeometryNodeTree", "GeometryNodeQXExternal"),
@@ -374,7 +376,7 @@ def _installed():
         yield name, info, _modules.get(name)
 
 
-def register_node_module(owner, filename):
+def register_node_module(owner, filename, *, menu_groups=None):
     """Read nodes.json next to the extension's __init__.py. No executable paths from a .blend."""
     _check(is_trusted(), "NODE_EXTENSIONS_DISABLED")
     root = Path(filename).resolve(strict=True).parent
@@ -447,6 +449,9 @@ def register_node_module(owner, filename):
         effects[node["id"]] = (kind, _COMPUTE.get(node.get("compute"), 0),
                               node.get("gpu_compositor") == "stage", node.get("gizmo") == "translate", code,
                                node.get("description", ""))
+    if menu_groups is not None:
+        _check(isinstance(menu_groups, dict) and set(menu_groups) <= effects.keys()
+               and all(callable(factory) for factory in menu_groups.values()), "menu group factories")
     key = ident + "@" + data["version"]
     messages = _translations(data, key, tagline)
     import bpy
@@ -461,9 +466,12 @@ def register_node_module(owner, filename):
         if any("dynamic_gizmos" in n for n in data["nodes"]):
             qx_gizmos.ensure_registered()
         _modules[owner] = data
+        if menu_groups:
+            _menu_groups[key] = dict(menu_groups)
         _schedule_update()
     except BaseException:
         _modules.pop(owner, None)
+        _menu_groups.pop(key, None)
         _bpy._qx_remove(key)
         if registered:
             bpy.app.translations.unregister("QX." + key)
@@ -478,6 +486,7 @@ def unregister_node_module(owner):
         if any("dynamic_gizmos" in n for n in data["nodes"]):
             from . import qx_gizmos
             qx_gizmos.discard(data["key"])
+        _menu_groups.pop(data["key"], None)
         stop_preview(data["key"])
         _bpy._qx_remove(data["key"])
         bpy.app.translations.unregister("QX." + data["key"])
@@ -510,6 +519,20 @@ def _menus(tree_type):
         nodes = [node for node in data["nodes"] if node["tree"] == tree_type]
         if nodes:
             yield data["key"], data["menu_label"], nodes
+
+
+def _new_from_menu(tree, key, effect, scene):
+    """Only the Add operator may ask an enabled extension to build a user-facing group."""
+    factory = _menu_groups.get(key, {}).get(effect)
+    if factory is None:
+        return new(tree, key, effect)
+    _check(is_trusted() and tree.is_editable and any(
+        n["id"] == effect and n["tree"] == tree.bl_idname
+        for p in _modules.values() if p["key"] == key for n in p["nodes"]), "invalid group target")
+    group = factory(tree, scene)
+    _check(group and group.id_data == tree and group.type == 'GROUP' and group.node_tree,
+           "invalid menu group")
+    return group
 
 
 def status(key):

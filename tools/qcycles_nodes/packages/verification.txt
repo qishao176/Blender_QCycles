@@ -1,8 +1,13 @@
-Windows x64 / QCycles 5.3.1 / SDK 1.19
-Install + register + create nodes / SHA-256
+Windows x64 / QCycles 5.3.1 / SDK 1.20
+Install + register + create nodes + open examples / SHA-256
 PASS qx_controls.zip qx_controls@0.1.0 1 ee46b8938b3c0db06506fb848b01d4448c4ab93960499dbefcee144ccec2a404
 PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 7 165c0bedcfc8c3996daa318ca96a1233e4a832fafe3b9e6894fba58fab849c4c
-PASS qx_nedo_plus.zip qx_nedo_plus@0.4.0 1 785e1a9b955a20ea6e62b7cd3b0d2468b92201d049b397cd19851a6c0f38ddbf
+PASS qx_nedo_plus.zip qx_nedo_plus@0.4.0 1 f30c8576208d38fbecad3f92a695c034b5a75100bba3670468229baf65eee8d3
 PASS qx_ofx_library.zip qx_ofx_library@2.0.0 344 fde33a33295749a0d58a23490f5fda879c51b404bd68a0c96cef5ef06ac70283
-PASS qx_sph.zip qx_sph@0.1.0 2 a57f9379efc63be60a6b815b61f9bb39215ab2ba24e05b8c561142856fdc5895
+PASS qx_sph.zip qx_sph@0.1.0 2 a50503ffa627718747071069179849866232bcbf833b11b35174beb80a7ee58a
+PASS example qx_controls.blend 85a38c531e6a949cda20e430cc233cba674a84795b0c3af0ea2a4cb93df3d4a7
+PASS example qx_motion_shapes.blend 1fc6ce8775cfc24c75bf3bbc949bcad373ee69539049595f93ca89d494108c75
+PASS example qx_nedo_plus.blend 84317dfebfd73b84fdb597b37be833ecd8e46d3e760708dee458bada34e6bfe3
+PASS example qx_ofx_library.blend fc066c71af654a69b1f2cf8c453611b67093226f8edcebe261e3b220968ddef2
+PASS example qx_sph.blend 8c8fc55a22f3c517537132260189276ba8ed0d860d72d4079d54d6a64f0e4740
 PASS registration 5 packages 355 nodes

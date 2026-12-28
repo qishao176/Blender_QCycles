@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_sph"
-version = "0.1.0"
+version = "0.1.1"
 name = "SPH · SPlisHSPlasH"
 tagline = "WCSPH particle steps and replay with sampled boundaries"
 maintainer = "Local research"

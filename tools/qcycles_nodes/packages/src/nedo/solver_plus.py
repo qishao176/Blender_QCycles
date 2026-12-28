@@ -9,7 +9,7 @@ C.windll.kernel32.GetModuleHandleW.restype=C.c_void_p
 driver=C.CDLL('worker.exe',handle=C.windll.kernel32.GetModuleHandleW(None))
 driver.read_state.argtypes=[C.c_void_p,C.c_size_t]
 driver.read_state.restype=C.c_size_t
-driver.solved.argtypes=[C.c_void_p,C.c_size_t,C.c_uint64,C.c_uint32]
+driver.solved.argtypes=[C.c_void_p,C.c_size_t,C.c_uint64,C.c_uint32,C.c_int,C.c_int]
 driver.solved.restype=None
 driver.report.argtypes=[C.c_uint32,C.c_char_p]
 driver.report.restype=None
@@ -206,7 +206,12 @@ def main():
         if not np.isfinite(xyz).all():raise ValueError("NON_FINITE_SOLUTION")
         result[:3*nc].reshape(-1,3)[:]=xyz[cloth.particle]
         result[3*nc:]=cuts
-        driver.solved(result.ctypes.data,result.size,step,int(cuts.sum()))
+        # Report only a real, contiguous range of stored whole frames.
+        stored = [int(f) for f in cache if f.is_integer()]
+        first, last = 0, -1
+        if stored and stored[-1] - stored[0] + 1 == len(stored):
+            first, last = stored[0], stored[-1]
+        driver.solved(result.ctypes.data,result.size,step,int(cuts.sum()),first,last)
         return xyz
 
     while True:
