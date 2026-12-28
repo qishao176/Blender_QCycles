@@ -70,6 +70,32 @@ def run(tree, device, key, fault, layers, out, gain, render):
         assert after["backend"] == "GPU" and not after["fallback"] and reason in after["message"], after
         assert api.status(key)["pid"] == healthy
         tree.nodes.remove(node)
+    # Only an exact package-wide signal with a successful CPU retry sticks.
+    for name in ("fallback_partial", "fallback_failed", "fallback_no_device"):
+        node = connect(fault, name)
+        before = api.status(fault)
+        if name == "fallback_failed":
+            render(name, "COMPUTATION_FAILED")
+        else:
+            assert render(name) == reference
+        after = api.status(fault)
+        assert after["requests"] == before["requests"] + 2, after
+        expected_reason = "UNSUPPORTED" if name == "fallback_partial" else "GPU_UNAVAILABLE"
+        assert after["fallback"] == expected_reason, after
+        tree.nodes.remove(node)
+    for name in ("fallback_no_device", "fallback_oom"):
+        node = connect(fault, name)
+        before = api.status(fault)
+        assert render("cached_" + name) == reference
+        after = api.status(fault)
+        assert after["requests"] == before["requests"] + 1 and after["pid"] == before["pid"], after
+        assert after["generation"] == before["generation"] and after["backend"] == "CPU", after
+        assert after["fallback"] == "GPU_UNAVAILABLE", after
+        tree.nodes.remove(node)
+    strict = connect(fault, "strict_oom")
+    render("strict_after_unavailable", "GPU_OOM")
+    assert api.status(fault)["backend"] == "GPU" and not api.status(fault)["fallback"]
+    tree.nodes.remove(strict)
     tree.links.new(gain.outputs[0], out.inputs[0])
     assert render("after_device_failures") == clean
     assert api.status(key)["pid"] == healthy

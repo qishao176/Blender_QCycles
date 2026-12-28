@@ -1026,6 +1026,13 @@ static void process(const Task &t, Reply &r)
         reinterpret_cast<uint8_t *>(dst)[r.bytes] = 0;
       }
       r.status = id == "fallback_unsupported" ? Unsupported : GpuOom;
+      if (id == "fallback_no_device" || id == "fallback_failed" || id == "fallback_partial") {
+        r.status = Unsupported;
+        strcpy_s(r.diagnostic, id == "fallback_partial" ? "GPU_UNAVAILABLE!" : "GPU_UNAVAILABLE");
+      }
+    }
+    else if (id == "fallback_failed") {
+      r.status = ComputationFailed;
     }
     else if (effect == "shape") {
       r.format = t.column ? ImageRGBA : SingleRGBA;

@@ -222,7 +222,8 @@ platforms = ["windows-x64"]
                        "overflow", "overrun", "nan", "readonly", "cpu_oom", "late", "crash"):
             spec["nodes"].append(dict(id="mesh_" + effect, label="Mesh " + effect, template="mesh_point_text"))
         for effect in ("fallback_oom", "fallback_unsupported", "strict_oom", "reject_device",
-                       "bad_gpu_layout", "gpu_crash", "gpu_late", "gpu_overrun", "gpu_timeout"):
+                       "bad_gpu_layout", "gpu_crash", "gpu_late", "gpu_overrun", "gpu_timeout",
+                       "fallback_no_device", "fallback_partial", "fallback_failed"):
             compute = {"strict_oom": "gpu", "reject_device": "cpu"}.get(effect, "prefer_gpu")
             spec["nodes"].append(dict(id=effect, label=effect, template="color", compute=compute,
                                       gpu_compositor="reject" if effect == "reject_device" else "stage"))
