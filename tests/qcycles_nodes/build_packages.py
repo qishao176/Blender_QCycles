@@ -19,6 +19,8 @@ def register():
         raise RuntimeError("UNSUPPORTED_HOST: QCycles Node protocol 1 required")
     if "node_trust_v1" in api.FEATURES and not api.is_trusted():
         raise RuntimeError("NODE_EXTENSIONS_DISABLED")
+    if NEEDS_SIMULATION and "simulation_zone_v1" not in getattr(api, "FEATURES", ()):
+        raise RuntimeError("UNSUPPORTED_HOST: simulation context unavailable")
     if NEEDS_PREVIEW and "mesh_preview_v1" not in getattr(api, "FEATURES", ()):
         raise RuntimeError("UNSUPPORTED_HOST: mesh preview unavailable")
     if NEEDS_PRIVATE and "private_bundle_v1" not in getattr(api, "FEATURES", ()):
@@ -125,7 +127,14 @@ def schema_nodes(private=False, faults=False):
     scalar = spec("double", [port("number")], [port("result", mute="number")])
     offset = spec("offset", [port("mesh", "Geometry"), port("offset", "Vector", subtype="TRANSLATION", soft_min=-10, soft_max=10)],
                   [port("moved", "Geometry", mute="mesh", **{"from": "mesh"})])
-    return [geometry, image, combine, offset, scalar]
+    # One package can mix ordinary operations, target-frame replay and delta steps.
+    def solver(mode):
+        return spec("sim_" + mode, [port("state", "Geometry"), port("rate"),
+                                    port("delta_time", subtype="TIME"), port("fault")],
+                    [port("result", "Geometry", mute="state", **{"from": "state"})],
+                    simulation=mode)
+
+    return [geometry, image, combine, offset, scalar, solver("full"), solver("step")]
 
 
 def build(ident, names, flags, *, extra=()):
@@ -272,6 +281,7 @@ platforms = ["windows-x64"]
         init = init.replace("NEEDS_POLICY", str(spec["budget_mb"] > 512))
         init = init.replace("NEEDS_SCHEMA", str(ident.startswith(("qx_schema", "qx_private", "qx_preview"))))
         init = init.replace("NEEDS_UI", str(ident.startswith(("qx_schema", "qx_preview"))))
+        init = init.replace("NEEDS_SIMULATION", str(ident == "qx_schema"))
         init = init.replace("NEEDS_PREVIEW", str(ident == "qx_preview"))
         init = init.replace("NEEDS_PRIVATE", str(ident.startswith("qx_private")))
         init = init.replace("NEEDS_TIMEOUT", str(not spec.get("timeout_ms")))

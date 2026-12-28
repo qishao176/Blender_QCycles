@@ -175,6 +175,16 @@ static wmOperatorStatus simulate_to_frame_invoke(bContext *C,
     }
   }
 
+  /* This operator destructively resets all unbaked history before frame one.
+   * A protected bake instead holds on to the previous cache until success. */
+  for (const Object *object : job->objects) {
+    if (nodes::qx::uses_extension(*object)) {
+      BKE_report(op->reports, RPT_ERROR, "Use playback or a new packed Bake with external nodes");
+      MEM_delete(job);
+      return OPERATOR_CANCELLED;
+    }
+  }
+
   wmJob *wm_job = WM_jobs_get(wm,
                               CTX_wm_window(C),
                               CTX_data_scene(C),
@@ -230,6 +240,9 @@ struct NodeBakeRequest {
   int frame_start;
   int frame_end;
   std::unique_ptr<bake::BlobWriteSharing> blob_sharing;
+  /* The protected job builds a fresh native cache. Retain the old history
+   * until all requested frames and objects have serialized successfully. */
+  std::unique_ptr<bake::SimulationNodeCache> previous_simulation;
 };
 
 struct BakeGeometryNodesJob {
@@ -287,6 +300,7 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
   const float frame_step_size = 1.0f;
   const float progress_per_frame = frame_step_size / frames_to_bake;
   const int old_frame = job.scene->r.cfra;
+  const float old_subframe = job.scene->r.subframe;
 
   struct MemoryBakeFile {
     std::string name;
@@ -374,6 +388,9 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
           }
           if (data.size() > PACKED_FILE_MAX_SIZE) {
             job.error_message = TIP_("A file is too large to be packed (>2GB).");
+            job.scene->r.cfra = old_frame;
+            job.scene->r.subframe = old_subframe;
+            DEG_time_tag_update(job.bmain);
             return;
           }
           packed_data.blob_files.append({item.key, std::move(data)});
@@ -401,6 +418,7 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
       job.error_message = "QCycles bake cancelled";
     }
     job.scene->r.cfra = old_frame;
+    job.scene->r.subframe = old_subframe;
     DEG_time_tag_update(job.bmain);
     return;
   }
@@ -475,6 +493,7 @@ static void bake_geometry_nodes_startjob(void *customdata, wmJobWorkerStatus *wo
   }
 
   job.scene->r.cfra = old_frame;
+  job.scene->r.subframe = old_subframe;
   DEG_time_tag_update(job.bmain);
 
   worker_status->progress = 1.0f;
@@ -492,9 +511,18 @@ static void bake_geometry_nodes_endjob(void *customdata)
 
   if (!job.error_message.empty()) {
     for (NodeBakeRequest &request : job.bake_requests) {
-      reset_old_bake_cache(request);
+      if (job.guarded && request.node_type == GEO_NODE_SIMULATION_OUTPUT) {
+        auto &cache = *request.nmd->runtime->cache;
+        std::lock_guard lock{cache.mutex};
+        cache.simulation_cache_by_id.add_overwrite(request.bake_id,
+                                                   std::move(request.previous_simulation));
+      }
+      else {
+        reset_old_bake_cache(request);
+      }
       if (job.guarded) {
-        DEG_id_tag_update(&request.object->id, ID_RECALC_GEOMETRY);
+        DEG_id_tag_update_for_side_effect_request(
+            job.depsgraph, &request.object->id, ID_RECALC_GEOMETRY);
       }
       else {
         try_delete_bake(job.bmain, *request.object, *request.nmd, request.bake_id, job.op->reports);
@@ -615,13 +643,27 @@ static wmOperatorStatus start_bake_job(bContext *C,
   if (guarded) {
     for (const NodeBakeRequest &request : requests) {
       const NodesModifierBake *bake = request.nmd->find_bake(request.bake_id);
-      if (!bake || request.node_type != GEO_NODE_BAKE || request.path || bake->packed) {
-        BKE_report(op->reports, RPT_ERROR, "Use a new packed Bake node for QCycles geometry");
+      if (!bake || !ELEM(request.node_type, GEO_NODE_BAKE, GEO_NODE_SIMULATION_OUTPUT) ||
+          request.path || bake->packed ||
+          (request.node_type == GEO_NODE_SIMULATION_OUTPUT &&
+           !(request.object->flag & OB_FLAG_USE_SIMULATION_CACHE)))
+      {
+        BKE_report(
+            op->reports, RPT_ERROR, "Use a new packed Bake with frame caching for QCycles geometry");
         return OPERATOR_CANCELLED;
       }
     }
   }
   for (NodeBakeRequest &request : requests) {
+    if (guarded && request.node_type == GEO_NODE_SIMULATION_OUTPUT) {
+      auto &cache = *request.nmd->runtime->cache;
+      std::lock_guard lock{cache.mutex};
+      auto &slot = cache.simulation_cache_by_id.lookup_or_add_cb(
+          request.bake_id, []() { return std::make_unique<bake::SimulationNodeCache>(); });
+      request.previous_simulation = std::move(slot);
+      slot = std::make_unique<bake::SimulationNodeCache>();
+      continue;
+    }
     reset_old_bake_cache(request);
     if (guarded) {
       continue;

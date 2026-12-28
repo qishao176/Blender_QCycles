@@ -188,6 +188,9 @@ struct Usage {
   bool external = false, stateful = false;
 };
 Usage usage(const bNodeTree &tree);
+bool uses_scene_time(const bNodeTree &tree);
+Usage usage(const bNodeTree &tree, bool &r_transient);
+bool has_preview(int object);
 bool uses_extension(const Object &object);
 }  // namespace nodes::qx
 }  // namespace blender

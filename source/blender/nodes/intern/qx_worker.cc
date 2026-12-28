@@ -363,7 +363,8 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     pending = 3;
   }
   else if (compositor ? (line != "1C" && line != "1B") :
-                        (line != "1G" && line != "1P" && line != "1T" && line != "1S"))
+                        (line != "1G" && line != "1P" && line != "1T" && line != "1S" &&
+                         line != "1F" && line != "1D"))
   {
     return false;
   }
@@ -723,6 +724,20 @@ bool install(std::string key,
       return false;
     }
     const bool surface = effect.schema.starts_with("1S\n");
+    const bool full = effect.schema.starts_with("1F\n");
+    const bool step = effect.schema.starts_with("1D\n");
+    if (full || step) {
+      bool delta = false;
+      for (const Port &port : effect.ports) {
+        if (port.type == Private) {
+          return false;
+        }
+        delta |= !port.output && !port.varying && port.id == "delta_time" && port.type == Scalar;
+      }
+      if (step && !delta) {
+        return false;
+      }
+    }
     effect.triangles = surface || effect.schema.starts_with("1T\n");
     effect.preview = effect.triangles || effect.schema.starts_with("1P\n");
     if (effect.preview) {
@@ -776,6 +791,10 @@ bool install(std::string key,
       effect.layout.push_back({"$corners", CornerIndices, SurfaceCorners, 1, 12, 0, 0});
       effect.layout.push_back({"$time", Vec3, Single, 1, 12, 0, 0});
       effect.layout.push_back({"$split", EdgeBoolean, SurfaceEdges, 2, 4, 0, 0});
+    }
+    if (full || step) {
+      effect.layout.push_back(
+          {"$simulation", SimulationInfo, Single, 1, sizeof(SimulationSample), 0, 0});
     }
     effect.curve_2d = effect.schema.starts_with("1B\n");
     if (effect.curve_2d) {
@@ -1637,7 +1656,8 @@ static std::string attempt(const Module &p,
         }
         memcpy(dst, &ticket, sizeof(ticket));
       }
-      else if (plane.type == TriangleIndices || plane.type == CornerIndices) {
+      else if (plane.type == TriangleIndices || plane.type == CornerIndices ||
+               plane.type == SimulationInfo) {
         memcpy(dst, plan.inputs[i], plane.count * plane.stride);
       }
       else if (!copy_finite(dst, plan.inputs[i], plane.count * plane.stride / 4)) {
@@ -2069,7 +2089,12 @@ void Evaluation::fail(const void *call)
   }
 }
 
-static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTree *> &visited)
+struct Inspection : Usage {
+  bool scene_time = false;
+  bool transient = false;
+};
+
+static void inspect(const bNodeTree &tree, Inspection &flags, std::set<const bNodeTree *> &visited)
 {
   tree.ensure_topology_cache();
   if (!tree.group_nodes().is_empty() && !visited.insert(&tree).second) {
@@ -2082,7 +2107,13 @@ static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTre
   for (const bNode *node : tree.nodes_by_type(bridge)) {
     if (!node->is_muted()) {
       flags.external = true;
-      break;
+      if (node->custom2 & 1) {
+        const std::string schema = binding(*node, "qx_schema");
+        flags.scene_time |= schema.starts_with("1F\n") || schema.starts_with("1D\n");
+        flags.transient |= schema.starts_with("1P\n") || schema.starts_with("1T\n") ||
+                           schema.starts_with("1S\n") ||
+                           schema.find(" NodeSocketBundle#") != std::string::npos;
+      }
     }
   }
   flags.stateful |= !tree.nodes_by_type("GeometryNodeSimulationOutput"_ustr).is_empty();
@@ -2092,12 +2123,37 @@ static void inspect(const bNodeTree &tree, Usage &flags, std::set<const bNodeTre
     }
   }
 }
-Usage usage(const bNodeTree &tree)
+static Inspection inspect_tree(const bNodeTree &tree)
 {
-  Usage flags;
+  Inspection flags;
   std::set<const bNodeTree *> visited;
   inspect(tree, flags, visited);
   return flags;
+}
+
+Usage usage(const bNodeTree &tree)
+{
+  return inspect_tree(tree);
+}
+bool uses_scene_time(const bNodeTree &tree)
+{
+  return inspect_tree(tree).scene_time;
+}
+Usage usage(const bNodeTree &tree, bool &r_transient)
+{
+  const Inspection flags = inspect_tree(tree);
+  r_transient = flags.transient;
+  return flags;
+}
+bool has_preview(const int object)
+{
+  std::lock_guard lock(registry_lock);
+  for (const auto &item : registry) {
+    if (item.second->preview.session && item.second->object == object) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool uses_extension(const Object &object)

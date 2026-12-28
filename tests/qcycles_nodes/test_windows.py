@@ -341,11 +341,16 @@ def zones():
     tree.links.new(entry.outputs["Geometry"], end.inputs["Geometry"])
     chain(tree, end, move, out)
     before = api.status(key)["requests"]
-    assert coords(ob) == (1, 2, 3) and api.status(key)["requests"] == before
+    assert coords(ob) == (2, 3, 4) and api.status(key)["requests"] > before
     tree.links.new(entry.outputs["Geometry"], move.inputs[0])
-    chain(tree, move, end, out)
-    assert coords(ob) == (1, 2, 3) and api.status(key)["requests"] == before
-    log("same modifier inside and outside simulation blocked PASS")
+    tree.links.new(move.outputs[0], end.inputs["Geometry"])
+    chain(tree, end, out)
+    assert coords(ob) == (2, 3, 4)
+    bpy.context.scene.frame_set(frame + 1)
+    assert coords(ob) == (3, 4, 5)
+    bpy.context.scene.frame_set(frame)
+    assert coords(ob) == (2, 3, 4)
+    log("ordinary node before/after and inside simulation PASS")
 
     tree.nodes.remove(entry)
     tree.nodes.remove(end)
@@ -1573,6 +1578,10 @@ elif "--image" in __import__("sys").argv:
     compositor("CPU")
 elif "--preview" in __import__("sys").argv:
     preview()
+elif "--simulation" in __import__("sys").argv:
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name("test_simulation.py")))["run"](
+        install, make, coords, evaluated, chain, log, profile.parent)
 elif "--zones" in __import__("sys").argv:
     zones()
 elif "--private" in __import__("sys").argv:

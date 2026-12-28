@@ -15,7 +15,7 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
-                      "surface_preview_v1"})
+                      "surface_preview_v1", "simulation_zone_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -266,6 +266,15 @@ def _schema(node, *, registration=False):
         _check(all(p.get("subtype", "NONE") in {"NONE", "PIXEL"} for p in s["inputs"]
                    if p["id"] in {x, y}), "translate requires pixel units")
         lines[0] += f" {image} {x} {y}"
+    if "simulation" in node:
+        mode = node["simulation"]
+        _check(not comp and "preview" not in node and mode in ("full", "step")
+               and all(p["type"] != "NodeSocketBundle" for side in ("inputs", "outputs") for p in s[side]),
+               "UNSUPPORTED_SIMULATION")
+        if mode == "step":
+            _check(any(p["id"] == "delta_time" and p["type"] == "NodeSocketFloat"
+                       and p["structure"] == "SINGLE" for p in s["inputs"]), "missing delta_time")
+        lines[0] = "1F" if mode == "full" else "1D"
     if "preview" in node:
         mode = node["preview"]
         meshes = [k for k, v in inputs.items() if v == "NodeSocketGeometry"]
@@ -409,7 +418,7 @@ def register_node_module(owner, filename):
     effects = {}
     for node in data["nodes"]:
         layout = "schema" if "schema" in node else "template"
-        _check(set(node) - {"description", "submenu", "compute", "gpu_compositor", "gizmo", "preview"} == {"id", "label", layout}
+        _check(set(node) - {"description", "submenu", "compute", "gpu_compositor", "gizmo", "preview", "simulation"} == {"id", "label", layout}
                and _identifier(node["id"]) and node["id"] not in effects, "node identity")
         _check(_label(node["label"]), "node label")
         if "description" in node:
@@ -421,7 +430,7 @@ def register_node_module(owner, filename):
             node["tree"], code = _schema(node, registration=True)
             kind = 9 if node["tree"] == "CompositorNodeTree" else 8
         else:
-            _check("preview" not in node and node["template"] in _TEMPLATES, "node template")
+            _check("simulation" not in node and "preview" not in node and node["template"] in _TEMPLATES, "node template")
             kind, node["tree"], _ = _TEMPLATES[node["template"]]
         if kind in {2, 7, 9}:
             _check(isinstance(node.get("compute"), str) and node["compute"] in _COMPUTE,
