@@ -85,11 +85,13 @@
 | --- | --- | --- | --- |
 | GeometryNodeTree | NodeSocketGeometry | SINGLE | SINGLE，必填 from 指向一个几何输入 ID |
 | GeometryNodeTree | NodeSocketFloat、NodeSocketVector | SINGLE 或 FIELD | SINGLE |
+| GeometryNodeTree | NodeSocketFloat、NodeSocketBool | EDGE_FIELD，仅 surface 预览 | 无 |
 | GeometryNodeTree | NodeSocketBundle | SINGLE，私有引用 | SINGLE，私有引用 |
 | CompositorNodeTree | NodeSocketFloat、NodeSocketVector、NodeSocketColor | SINGLE 或 DYNAMIC | SINGLE 或 DYNAMIC |
 
 - 输出可用 mute 指向同类型输入。当前仅支持一个共同来源，多个输出可共用。没有声明的连接不参与旁路。几何的 from 和 mute 分别指定组件继承与静音来源。
-- 几何适配只处理非空直接 Mesh 的位置，多个输入按点索引等长。FIELD 只按第一份 Mesh 的 Point 域求值，要求至少一份几何输入。位置更新不隐式 realize，不改其他组件、命名属性、材质或 UV。需要多域命名列或 Text 的 Wrangle 继续使用 MeshBatch。几何 SINGLE 描述的是一个 GeometrySet，线上只取位置视图。
+- 输入可选布尔字段 `hide`，需检查 `initially_hidden_inputs_v1`。只在 api.new 创建节点时设置原生插槽的初始可见性。隐藏不会禁用求值、连线或动画，插件应校验交互工具占用的输入。
+- 普通几何适配只处理非空直接 Mesh 的位置，多个输入按点索引等长。辅助网格与边域预览的例外见[求解与工具](#求解与工具)。FIELD 只按第一份 Mesh 的 Point 域求值，要求至少一份几何输入。位置更新不隐式 realize，不改其他组件、命名属性、材质或 UV。需要多域命名列或 Text 的 Wrangle 继续使用 MeshBatch。几何 SINGLE 描述的是一个 GeometrySet，线上只取位置视图。
 - 合成要求 compute 和 gpu_compositor，设备规则与下文相同。DYNAMIC 输入是原生单值或经过操作域对齐的二维平面。DYNAMIC 输出在全单值时返回单值，有图像时与操作域一致。SINGLE 只收发单值。Mask 使用 Float，向量保留三分量，Color 为场景线性预乘 RGBA。禁止将数值平面按颜色管理处理。
 - 目前不支持 List、Grid、其他原生类型、外部 Field 输出、独立输出域或任意绘制。可先查 `api.SOCKET_SCHEMA`，不匹配在注册阶段报 UNSUPPORTED，整包不启用。单值与数组、1×1 图像和单值严格区分。
 - 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何用原生连线和 pin_gizmo，见开发指引。Worker 只接收参数值。
@@ -97,7 +99,7 @@
 
 ### 数值输入界面
 
-使用下列可选字段前检查 `"socket_ui_v1" in bpy.qcycles_nodes.FEATURES`。这些字段只用于上表的 Float 与 Vector 输入，覆盖几何 SINGLE、FIELD 和合成 SINGLE、DYNAMIC。输出、颜色、几何体、Bundle 及固定模板不接受这些字段。
+使用下列可选字段前检查 `"socket_ui_v1" in bpy.qcycles_nodes.FEATURES`。这些字段只用于上表的 Float 与 Vector 输入，覆盖几何 SINGLE、FIELD、浮点 EDGE_FIELD 和合成 SINGLE、DYNAMIC。输出、颜色、几何体、Bundle 及固定模板不接受这些字段。
 
 | 字段 | 语义 |
 | --- | --- |
@@ -410,10 +412,14 @@ f@weight = dot(v@P, set(1, 0, 0));
 
 ## 求解与工具
 
-协议 1 的 `mesh_preview_v1` 是按需协商的几何预览能力，使用前检查 `bpy.qcycles_nodes.FEATURES`。节点顶层可选 `"preview": "mesh"` 或 `"preview": "triangles"`。仅适用于 socket_schema_v1 的 GeometryNodeTree，恰好一个 Geometry 输入、一个从该输入派生的 Geometry 输出。可附加已支持的数值或 Field 输入，不能带私有 Bundle、其他输出或模板。普通节点省略此项。保存的声明首行分别为 `1P` 和 `1T`。
+协议 1 的 `mesh_preview_v1` 是按需协商的几何预览能力，使用前检查 `bpy.qcycles_nodes.FEATURES`。节点顶层可选 `"preview": "mesh"`、`"triangles"` 或 `"surface"`。仅适用于 socket_schema_v1 的 GeometryNodeTree。第一份 Geometry 输入是主网格，唯一的 Geometry 输出必须从它派生，声明 mute 时也只能指向它。mesh 只允许一个几何输入。可附加已支持的数值或 Field 输入，不能带私有 Bundle、其他输出或模板。普通节点省略此项。保存的声明首行分别为 `1P`、`1T` 和 `1S`。
 
 - 主线程调用 `start_preview(obj, modifier, node, hz=30)`。频率须为有限正数，代表请求刷新频率，不保证实际帧率或每秒物理时间。只允许可见对象的顶层节点，按包独占。工具通过 `preview_matches(obj, modifier, node)` 验证当前目标，用 `preview_active(key)` 和 `stop_preview(key)` 查询及结束会话。启动和停止由可信 UI 或用户脚本控制，打开工程不自动开始。非活动实例透传，不派发预览请求。
 - SocketBatch 使用 Task 的字节 216、224、232 各一个小端 uint64，依次为 session、tick、triangles。普通请求全零。会话和刷新序号从非零开始，同一 tick 可重复求值，重复读取不得额外推进。按会话、进程代次及 tick 区分状态，旧代次不能续接。tick 不代表时间线帧号。进程退出后需重新显式启动。
 - mesh 只传已有列，triangles 模式在只读输入最后追加 triangles × 3 个小端 int32 顶点索引，来自 Blender 当前三角化，每个索引位于 [0, count)。索引尾部不计入 column，长度与预算检查包含这部分。无三角形拒绝。Worker 须核对各列、乘加、范围、拓扑和自身算法的退化条件。输出仅位置，宿主验证并复制到独立候选，保留其余原生组件和属性。
+- `preview_mesh_inputs_v1` 允许 triangles 和 surface 在主网格之外接收独立点数的辅助网格。每个辅助输入在原位置使用 Positions / AuxiliaryVertices (5)，在所有声明的端口后按输入顺序追加同 ID 的 TriangleIndices (7) / AuxiliaryTriangles (6) 列。两列步长都是 12 字节，分别为 f32 xyz 和三个小端 int32 局部顶点索引，各自 count 为点数和三角形数。空输入两列的 access、offset、count 均为零。实例须先实现。非空网格必须有三角形。Task.count、Task.triangles 和 FIELD 始终对应主网格。
+- `surface_preview_v1` 支持在主网格边域求值 `EDGE_FIELD`。类型为 NodeSocketFloat 或 NodeSocketBool。布尔默认值须为 JSON 布尔值，省略为 false。线上分别为 EdgeScalar (8) 或 EdgeBoolean (9)，形状 SurfaceEdges (7)，每边一个 f32，布尔严格为 0 或 1。边域和点域输入都按原网格索引求值。
+- surface 在辅助索引后依次追加三列，均计入 Task.column。只读 `$corners` 为 CornerIndices (10) / SurfaceCorners (8)，每个原始面角三个 int32，依次为点、边、面索引。只读 `$time` 为 Vec3 / Single，三个 f32 分别是求值帧、每秒帧数和保留零。可写 `$split` 为 EdgeBoolean / SurfaceEdges，每条原边一个 0 或 1。主三角形尾部在本模式下索引面角，不索引点。几何输出为 Positions / SurfaceCorners，按原始面角顺序返回 xyz。几何列和掩码均计入 Reply.bytes 和 Reply.count。
+- 宿主只在候选网格上按掩码调用 Blender 原生 split_edges，沿用原生属性传播。仍指向同一顶点的面角坐标须完全一致。掩码非法、位置冲突、非有限数或预算不足时拒收并终止预览。算法自行管理分裂后的粒子对应、状态、步长和回看策略。宿主不推断断裂条件，也不以刷新次数替代场景时间。需要时间线驱动时，由工具在帧变化时标记活动对象更新，禁止在回调中递归求值。
 - 每次派发都要及时答复。同包 Worker 可在内部线程合并待处理输入，只返回已完成的稳定副本。异步任务须在答复前复制所需输入，禁止保留宿主映射供后台访问。建议限制待处理队列并明确预热、合并、取消及失败行为。status 的 preview_ready 仅表示当前刷新收到通过协议和数据校验的答复，预热时可以返回输入并附可打印 ASCII 提示，不意味着物理收敛。计算不得回调 bpy。无超时时阻塞的同步接口仍可能阻塞 UI。
 - 用户信任的工具可以在主线程拾取、更新原生参数和显式复制已求值网格。工具不获得 Worker 通道，须核对命中对象、点序和空间，处理释放、取消与保存。停止预览撤销本包代次并回收活动进程组，其他包继续工作。瞬态状态不会写进 .blend。渲染或受保护 Bake 需要活动实例时报告 STOP_PREVIEW_BEFORE_OUTPUT。端口透传、正式逐帧求值及历史缓存的区别见设计第 7 节。

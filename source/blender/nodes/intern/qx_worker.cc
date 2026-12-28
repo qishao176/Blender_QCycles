@@ -363,10 +363,11 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     pending = 3;
   }
   else if (compositor ? (line != "1C" && line != "1B") :
-                        (line != "1G" && line != "1P" && line != "1T"))
+                        (line != "1G" && line != "1P" && line != "1T" && line != "1S"))
   {
     return false;
   }
+  const bool surface = line == "1S";
   std::map<std::string, size_t> inputs;
   std::set<std::string> ids;
   bool outputs = false, mesh = false, field = false;
@@ -399,7 +400,15 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     {
       return false;
     }
-    if (type == "NodeSocketFloat") {
+    if (surface && !p.output && shape == "EDGE_FIELD" &&
+        (type == "NodeSocketFloat" || type == "NodeSocketBool"))
+    {
+      p.type = type == "NodeSocketBool" ? EdgeBoolean : EdgeScalar;
+      if (p.type == EdgeBoolean && p.value[0] != 0 && p.value[0] != 1) {
+        return false;
+      }
+    }
+    else if (type == "NodeSocketFloat") {
       p.type = Scalar;
     }
     else if (type == "NodeSocketVector") {
@@ -434,8 +443,9 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
       return false;
     }
     p.varying = shape != "SINGLE";
-    if (p.varying && (p.type == Positions || p.type == Private ||
-                      (compositor ? shape != "DYNAMIC" : (shape != "FIELD" || p.output))))
+    if (p.varying && p.type != EdgeScalar && p.type != EdgeBoolean &&
+        (p.type == Positions || p.type == Private ||
+         (compositor ? shape != "DYNAMIC" : (shape != "FIELD" || p.output))))
     {
       return false;
     }
@@ -527,10 +537,10 @@ static bool parse_registered_schema(Effect &effect, Package &package)
       return false;
     }
     const Port &port = effect.ports[index];
-    if (port.output || (port.type != Scalar && port.type != Vec3)) {
+    if (port.output || (port.type != Scalar && port.type != EdgeScalar && port.type != Vec3)) {
       return false;
     }
-    const auto &units = common.contains(unit) ? common : (port.type == Scalar ? scalar : vector);
+    const auto &units = common.contains(unit) ? common : (port.type == Vec3 ? vector : scalar);
     const auto it = units.find(unit);
     if (it == units.end()) {
       return false;
@@ -601,6 +611,10 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
     };
     BaseSocketDeclarationBuilder *socket = nullptr;
     switch (p.type) {
+      case EdgeBoolean:
+        socket = &b.add_input<decl::Bool>(name, id).default_value(p.value[0] != 0);
+        break;
+      case EdgeScalar:
       case Scalar:
         if (p.output) {
           socket = &b.add_output<decl::Float>(name, id);
@@ -672,7 +686,8 @@ bool matches(const bNode &node, const Effect &effect)
     auto *&s = port.output ? output : input;
     const auto type = port.type == Private   ? SOCK_BUNDLE :
                       port.type == Positions ? SOCK_GEOMETRY :
-                      port.type == Scalar    ? SOCK_FLOAT :
+                      port.type == EdgeBoolean ? SOCK_BOOLEAN :
+                      (port.type == Scalar || port.type == EdgeScalar) ? SOCK_FLOAT :
                       port.type == Vec3      ? SOCK_VECTOR :
                                                SOCK_RGBA;
     if (!s || s->type != type || s->identifier != port.id || !s->is_available()) {
@@ -707,18 +722,30 @@ bool install(std::string key,
     if (!effect.schema.empty() && !parse_registered_schema(effect, *p)) {
       return false;
     }
-    effect.triangles = effect.schema.starts_with("1T\n");
+    const bool surface = effect.schema.starts_with("1S\n");
+    effect.triangles = surface || effect.schema.starts_with("1T\n");
     effect.preview = effect.triangles || effect.schema.starts_with("1P\n");
     if (effect.preview) {
-      int meshes = 0, outputs = 0;
+      const Port *primary = nullptr;
+      int outputs = 0;
       for (const Port &port : effect.ports) {
-        meshes += !port.output && port.type == Positions;
+        if (!port.output && port.type == Positions) {
+          if (!primary) {
+            primary = &port;
+          }
+          else if (!effect.triangles) {
+            return false;
+          }
+        }
         outputs += port.output;
-        if (port.type == Private || (port.output && port.type != Positions)) {
+        if (port.type == Private ||
+            (port.output && (!primary || port.type != Positions || port.source != primary->id ||
+                             (port.mute != "-" && port.mute != primary->id))))
+        {
           return false;
         }
       }
-      if (meshes != 1 || outputs != 1) {
+      if (!primary || outputs != 1) {
         return false;
       }
     }
@@ -731,7 +758,24 @@ bool install(std::string key,
       plane.stride = port.type == Private ?
                          sizeof(Ticket) :
                          (port.type == Positions ? 3 : port.type) * sizeof(float);
+      if (port.type == EdgeScalar || port.type == EdgeBoolean) {
+        plane.stride = sizeof(float);
+      }
       effect.layout.push_back(plane);
+    }
+    if (effect.triangles) {
+      for (const Port &port : effect.ports) {
+        if (!port.output && port.type == Positions && port.id != effect.ports.back().source) {
+          SocketPlane indices = {{}, TriangleIndices, AuxiliaryTriangles, 1, 12, 0, 0};
+          memcpy(indices.id, port.id.c_str(), port.id.size() + 1);
+          effect.layout.push_back(indices);
+        }
+      }
+    }
+    if (surface) {
+      effect.layout.push_back({"$corners", CornerIndices, SurfaceCorners, 1, 12, 0, 0});
+      effect.layout.push_back({"$time", Vec3, Single, 1, 12, 0, 0});
+      effect.layout.push_back({"$split", EdgeBoolean, SurfaceEdges, 2, 4, 0, 0});
     }
     effect.curve_2d = effect.schema.starts_with("1B\n");
     if (effect.curve_2d) {
@@ -776,6 +820,19 @@ void remove(const std::string &key)
   p->child.reset();
 #endif
 }
+void reject_preview(const Module &module, const Preview sample, const std::string &reason)
+{
+  std::lock_guard guard(registry_lock);
+  if (sample.session && module->preview.session == sample.session &&
+      module->preview.tick == sample.tick)
+  {
+    module->info.preview_ready = false;
+    if (module->preview_failure.empty()) {
+      module->preview_failure = reason;
+    }
+  }
+}
+
 uint64_t preview_tick(const std::string &key,
                       const uint64_t session,
                       const int object,
@@ -1312,13 +1369,16 @@ Plan::Plan(const Effect &effect) : planes(effect.layout)
 bool Plan::add(uint32_t shape, uint64_t count, bool needed)
 {
   const size_t index = inputs.size();
-  if (index >= planes.size() || !count || count > max_points || (shape == Single && count != 1)) {
+  const bool optional = shape == AuxiliaryVertices || shape == AuxiliaryTriangles;
+  if (index >= planes.size() || (!count && !optional) || count > max_points ||
+      (shape == Single && count != 1))
+  {
     return false;
   }
   inputs.push_back(nullptr);
   SocketPlane &plane = planes[index];
   plane.shape = shape;
-  if (!needed && plane.access == 2) {
+  if (!count || (!needed && plane.access == 2)) {
     plane.access = 0;
     return true;
   }
@@ -1576,6 +1636,9 @@ static std::string attempt(const Module &p,
           return reject("STALE_RESOURCE");
         }
         memcpy(dst, &ticket, sizeof(ticket));
+      }
+      else if (plane.type == TriangleIndices || plane.type == CornerIndices) {
+        memcpy(dst, plan.inputs[i], plane.count * plane.stride);
       }
       else if (!copy_finite(dst, plan.inputs[i], plane.count * plane.stride / 4)) {
         return reject("NON_FINITE_INPUT");

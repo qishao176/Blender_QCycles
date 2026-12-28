@@ -14,7 +14,8 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
-                      "curve_shape_keys_v1", "socket_ui_v1"})
+                      "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
+                      "surface_preview_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -148,7 +149,8 @@ def _translations(data, key, tagline):
 # Advertise only native shapes with an implemented snapshot adapter. The compact
 # host string is saved on the node so reopening never depends on an installed ZIP.
 SOCKET_SCHEMA = {
-    "GeometryNodeTree": {"NodeSocketBundle": ("SINGLE",), "NodeSocketGeometry": ("SINGLE",), "NodeSocketFloat": ("SINGLE", "FIELD"),
+    "GeometryNodeTree": {"NodeSocketBundle": ("SINGLE",), "NodeSocketGeometry": ("SINGLE",), "NodeSocketFloat": ("SINGLE", "FIELD", "EDGE_FIELD"),
+                         "NodeSocketBool": ("EDGE_FIELD",),
                          "NodeSocketVector": ("SINGLE", "FIELD")},
     "CompositorNodeTree": {name: ("SINGLE", "DYNAMIC")
                            for name in ("NodeSocketFloat", "NodeSocketVector", "NodeSocketColor")},
@@ -205,14 +207,18 @@ def _schema(node, *, registration=False):
             private = isinstance(port, dict) and port.get("type") == "NodeSocketBundle"
             if private:
                 required |= {"private_type", "version"}
-            optional = {"from", "mute"} if output else {"default", "soft_min", "soft_max", "subtype"}
+            optional = {"from", "mute"} if output else {"default", "soft_min", "soft_max", "subtype", "hide"}
             _check(isinstance(port, dict) and required <= port.keys()
                    and port.keys() <= required | optional, "port fields")
             ident, name, typ, shape = (port[k] for k in ("id", "name", "type", "structure"))
             _check(_identifier(ident) and ident not in seen and _label(name), "port ID or name")
+            _check(type(port.get("hide", False)) is bool, "hide requires a boolean")
             seen.add(ident)
             _check(isinstance(typ, str) and shape in SOCKET_SCHEMA[tree].get(typ, ())
-                   and not (output and shape == "FIELD"), "UNSUPPORTED_SOCKET or structure")
+                   and not (output and shape in {"FIELD", "EDGE_FIELD"})
+                   and (shape != "EDGE_FIELD" or node.get("preview") == "surface"), "UNSUPPORTED_SOCKET or structure")
+            if typ == "NodeSocketBool":
+                _check(type(port.get("default", False)) is bool, "boolean default required")
             if port.keys() & {"soft_min", "soft_max", "subtype"}:
                 ui.append(_socket_ui(port, len(inputs)))
             if private:
@@ -232,9 +238,11 @@ def _schema(node, *, registration=False):
             else:
                 inputs[ident] = typ
             width = 0 if private else {"NodeSocketFloat": 1, "NodeSocketVector": 3, "NodeSocketColor": 4,
-                     "NodeSocketGeometry": 0}[typ]
+                     "NodeSocketGeometry": 0, "NodeSocketBool": 1}[typ]
             _check(not geometry or "default" not in port, "geometry has no default")
             values = port.get("default", 0 if width == 1 else [0] * width)
+            if typ == "NodeSocketBool":
+                values = int(values)
             if width == 1:
                 values = [values]
             _check(isinstance(values, list) and len(values) == width and
@@ -260,12 +268,15 @@ def _schema(node, *, registration=False):
         lines[0] += f" {image} {x} {y}"
     if "preview" in node:
         mode = node["preview"]
-        _check(not comp and mode in ("mesh", "triangles")
-               and list(inputs.values()).count("NodeSocketGeometry") == 1
+        meshes = [k for k, v in inputs.items() if v == "NodeSocketGeometry"]
+        _check(not comp and mode in ("mesh", "triangles", "surface") and meshes
+               and (mode != "mesh" or len(meshes) == 1)
+               and s["outputs"][0].get("from") == meshes[0]
+               and s["outputs"][0].get("mute", meshes[0]) == meshes[0]
                and not any(t.startswith("NodeSocketBundle") for t in inputs.values())
                and len(s["outputs"]) == 1 and s["outputs"][0]["type"] == "NodeSocketGeometry",
                "UNSUPPORTED_PREVIEW")
-        lines[0] = "1T" if mode == "triangles" else "1P"
+        lines[0] = {"triangles": "1T", "mesh": "1P", "surface": "1S"}[mode]
     if registration:
         lines.extend(ui)
     return tree, "\n".join(lines) + "\n"
@@ -601,6 +612,9 @@ def new(tree, key, effect):
         if kind is None:
             node["qx_schema"] = _schema(spec)[1]
             node.qx_has_schema = True
+            for i, port in enumerate(spec["schema"]["inputs"]):
+                if port.get("hide", False):
+                    node.inputs[i].hide = True
         elif kind == 7:
             node.qx_layers = True
         elif kind >= 3:

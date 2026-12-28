@@ -127,6 +127,63 @@ def preview():
         assert not info["pid"] and not info["idle_bytes"], info
         assert coords(ob) == original and scene.frame_current == start
 
+    assert {"initially_hidden_inputs_v1", "preview_mesh_inputs_v1"} <= api.FEATURES
+    single = node
+    node = ext(tree, key, "preview_reference", 1)
+    assert node.inputs[1].hide and not node.inputs[2].hide
+    ref = next(p for p in api.packages() if p["key"] == key)["nodes"][1]
+    schema = ref["schema"]
+    for bad in (dict(ref, preview="mesh"),
+                dict(ref, schema=dict(schema, outputs=[dict(schema["outputs"][0], **{"from": "ref"})])),
+                dict(ref, schema=dict(schema, inputs=[dict(p, hide=1) for p in schema["inputs"]]))):
+        try:
+            api._schema(bad)
+            raise AssertionError("invalid preview reference accepted")
+        except ValueError:
+            pass
+    chain(tree, inp, node, out)
+    cube = tree.nodes.new("GeometryNodeMeshCube")
+    cube.inputs["Size"].default_value = (6, 2, 2)
+    pulse = begin()
+    assert pulse() and coords(ob) == (2, 3, 4)
+    tree.links.new(cube.outputs[0], node.inputs[2])
+    assert pulse() and coords(ob) == (6, 4, 5)
+    cube.inputs["Size"].default_value = (8, 2, 2)
+    assert pulse() and coords(ob) == (8, 5, 6)
+    tree.nodes.remove(cube)
+    assert pulse() and coords(ob) == (5, 6, 7)
+    api.stop_preview(key)
+    tree.nodes.remove(node)
+    node = single
+    chain(tree, node, out)
+    stopped()
+    log("preview optional geometry PASS")
+    assert "surface_preview_v1" in api.FEATURES
+    quad, group, source, dest = make()
+    quad.data.clear_geometry()
+    quad.data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)], [],
+                          [(0, 1, 2), (2, 1, 3)])
+    surface = api.new(group, key, "preview_surface")
+    chain(group, source, surface, dest)
+    assert surface.inputs[2].type == "BOOLEAN"
+    api.start_preview(quad, quad.modifiers[0], surface)
+    advance = api._previews[key][1]
+    bpy.app.timers.unregister(advance)
+    assert advance() and len(evaluated(quad).vertices) == 4
+    surface.inputs[2].default_value = True
+    scene.frame_set(start + 1)
+    assert advance(), api.status(key)
+    split = evaluated(quad)
+    assert len(split.vertices) == 6 and len(split.edges) == 6
+    assert all(v.co.y == start + 1 for v in split.vertices)
+    assert sorted(v.co.z for v in split.vertices) == [0] * 3 + [0.25] * 3
+    assert len(quad.data.vertices) == 4
+    surface.inputs[1].default_value = -1
+    assert advance() is None and "INVALID_EDGE_MASK" in api.status(key)["message"]
+    assert len(evaluated(quad).vertices) == 4
+    bpy.data.objects.remove(quad, do_unlink=True)
+    scene.frame_set(start)
+    log("preview surface PASS")
     pulse = begin()
     assert pulse() and coords(ob) == (2, 3, 4) and coords(other) == original
     assert request(tree, ob) == (2, 3, 4) and coords(other) == original

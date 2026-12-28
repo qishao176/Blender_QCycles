@@ -406,6 +406,67 @@ static uint32_t samples(const Task &t, const float *input, float *output)
 }
 #    endif
 
+#    ifdef QX_PREVIEW
+/* A quad made of two triangles. Test the full host layout without a GPU. */
+static void preview_surface(const Task &t, Reply &r, HANDLE input, HANDLE output)
+{
+  constexpr size_t header = 7 * sizeof(SocketPlane);
+  constexpr size_t bytes = header + 48 + 20 + 20 + 72 + 12 + 24;
+  const auto *src = static_cast<const uint8_t *>(MapViewOfFile(input, FILE_MAP_READ, 0, 0, bytes));
+  auto *dst = static_cast<float *>(MapViewOfFile(output, FILE_MAP_WRITE, 0, 0, 92));
+  CloseHandle(input);
+  CloseHandle(output);
+  const uint32_t types[] = {Positions, EdgeScalar, EdgeBoolean, Positions, CornerIndices, Vec3, EdgeBoolean};
+  const uint32_t shapes[] = {MeshVertices, SurfaceEdges, SurfaceEdges, SurfaceCorners,
+                             SurfaceCorners, Single, SurfaceEdges};
+  const uint64_t offsets[] = {header, header+48, header+68, 0, header+88, header+160, 72};
+  const uint64_t counts[] = {4, 5, 5, 6, 6, 1, 5};
+  const auto *table = reinterpret_cast<const SocketPlane *>(src);
+  bool valid = src && dst && t.count == 4 && t.column == 7 && t.triangles == 2 && t.session;
+  for (int i = 0; valid && i < 7; i++) {
+    const auto &p = table[i];
+    valid = p.type == types[i] && p.shape == shapes[i] && p.offset == offsets[i] &&
+            p.count == counts[i] && p.access == (i == 3 || i == 6 ? 2u : 1u) &&
+            p.stride == (p.shape == SurfaceEdges ? 4u : 12u);
+  }
+  if (valid) {
+    const auto *vertices = reinterpret_cast<const float *>(src + header);
+    const auto *amount = vertices + 12;
+    const auto *selection = amount + 5;
+    const auto *corners = reinterpret_cast<const uint32_t *>(src + offsets[4]);
+    const auto *time = reinterpret_cast<const float *>(src + offsets[5]);
+    const auto *tris = reinterpret_cast<const uint32_t *>(src + bytes - 24);
+    for (int i = 0; i < 5; i++) {
+      dst[18 + i] = amount[i] < 0 ? 0.5f : selection[i];
+    }
+    for (int i = 0; i < 6; i++) {
+      const uint32_t v = corners[3 * i], e = corners[3 * i + 1], f = corners[3 * i + 2];
+      if (v >= 4 || e >= 5 || f >= 2 || tris[i] >= 6 || time[1] <= 0) {
+        valid = false;
+        break;
+      }
+      dst[3 * i] = vertices[3 * v];
+      dst[3 * i + 1] = time[0];
+      dst[3 * i + 2] = f * amount[e] * selection[e];
+    }
+    if (valid) {
+      r.status = Ok;
+      r.access = 2;
+      r.format = SocketPlanes;
+      r.count = 23;
+      r.bytes = 92;
+      r.stride = 4;
+    }
+  }
+  if (src) {
+    UnmapViewOfFile(src);
+  }
+  if (dst) {
+    UnmapViewOfFile(dst);
+  }
+}
+#    endif
+
 /* A fixture for independent layouts on one transport. All destination
  * ranges are fixed by the host, never returned as pointers or inferred from pixels. */
 static void process_sockets(const Task &t, Reply &r)
@@ -419,6 +480,11 @@ static void process_sockets(const Task &t, Reply &r)
     CloseHandle(out);
     return;
   }
+#    ifdef QX_PREVIEW
+  if (!strcmp(t.effect, "preview_surface")) {
+    return preview_surface(t, r, in, out);
+  }
+#    endif
   const size_t header = size_t(t.column) * sizeof(SocketPlane);
   const auto *table = static_cast<const SocketPlane *>(
       MapViewOfFile(in, FILE_MAP_READ, 0, 0, header));
@@ -446,7 +512,8 @@ static void process_sockets(const Task &t, Reply &r)
 #      endif
   const bool combine = !strcmp(t.effect, "combine_planes");
 #      ifdef QX_PREVIEW
-  const bool offset = !strcmp(t.effect, "preview_offset");
+  const bool reference = !strcmp(t.effect, "preview_reference");
+  const bool offset = reference || !strcmp(t.effect, "preview_offset");
 #      else
   const bool offset = !strcmp(t.effect, "offset");
 #      endif
@@ -461,11 +528,28 @@ static void process_sockets(const Task &t, Reply &r)
                       number  ? "fF" :
                                 "";
 #    endif
+#    ifdef QX_PREVIEW
+  if (reference) {
+    types = "pvaPi";
+  }
+#    endif
   bool valid = t.column == strlen(types) &&
                (comp ? uint64_t(t.header.reserved) * t.reserved == t.count :
                        !t.header.reserved && !t.reserved);
   for (uint32_t i = 0; valid && i < t.column; i++) {
     const SocketPlane &p = table[i];
+#    ifdef QX_PREVIEW
+    if (reference && (i == 2 || i == 4)) {
+      const bool present = table[2].access == 1;
+      valid = !strncmp(p.id, "ref", sizeof(p.id)) && p.stride == 12 &&
+              p.shape == (i == 2 ? AuxiliaryVertices : AuxiliaryTriangles) &&
+              p.type == (i == 2 ? Positions : TriangleIndices) &&
+              p.count == (present ? (i == 2 ? 8 : 12) : 0) &&
+              p.access == uint32_t(present) && p.offset == (present ? bytes[0] : 0);
+      bytes[0] += p.count * 12;
+      continue;
+    }
+#    endif
     const char code = types[i] | 32;
     const bool output = types[i] != code;
     const uint32_t type = code == 'r' ? Private :
@@ -578,6 +662,11 @@ static void process_sockets(const Task &t, Reply &r)
       }
     }
     else if (offset) {
+#      ifdef QX_PREVIEW
+      if (reference) {
+        b[2].out = b[3].out;
+      }
+#      endif
       for (size_t i = 0; i < t.count; i++) {
         for (size_t j = 0; j < 3; j++) {
           b[2].out[3 * i + j] = b[0].in[3 * i + j] + b[1].in[j] * float(t.tick ? t.tick : 1);
@@ -595,6 +684,15 @@ static void process_sockets(const Task &t, Reply &r)
       if (vertices[i] >= t.count) {
         r.status = Unsupported;
       }
+    }
+    if (reference && b[2].in) {
+      const auto *indices = reinterpret_cast<const uint32_t *>(b[4].in);
+      for (int i = 0; i < 36; ++i) {
+        if (indices[i] >= 8) {
+          r.status = Unsupported;
+        }
+      }
+      *b[2].out += std::abs(*b[2].in);
     }
     /* Controlled preview fault injection, only in this test package. */
     const float fault = b[1].in[1];

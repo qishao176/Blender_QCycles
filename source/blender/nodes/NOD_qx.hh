@@ -118,6 +118,7 @@ struct Plan {
 struct Preview {
   uint64_t session = 0, tick = 0;
 };
+void reject_preview(const Module &module, Preview sample, const std::string &reason);
 uint64_t preview_tick(
     const std::string &key, uint64_t session, int object, int modifier, const std::string &name);
 Preview preview_for(const Module &module, int object, int modifier, const bNode &node);
