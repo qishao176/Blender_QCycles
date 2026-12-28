@@ -107,6 +107,19 @@ def size(scene):
     return tuple(max(1, v * r.resolution_percentage // 100) for v in (r.resolution_x, r.resolution_y))
 
 
+def default_curve(node, curve, scene):
+    unit = min(size(scene))
+    vector = node.get("qx_effect") == "vector_curve"
+    kind = node.get("motion_preset", "ellipse" if vector else "path")
+    if kind not in KINDS:
+        kind = "path"
+    w = unit * (.52 if kind in ("rectangle", "rounded", "path") else .38)
+    h = unit * .34 if kind in ("rectangle", "rounded", "path") else w
+    curve.name = KINDS[kind]
+    populate(curve, kind, w, h, unit*.06 if kind == "rounded" else 0,
+             5 if kind == "star" else 6, .48, 0, 0, 0)
+
+
 def active_shape(tree):
     n = tree.nodes.active
     if (n and n.bl_idname == "CompositorNodeQXExternal" and n.get("qx_package") == KEY
@@ -146,7 +159,7 @@ def select(tree, node):
 
 
 def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
-           vector=False, reference=None, domain=None, **options):
+           vector=False, reference=None, domain=None, link_object=True, **options):
     """Add a shape or complete a manually bound node. Never rewrite an existing spline or reroute a link."""
     if (not bpy.qcycles_nodes.is_trusted() or not tree.is_editable or kind not in KINDS
             or (target is not None and (active_vector(tree) if vector else active_shape(tree)) != target)
@@ -166,7 +179,7 @@ def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
     node = target
     try:
         if node is None:
-            node = bpy.qcycles_nodes.new(tree, KEY, "vector_curve" if vector else "path")
+            node = bpy.qcycles_nodes.new(tree, KEY, "vector_curve" if vector else "path", initialize_curve=False)
             made.append(node)
             node.width, node.location = 224, location
             if not vector:
@@ -183,7 +196,8 @@ def create(tree, scene, kind, location=(0, 0), target=None, preview=True, *,
                 raise ValueError("当前场景不可编辑")
             curve = bpy.data.curves.new("矢量曲线" if vector else KINDS[kind], 'CURVE')
             populate(curve, kind, **params)
-            obj = link_curve(scene, curve)
+            if link_object:
+                obj = link_curve(scene, curve)
             node.curve = curve
             node["motion_preset"] = kind
         canvas_input = node.inputs[8 if vector else 0]

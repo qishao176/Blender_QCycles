@@ -1,19 +1,144 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""A local-space pen for the compositor backdrop, stored on native 2D curves."""
+"""Edit native 2D curves on the compositor backdrop or a dedicated Viewer canvas."""
 import bpy
 from bpy.props import BoolProperty, EnumProperty
 from mathutils import Vector
 from mathutils.geometry import interpolate_bezier
-from .shapes import active_shape, active_vector, usable
+from .shapes import active_shape, active_vector, usable, object_for, link_curve, create, size
 from . import keys as K
 
 _seen = {}
 _maps = []
-_draw = None
+_draw = []
 _drag = {}
+# Only opt-in Image Editor spaces forward clicks. Keep no RNA pointers across undo.
+_canvases = {}
+_draft = {}
+
+
+def source_space(space):
+    if space and space.type == 'IMAGE_EDITOR':
+        source = _canvases.get(space.as_pointer())
+        if (not source or space.mode != 'VIEW' or
+                (space.image and space.image.type != 'COMPOSITING')):
+            return None
+        return next((a.spaces.active for a in bpy.context.screen.areas
+                     if a.type == 'NODE_EDITOR' and a.spaces.active.as_pointer() == source), None)
+    return space
+
+
+def redraw(ctx):
+    for area in ctx.screen.areas:
+        if area.type in {'NODE_EDITOR', 'IMAGE_EDITOR'}:
+            area.tag_redraw()
+
+
+def ensure_object(ctx, c):
+    if not object_for(ctx.scene, c):
+        K.check(ctx.scene.is_editable, '当前场景不可编辑')
+        link_curve(ctx.scene, c)
+        ctx.view_layer.update()
+    obj = focus(ctx.view_layer, c)
+    K.check(obj and obj.is_editable and not obj.override_library, '请显示共享曲线物体并解除选择锁定')
+    return obj
+
+
+def attach(ctx):
+    """Use a separate image space without changing a user's existing editor or Viewer links."""
+    source = source_space(ctx.space_data)
+    K.check(source is not None, '请选择合成器中的运动图形节点')
+    ptr = source.as_pointer()
+    screen = ctx.screen
+    area = next((a for a in screen.areas if a.type == 'IMAGE_EDITOR' and
+                 _canvases.get(a.spaces.active.as_pointer()) == ptr and
+                 a.spaces.active.mode == 'VIEW' and
+                 (not a.spaces.active.image or a.spaces.active.image.type == 'COMPOSITING')), None)
+    # Reuse a Viewer already visible on this screen, including after reopening
+    # a project. Never take over an unrelated photo, texture or paint workspace.
+    if area is None:
+        area = next((a for a in screen.areas if a.type == 'IMAGE_EDITOR'
+                     and a.spaces.active.as_pointer() not in _canvases
+                     and a.spaces.active.mode == 'VIEW' and a.spaces.active.image
+                     and a.spaces.active.image.type == 'COMPOSITING'), None)
+    if area is None:
+        K.check(ctx.area.type == 'NODE_EDITOR', '请从合成器打开画布')
+        before = {a.as_pointer() for a in screen.areas}
+        vertical = ctx.area.width > ctx.area.height
+        region = next(r for r in ctx.area.regions if r.type == 'WINDOW')
+        with ctx.temp_override(region=region):
+            bpy.ops.screen.area_split(direction='VERTICAL' if vertical else 'HORIZONTAL', factor=.5)
+        area = next((a for a in screen.areas if a.as_pointer() not in before), None)
+        K.check(area, '空间不足，请放大合成器后再打开画布')
+        area.type = 'IMAGE_EDITOR'
+        image = area.spaces.active
+        image.mode = 'VIEW'
+        image.show_region_toolbar = False
+        image.show_region_ui = False
+    image = area.spaces.active
+    _canvases[image.as_pointer()] = ptr
+    image.mode = 'VIEW'
+    viewer = next((im for im in bpy.data.images if im.type == 'COMPOSITING'), None)
+    if viewer:
+        image.image = viewer
+    # Fit after Blender has assigned the split regions their final size.
+    def fit():
+        for window in bpy.context.window_manager.windows:
+            for area in window.screen.areas:
+                if area.type == 'IMAGE_EDITOR' and _canvases.get(area.spaces.active.as_pointer()) == ptr:
+                    region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+                    if region and area.spaces.active.image:
+                        with bpy.context.temp_override(window=window, area=area, region=region):
+                            if bpy.ops.image.view_all.poll():
+                                bpy.ops.image.view_all(fit_view=True)
+        return None
+    bpy.app.timers.register(fit, first_interval=.35)
+    redraw(ctx)
+
+
+def sketching(n):
+    return bool(n and _draft.get('target') == (n.id_data.session_uid, n.as_pointer(), n.curve.session_uid))
+
+
+def blank_preview(n):
+    # Only hide the template in a freshly generated preview while sketching.
+    # No temporary socket or link changes to persist on save, undo or cancel.
+    if sketching(n):
+        _draft['blank'] = True
+
+
+def finish(ctx, n, close):
+    data = _draft['points']
+    K.check(len(data) >= (3 if close else 2), '闭合至少需要三个点，开放路径至少需要两个点')
+    c = bpy.data.curves.new('钢笔路径', 'CURVE')
+    obj = None
+    try:
+        c.dimensions = '2D'
+        sp = c.splines.new('BEZIER')
+        sp.use_cyclic_u = close
+        sp.bezier_points.add(len(data)-1)
+        for p in sp.bezier_points:
+            p.handle_left_type = p.handle_right_type = 'FREE'
+        K.put(sp.bezier_points, data)
+        K.mark(c, 0 if close else len(data)-1)
+        obj = link_curve(ctx.scene, c)
+        n.curve = c
+    except Exception:
+        if obj:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        if not c.users:
+            bpy.data.curves.remove(c)
+        raise
+    if active_vector(n.id_data) and not close and not n.inputs[9].is_linked and not n.inputs[9].default_value:
+        n.inputs[9].default_value = 6
+    n["motion_preset"] = "path"
+    _draft.clear()
+    ctx.view_layer.update()
+    focus(ctx.view_layer, c)
+    refresh(ctx,n)
 
 
 def binding(space):
+    space = source_space(space)
     if not space or space.type != 'NODE_EDITOR' or space.tree_type != 'CompositorNodeTree':
         return None
     tree = space.edit_tree
@@ -47,10 +172,26 @@ def sync():
     try:
         if bpy.app.is_job_running('RENDER'):
             return .25
+        if _draft:
+            # A renamed node keeps its draft. Deleting it or rebinding the
+            # curve must never leave an unreachable draft blocking the pen.
+            tree_uid, node_ptr, curve_uid = _draft['target']
+            tree = next((t for t in bpy.data.node_groups if t.session_uid == tree_uid), None)
+            node = next((n for n in tree.nodes if n.as_pointer() == node_ptr), None) if tree else None
+            curve = getattr(node, 'curve', None)
+            if not curve or curve.session_uid != curve_uid or not usable(curve):
+                _draft.clear()
+        images = set()
+        sources = set()
         for win in bpy.context.window_manager.windows:
             for area in win.screen.areas:
+                if area.type == 'IMAGE_EDITOR':
+                    space = area.spaces.active
+                    if space.mode == 'VIEW' and (not space.image or space.image.type == 'COMPOSITING'):
+                        images.add(space.as_pointer())
                 if area.type != 'NODE_EDITOR':
                     continue
+                sources.add(area.spaces.active.as_pointer())
                 n = binding(area.spaces.active)
                 if not n:
                     continue
@@ -60,6 +201,14 @@ def sync():
                     focus(win.view_layer,n.curve)
                     area.tag_redraw()
                 live[idx] = stamp
+        for ptr, source in list(_canvases.items()):
+            if ptr not in images or source not in sources:
+                _canvases.pop(ptr)
+        if _seen != live:
+            for win in bpy.context.window_manager.windows:
+                for a in win.screen.areas:
+                    if a.type == 'IMAGE_EDITOR' and a.spaces.active.as_pointer() in _canvases:
+                        a.tag_redraw()
         _seen.clear()
         _seen.update(live)
     except (ReferenceError,RuntimeError,AttributeError):
@@ -88,8 +237,25 @@ def editing(n):
 def basis(ctx):
     space,r = ctx.space_data,ctx.region
     n = binding(space)
-    if (not n or n.mute or not editing(n) or r.type!='WINDOW' or not space.show_backdrop
-            or not space.show_gizmo or not space.show_gizmo_active_node or ctx.mode != 'OBJECT'):
+    if not n or n.mute or not editing(n) or r.type != 'WINDOW' or ctx.mode != 'OBJECT':
+        return None
+    if space.type == 'IMAGE_EDITOR':
+        # Derive the transform from View2D after each pan/zoom. Normalized image
+        # coordinates include the native pixel-center offset and display aspect.
+        im = space.image
+        if not im or min(im.size) < 2:
+            w, h = size(ctx.scene)
+            z = min(r.width/max(1,w), r.height/max(1,h)) * .86
+            return n, Vector((r.width/2, r.height/2)), z
+        x, y = r.view2d.region_to_view(0, 0)
+        u, v = r.view2d.region_to_view(r.width, r.height)
+        if u <= x or v <= y:
+            return None
+        scale = Vector((r.width/(u-x), r.height/(v-y)))
+        return n, Vector(((.5-x)*scale.x, (.5-y)*scale.y)), Vector((scale.x/im.size[0], scale.y/im.size[1]))
+    if not space.show_backdrop or not space.show_gizmo or not space.show_gizmo_active_node:
+        return None
+    if any(a.type == 'IMAGE_EDITOR' and source_space(a.spaces.active) == space for a in ctx.screen.areas):
         return None
     z = space.backdrop_zoom
     center = Vector((r.width//2,r.height//2)) + Vector(space.backdrop_offset) - Vector((z*.5,z*.5))
@@ -133,7 +299,7 @@ def locate(data,closed,pos,radius):
 
 def refresh(ctx,n):
     K.publish(n.curve,n.id_data)
-    ctx.area.tag_redraw()
+    redraw(ctx)
 
 
 def commit(ctx,n,obj,data):
@@ -147,11 +313,13 @@ def commit(ctx,n,obj,data):
 
 
 class NODE_OT_mg_action(bpy.types.Operator):
+    """在运动图形的原生曲线上编辑顶点、路径或形态键"""
     bl_idname = 'node.mg_action'
     bl_label = '运动图形曲线工具'
     bl_options = {'UNDO'}
     action: EnumProperty(items=[(a,b,'') for a,b in (
-        ('BEFORE','前一形态键'),('AFTER','后一形态键'),('PEN','钢笔工具'),('KEY','记录当前形状'),('DELETE','删除顶点'),
+        ('CANVAS','独立画布'),('SKETCH','另画路径'),('FINISH','完成路径'),('ABORT','放弃草稿'),
+        ('POP','撤回上一点'),('DETACH','结束画布编辑'),('BEFORE','前一形态键'),('AFTER','后一形态键'),('PEN','钢笔工具'),('KEY','记录当前形状'),('DELETE','删除顶点'),
         ('SMOOTH','平滑'),('CORNER','尖角'),('CLOSE','切换闭合'),
         ('PREV','上一个点'),('NEXT','下一个点'),('FOCUS','选中曲线物体'))])
 
@@ -160,15 +328,58 @@ class NODE_OT_mg_action(bpy.types.Operator):
         return binding(ctx.space_data) is not None
 
     def invoke(self,ctx,event):
-        if event.type=='K' and not basis(ctx):
+        if event.type == 'DEL' and ctx.area.type == 'NODE_EDITOR':
+            return {'PASS_THROUGH'}
+        if event.type in {'K','DEL','BACK_SPACE','ESC','RET','NUMPAD_ENTER'} and not basis(ctx):
+            return {'PASS_THROUGH'}
+        if event.type in {'ESC','BACK_SPACE','RET','NUMPAD_ENTER'} and not sketching(binding(ctx.space_data)):
             return {'PASS_THROUGH'}
         return self.execute(ctx)
 
     def execute(self,ctx):
         try:
             n,c = target(ctx)
-            obj = focus(ctx.view_layer,c)
             op = self.action
+            if op == 'DETACH':
+                _canvases.pop(ctx.space_data.as_pointer(), None)
+                if sketching(n):
+                    _draft.clear()
+                redraw(ctx)
+                return {'FINISHED'}
+            if op in {'CANVAS','SKETCH'}:
+                if sketching(n) and op == 'SKETCH':
+                    self.report({'INFO'}, '请先完成钢笔草稿，或按 Esc 取消')
+                    return {'CANCELLED'}
+                if _draft and op == 'SKETCH':
+                    self.report({'WARNING'}, '另一个节点有未完成草稿，请先完成或取消')
+                    return {'CANCELLED'}
+                if ctx.area.type == 'NODE_EDITOR':
+                    create(n.id_data, ctx.scene, 'path', target=n, preview=True,
+                           vector=bool(active_vector(n.id_data)))
+                    attach(ctx)
+                n['mg_pen'], n.show_curve_gizmo = True, False
+                if op == 'SKETCH':
+                    _draft.clear()
+                    _draft.update(target=(n.id_data.session_uid,n.as_pointer(),c.session_uid), points=[])
+                elif not sketching(n):
+                    ensure_object(ctx, c)
+                redraw(ctx)
+                return {'FINISHED'}
+            if sketching(n):
+                if op in {'CLOSE','FINISH'}:
+                    finish(ctx,n,op=='CLOSE')
+                elif op in {'POP','DELETE'}:
+                    if _draft['points']:
+                        _draft['points'].pop()
+                elif op == 'ABORT':
+                    _draft.clear()
+                else:
+                    self.report({'INFO'}, '请完成路径或按 Esc 放弃草稿')
+                    return {'CANCELLED'}
+                redraw(ctx)
+                return {'FINISHED'}
+            if op in {'FINISH','POP','ABORT'}:
+                return {'PASS_THROUGH'}
             if op in {'BEFORE','AFTER'}:
                 f = ctx.scene.frame_current
                 frames = [j for j in K.frame_keys(c) if (j<f if op=='BEFORE' else j>f)]
@@ -179,10 +390,12 @@ class NODE_OT_mg_action(bpy.types.Operator):
                 n['mg_pen'] = not editing(n)
                 n.show_curve_gizmo = not n['mg_pen'] and not c.shape_keys
                 if n['mg_pen']:
-                    ctx.space_data.show_backdrop = ctx.space_data.show_gizmo = ctx.space_data.show_gizmo_active_node = True
-                ctx.area.tag_redraw()
+                    ensure_object(ctx,c)
+                    space = source_space(ctx.space_data)
+                    space.show_backdrop = space.show_gizmo = space.show_gizmo_active_node = True
+                redraw(ctx)
                 return {'FINISHED'}
-            K.check(obj and obj.is_editable and not obj.override_library,'请先创建或显示可选的共享曲线物体')
+            obj = ensure_object(ctx,c)
             if op == 'FOCUS':
                 return {'FINISHED'}
             s = c.splines[0]
@@ -230,24 +443,45 @@ class NODE_OT_mg_pen(bpy.types.Operator):
         try:
             n,c = target(ctx)
             data = K.pose(c)
-        except (ValueError,RuntimeError):
+        except (ValueError,RuntimeError) as e:
+            if ctx.area.type == 'IMAGE_EDITOR':
+                self.report({'WARNING'}, str(e))
+                return {'CANCELLED'}
             return {'PASS_THROUGH'}
         self.start = Vector((event.mouse_region_x,event.mouse_region_y))
-        pos = ((self.start-center)/z).to_3d()
-        radius = 9*ctx.preferences.system.ui_scale/z
+        self.scale = z if isinstance(z, Vector) else Vector((z,z))
+        if min(self.scale) <= 0:
+            return {'PASS_THROUGH'}
+        pos = self.local(self.start-center)
+        radius = 11 * ctx.preferences.system.ui_scale
         self.insertion = None
-        if self.add:
-            if any((p[1]-pos).length < radius*.55 for p in data):
-                self.report({'INFO'},'请避开已有顶点')
-                return {'CANCELLED'}
-            self.insertion = locate(data,c.splines[0].use_cyclic_u,pos,radius)
-            K.insert(data,*self.insertion)
-            i,part = self.insertion[0]+1,2
+        self.drawing = sketching(n)
+        self.tangent = False
+        self.close = False
+        if self.drawing:
+            data = list(_draft['points'])
+            if len(data) >= 3 and self.distance(data[0][1],pos) <= radius:
+                self.close = True
+                i,part = 0,1
+            else:
+                if data and self.distance(data[-1][1],pos) < 3:
+                    return {'CANCELLED'}
+                i,part = len(data),2
+                data.append([pos.copy() for _ in range(3)])
         else:
             active = K.selected(c)
-            distance,priority,i,part = min(((p[j]-pos).length, int(j!=1), i,j)
-                    for i,p in enumerate(data) for j in ((1,0,2) if i==active else (1,)))
-            if distance>radius:
+            # A handle is draggable only if actually drawn and separated from its knot.
+            distance,priority,i,part = min((self.distance(p[j],pos), int(j!=1), i,j)
+                    for i,p in enumerate(data) for j in ((1,0,2) if i==active else (1,))
+                    if j==1 or self.distance(p[j],p[1])>4)
+            if distance <= radius:
+                self.tangent = self.add and part == 1
+                self.add = False
+            elif self.add:
+                self.insertion = locate(data,c.splines[0].use_cyclic_u,pos,radius/min(self.scale))
+                K.insert(data,*self.insertion)
+                i,part = self.insertion[0]+1,2
+            else:
                 return {'PASS_THROUGH'}
         self.saved = data
         self.index,self.part = i,part
@@ -257,13 +491,20 @@ class NODE_OT_mg_pen(bpy.types.Operator):
         ctx.area.tag_redraw()
         return {'RUNNING_MODAL'}
 
+    def local(self, delta):
+        return Vector((delta.x/self.scale.x, delta.y/self.scale.y, 0))
+
+    def distance(self, a, b):
+        d = a-b
+        return Vector((d.x*self.scale.x, d.y*self.scale.y)).length
+
     def cancel(self,ctx):
         _drag.clear()
         if ctx.area:
             ctx.area.tag_redraw()
 
     def modal(self,ctx,event):
-        if event.type in {'RIGHTMOUSE','ESC','WINDOW_DEACTIVATE'}:
+        if not _drag or event.type in {'RIGHTMOUSE','ESC','WINDOW_DEACTIVATE'}:
             self.cancel(ctx)
             return {'CANCELLED'}
         if event.type!='MOUSEMOVE' and not (event.type=='LEFTMOUSE' and event.value=='RELEASE'):
@@ -274,12 +515,12 @@ class NODE_OT_mg_pen(bpy.types.Operator):
                     '目标或当前帧已变化')
             delta = Vector((event.mouse_region_x,event.mouse_region_y))-self.start
             moved = delta.length>2
-            d = (delta/ctx.space_data.backdrop_zoom).to_3d()
+            d = self.local(delta)
             i,j = self.index,self.part
             data = list(self.saved)
             p = data[i] = [v.copy() for v in data[i]]
-            if moved:
-                if self.add:
+            if moved and not self.close:
+                if self.add or self.drawing or self.tangent:
                     p[0],p[2] = p[1]-d,p[1]+d
                 elif j==1:
                     data[i] = [v+d for v in p]
@@ -292,11 +533,22 @@ class NODE_OT_mg_pen(bpy.types.Operator):
                 _drag['data'] = data
                 ctx.area.tag_redraw()
                 return {'RUNNING_MODAL'}
-            obj = focus(ctx.view_layer,c)
-            K.check(obj and obj.is_editable and not obj.override_library,'请先创建或显示共享曲线物体')
+            if self.drawing:
+                K.check(sketching(n), '草稿已取消')
+                if self.close:
+                    finish(ctx, n, True)
+                else:
+                    _draft['points'] = data
+                self.cancel(ctx)
+                redraw(ctx)
+                # Draft anchors are transient. Only closing/finishing edits the .blend.
+                return {'FINISHED'} if self.close else {'CANCELLED'}
+            obj = ensure_object(ctx,c)
             if self.add:
                 K.resize(ctx,obj,self.insertion[0],lambda points:K.insert(points,*self.insertion),False)
-            if moved:
+            if moved or self.tangent:
+                if self.tangent and not moved:
+                    data[i] = [p[1].copy() for _ in range(3)]
                 commit(ctx,n,obj,data)
             K.mark(c,i)
             refresh(ctx,n)
@@ -318,6 +570,9 @@ def draw():
     try:
         if _drag.get('area') == ctx.area.as_pointer():
             data,idx = _drag['data'],_drag['index']
+        elif sketching(n):
+            data = _draft['points']
+            idx = len(data)-1
         else:
             data,idx = K.pose(c),K.selected(c)
     except (ValueError,RuntimeError,ReferenceError):
@@ -333,6 +588,8 @@ def draw():
         shader.uniform_float('color',color)
         batch.draw(shader)
     def project(p):
+        if isinstance(z,Vector):
+            return Vector((center.x+p.x*z.x, center.y+p.y*z.y,0))
         return (center+p.xy*z).to_3d()
     def squares(centers,width,color):
         coords = []
@@ -342,12 +599,36 @@ def draw():
                            (x-a,y-a,0),(x+a,y+a,0),(x-a,y+a,0)))
         plot('TRIS',coords,color)
     line = []
-    for i in range(len(data) if c.splines[0].use_cyclic_u else len(data)-1):
+    closed = not sketching(n) and c.splines[0].use_cyclic_u
+    for i in range(len(data) if closed else len(data)-1):
         a,b = data[i],data[(i+1)%len(data)]
         line.extend(project(p) for p in interpolate_bezier(a[1],a[2],b[0],b[1],25))
     dark,ice,gold = (.01,.026,.05,1),(.11,.88,1,1),(1,.46,.05,1)
     scale = ctx.preferences.system.ui_scale
+    previous_width = gpu.state.line_width_get()
     try:
+        if ctx.area.type == 'IMAGE_EDITOR':
+            if sketching(n) and _draft.get('blank') and isinstance(z, Vector):
+                viewers = [v for v in n.id_data.nodes if v.bl_idname == 'CompositorNodeViewer']
+                if (len(viewers) == 1 and viewers[0].inputs[0].is_linked and
+                        viewers[0].inputs[0].links[0].from_node == n):
+                    w,h = ctx.space_data.image.size
+                    a,b = center.x-z.x*w/2,center.y-z.y*h/2
+                    x,y = center.x+z.x*w/2,center.y+z.y*h/2
+                    plot('TRIS',[(a,b,0),(x,b,0),(x,y,0),(a,b,0),(x,y,0),(a,y,0)],(.25,.25,.25,1))
+                    plot('LINE_STRIP',[(a,b,0),(x,b,0),(x,y,0),(a,y,0),(a,b,0)],(.48,.48,.48,1))
+            import blf
+            msg = ('单击落点   拖出切线   点首点闭合   Enter 完成   Esc 取消' if sketching(n) else
+                   '拖动顶点或手柄   Alt 单击加点   Alt 拖顶点拉出切线   K 打帧')
+            if ctx.region.width < 430*scale:
+                msg = 'Enter 完成 · Esc 取消' if sketching(n) else 'Alt 加点 · K 打帧'
+            blf.size(0,round(13*scale))
+            blf.position(0,18*scale,22*scale,0)
+            blf.color(0,1,1,1,1)
+            blf.enable(0,blf.SHADOW)
+            blf.shadow(0,5,0,0,0,1)
+            blf.draw(0,msg)
+            blf.disable(0,blf.SHADOW)
         gpu.state.line_width_set(3*scale)
         plot('LINE_STRIP',line,dark)
         gpu.state.line_width_set(1.5*scale)
@@ -360,11 +641,13 @@ def draw():
         points = [project(p[1]) for p in data]
         squares(points,11,dark)
         squares(points,7,(1,1,1,1))
+        if points and sketching(n):
+            squares([points[0]],12,(.19,1,.48,1))
         if idx>=0:
             squares([points[idx]],13,dark)
             squares([points[idx]],10,gold)
     finally:
-        gpu.state.line_width_set(1)
+        gpu.state.line_width_set(previous_width)
 
 
 def panel(layout,ctx,n):
@@ -374,14 +657,29 @@ def panel(layout,ctx,n):
     box = layout.box()
     def button(row,mode,label,icon='NONE',down=False):
         row.operator('node.mg_action',text=label,icon=icon,depress=down).action=mode
+    image = ctx.area.type == 'IMAGE_EDITOR'
+    if sketching(n):
+        box.label(text='钢笔草稿 · %d 个点' % len(_draft['points']),icon='GREASEPENCIL')
+        box.label(text='拖出切线，点首点闭合')
+        row = box.row(align=True)
+        button(row,'POP','撤回一点','BACK')
+        button(row,'ABORT','取消','X')
+        row = box.row(align=True)
+        button(row,'FINISH','完成开放路径','CHECKMARK')
+        button(row,'CLOSE','闭合')
+        return
+    if not image:
+        attached = ctx.space_data.as_pointer() in _canvases.values()
+        button(box,'CANVAS','适配画布' if attached else '打开独立画布','IMAGE_DATA')
+    button(box,'SKETCH','另画路径','GREASEPENCIL')
     row = box.row(align=True)
     button(row,'PEN','钢笔','GREASEPENCIL',editing(n))
     button(row,'FOCUS','选中物体','RESTRICT_SELECT_OFF')
     if editing(n):
-        if not (ctx.space_data.show_backdrop and ctx.space_data.show_gizmo and ctx.space_data.show_gizmo_active_node):
-            box.label(text='请打开背景图和活动节点操控器',icon='INFO')
-        box.label(text='Alt + 左键加点 · 拖出切线')
-        box.label(text='K 记录形状 · Esc 取消拖动')
+        box.label(text='Alt + 左键加点 · 拖点拉切线')
+        box.label(text='K 打帧 · Delete 删除顶点' if image else 'K 打帧 · 下方按钮删除顶点')
+    if image:
+        button(box,'DETACH','退出画布编辑','X')
     row = box.row(align=True)
     button(row,'PREV','','TRIA_LEFT')
     row.label(text=('顶点 %d / %d'%(i+1,len(s.bezier_points))) if i>=0 else '请选择顶点')
@@ -390,7 +688,9 @@ def panel(layout,ctx,n):
     row.enabled = i>=0
     button(row,'CORNER','尖角')
     button(row,'SMOOTH','平滑')
-    button(row,'DELETE','删除顶点','X')
+    delete = box.row()
+    delete.enabled = i>=0 and len(s.bezier_points) > (3 if s.use_cyclic_u else 2)
+    button(delete,'DELETE','删除顶点','X')
     button(box,'CLOSE','打开路径' if s.use_cyclic_u else '闭合路径','CURVE_BEZCURVE')
     box.separator()
     if not K.supported():
@@ -412,33 +712,100 @@ def panel(layout,ctx,n):
         button(row,'AFTER','下一帧形状','NEXT_KEYFRAME')
 
 
+class IMAGE_PT_mg_pen(bpy.types.Panel):
+    bl_space_type = 'IMAGE_EDITOR'
+    bl_region_type = 'UI'
+    bl_label = '钢笔工具'
+    bl_category = '运动图形'
+
+    @classmethod
+    def poll(cls, ctx):
+        return binding(ctx.space_data) is not None
+
+    def draw(self, ctx):
+        panel(self.layout, ctx, binding(ctx.space_data))
+
+
+def header(self, ctx):
+    n = binding(ctx.space_data)
+    if not n:
+        if (ctx.area.type=='NODE_EDITOR' and ctx.space_data.tree_type=='CompositorNodeTree'
+                and ctx.space_data.edit_tree and ctx.space_data.edit_tree.is_editable
+                and bpy.qcycles_nodes.is_trusted()):
+            op = self.layout.operator("node.motion_shape", text="新建钢笔路径", icon='GREASEPENCIL')
+            op.kind, op.sketch = 'path', True
+        return
+    row = self.layout.row(align=True)
+    if ctx.area.type == 'NODE_EDITOR':
+        if sketching(n):
+            row.operator('node.mg_action',text='返回钢笔画布',icon='GREASEPENCIL').action='CANVAS'
+        else:
+            row.operator('node.mg_action',text='钢笔画布',icon='GREASEPENCIL').action='CANVAS'
+    elif sketching(n):
+        for act,label in [('POP','撤回一点'),('FINISH','完成'),('CLOSE','闭合'),('ABORT','取消')]:
+            row.operator('node.mg_action',text=label).action=act
+    else:
+        row.operator('node.mg_action',text='钢笔',icon='GREASEPENCIL',depress=editing(n)).action='PEN'
+        row.operator('node.mg_action',text='另画路径').action='SKETCH'
+        row.operator('node.mg_action',text='打帧',icon='KEY_HLT').action='KEY'
+
+
+@bpy.app.handlers.persistent
+def clear_state(*_):
+    _draft.clear()
+    _drag.clear()
+    _seen.clear()
+
+
+@bpy.app.handlers.persistent
+def reset_file(*_):
+    clear_state()
+    _canvases.clear()
+
+
 def register():
-    global _draw
     if bpy.app.background:
         return
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
-        km = kc.keymaps.new(name='Node Editor',space_type='NODE_EDITOR')
-        item = km.keymap_items.new('node.mg_action','K','PRESS',head=True)
-        item.properties.action = 'KEY'
-        _maps.append((km,item))
-        for alt in (True,False):
-            item = km.keymap_items.new('node.mg_pen','LEFTMOUSE','PRESS',alt=alt,head=True)
-            item.properties.add = alt
-            _maps.append((km,item))
-    _draw = bpy.types.SpaceNodeEditor.draw_handler_add(draw,(), 'WINDOW','POST_PIXEL')
+        for name,space in [('Node Editor','NODE_EDITOR'),('Image Generic','IMAGE_EDITOR'),('Image Editor Tool: Sample','IMAGE_EDITOR')]:
+            km = kc.keymaps.new(name=name,space_type=space,tool=name.startswith('Image Editor Tool'))
+            shortcuts = [('K','KEY'), ('RET','FINISH'), ('NUMPAD_ENTER','FINISH'),
+                         ('ESC','ABORT'), ('BACK_SPACE','POP')]
+            if space == 'IMAGE_EDITOR':
+                shortcuts.append(('DEL','DELETE'))
+            for key,action in shortcuts:
+                item = km.keymap_items.new('node.mg_action',key,'PRESS',head=True)
+                item.properties.action = action
+                _maps.append((km,item))
+            for alt in (True,False):
+                item = km.keymap_items.new('node.mg_pen','LEFTMOUSE','PRESS',alt=alt,head=True)
+                item.properties.add = alt
+                _maps.append((km,item))
+    for cls in (bpy.types.SpaceNodeEditor, bpy.types.SpaceImageEditor):
+        _draw.append((cls,cls.draw_handler_add(draw,(), 'WINDOW','POST_PIXEL')))
+    for cls in (bpy.types.NODE_HT_header, bpy.types.IMAGE_HT_header):
+        cls.prepend(header)
+    bpy.app.handlers.load_pre.append(reset_file)
+    bpy.app.handlers.undo_pre.append(clear_state)
+    bpy.app.handlers.redo_pre.append(clear_state)
     bpy.app.timers.register(sync,persistent=True)
 
 
 def unregister():
-    global _draw
     if bpy.app.timers.is_registered(sync):
         bpy.app.timers.unregister(sync)
-    if _draw is not None:
-        bpy.types.SpaceNodeEditor.draw_handler_remove(_draw,'WINDOW')
-        _draw = None
+    for cls, handle in _draw:
+        cls.draw_handler_remove(handle,'WINDOW')
+    _draw.clear()
+    if not bpy.app.background:
+        for cls in (bpy.types.NODE_HT_header, bpy.types.IMAGE_HT_header):
+            cls.remove(header)
+    for handlers, fn in ((bpy.app.handlers.load_pre, reset_file), (bpy.app.handlers.undo_pre, clear_state),
+                         (bpy.app.handlers.redo_pre, clear_state)):
+        if fn in handlers:
+            handlers.remove(fn)
     for km,item in _maps:
         km.keymap_items.remove(item)
     _maps.clear()
-    _seen.clear()
-    _drag.clear()
+    reset_file()
