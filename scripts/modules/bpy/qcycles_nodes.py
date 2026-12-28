@@ -14,7 +14,7 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
-                      "curve_shape_keys_v1"})
+                      "curve_shape_keys_v1", "socket_ui_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _TEMPLATES = {
@@ -71,15 +71,15 @@ def _unique(pairs):
 def _invalidate():
     import bpy
     for tree in bpy.data.node_groups:
-        if tree.bl_idname in {"GeometryNodeTree", "CompositorNodeTree"} and any(
-                n.bl_idname in {"GeometryNodeQXExternal", "CompositorNodeQXExternal"} for n in tree.nodes):
-            # Revalidate saved private links when a package disappears or returns.
-            for node in tree.nodes:
-                if node.bl_idname == "GeometryNodeQXExternal" and any(
-                        socket.type == "BUNDLE" for socket in (*node.inputs, *node.outputs)):
-                    node.socket_value_update(bpy.context)
-                    break
-            tree.update_tag()
+        if tree.bl_idname not in {"GeometryNodeTree", "CompositorNodeTree"}:
+            continue
+        for node in tree.nodes:
+            if node.bl_idname in {"GeometryNodeQXExternal", "CompositorNodeQXExternal"}:
+                # One tree-wide refresh picks up registered UI hints and private links,
+                # including files opened before their extension was enabled.
+                node.socket_value_update(bpy.context)
+                tree.update_tag()
+                break
 
 
 def _schedule_update():
@@ -155,7 +155,38 @@ SOCKET_SCHEMA = {
 }
 
 
-def _schema(node):
+_SOCKET_UNITS = {
+    "NodeSocketFloat": {"NONE", "FACTOR", "PERCENTAGE", "PIXEL", "ANGLE", "DISTANCE", "TIME",
+                        "TIME_ABSOLUTE", "MASS", "FREQUENCY", "WAVELENGTH", "COLOR_TEMPERATURE"},
+    "NodeSocketVector": {"NONE", "FACTOR", "PERCENTAGE", "PIXEL", "TRANSLATION", "XYZ",
+                         "EULER", "VELOCITY", "ACCELERATION"},
+}
+
+
+def _socket_ui(port, index):
+    """Registration-only display hints. Keep the saved structural signature byte-identical."""
+    import math
+    import struct
+    typ = port["type"]
+    unit = port.get("subtype", "NONE")
+    _check(isinstance(unit, str) and unit in _SOCKET_UNITS.get(typ, ()), "invalid socket subtype")
+    bounds = []
+    for key, fallback in (("soft_min", 0), ("soft_max", 1 if unit == "FACTOR" else 100)):
+        if key not in port and unit not in {"FACTOR", "PERCENTAGE"}:
+            bounds.append(None)
+            continue
+        v = port.get(key, fallback)
+        _check(type(v) in {float, int} and abs(v) <= 3.40282346e38 and math.isfinite(v),
+               "invalid soft bound")
+        bounds.append(struct.unpack("f", struct.pack("f", v))[0])
+    lo, hi = bounds
+    limit = float.fromhex("0x1.fffffep+127")
+    _check((lo if lo is not None else -limit) < (hi if hi is not None else limit),
+           "empty soft range")
+    return f"u {index} {unit} " + " ".join("-" if v is None else format(v, ".9g") for v in bounds)
+
+
+def _schema(node, *, registration=False):
     import math
     s = node["schema"]
     _check(isinstance(s, dict) and set(s) == {"version", "tree", "inputs", "outputs"}
@@ -164,6 +195,7 @@ def _schema(node):
     _check(isinstance(tree, str) and tree in SOCKET_SCHEMA, "UNSUPPORTED_TREE")
     comp = tree == "CompositorNodeTree"
     lines = ["1C" if comp else "1G"]
+    ui = []
     inputs, seen, bypass = {}, set(), set()
     for side in ("inputs", "outputs"):
         output = side == "outputs"
@@ -173,13 +205,16 @@ def _schema(node):
             private = isinstance(port, dict) and port.get("type") == "NodeSocketBundle"
             if private:
                 required |= {"private_type", "version"}
+            optional = {"from", "mute"} if output else {"default", "soft_min", "soft_max", "subtype"}
             _check(isinstance(port, dict) and required <= port.keys()
-                   and port.keys() <= required | ({"from", "mute"} if output else {"default"}), "port fields")
+                   and port.keys() <= required | optional, "port fields")
             ident, name, typ, shape = (port[k] for k in ("id", "name", "type", "structure"))
             _check(_identifier(ident) and ident not in seen and _label(name), "port ID or name")
             seen.add(ident)
             _check(isinstance(typ, str) and shape in SOCKET_SCHEMA[tree].get(typ, ())
                    and not (output and shape == "FIELD"), "UNSUPPORTED_SOCKET or structure")
+            if port.keys() & {"soft_min", "soft_max", "subtype"}:
+                ui.append(_socket_ui(port, len(inputs)))
             if private:
                 _check(_identifier(port["private_type"]) and type(port["version"]) is int
                        and 1 <= port["version"] <= 0xffffffff and "default" not in port,
@@ -220,6 +255,8 @@ def _schema(node):
         fixed = {p["id"] for p in s["inputs"] if p["type"] == "NodeSocketFloat" and p["structure"] == "SINGLE"}
         _check(all(map(_identifier, (image, x, y))) and inputs.get(image) == "NodeSocketColor"
                and x != y and {x, y} <= fixed, "invalid translate binding")
+        _check(all(p.get("subtype", "NONE") in {"NONE", "PIXEL"} for p in s["inputs"]
+                   if p["id"] in {x, y}), "translate requires pixel units")
         lines[0] += f" {image} {x} {y}"
     if "preview" in node:
         mode = node["preview"]
@@ -229,6 +266,8 @@ def _schema(node):
                and len(s["outputs"]) == 1 and s["outputs"][0]["type"] == "NodeSocketGeometry",
                "UNSUPPORTED_PREVIEW")
         lines[0] = "1T" if mode == "triangles" else "1P"
+    if registration:
+        lines.extend(ui)
     return tree, "\n".join(lines) + "\n"
 
 
@@ -368,7 +407,7 @@ def register_node_module(owner, filename):
         _check(isinstance(path, list) and len(path) <= 4 and all(map(_label, path)), "relative submenu")
         code = ""
         if layout == "schema":
-            node["tree"], code = _schema(node)
+            node["tree"], code = _schema(node, registration=True)
             kind = 9 if node["tree"] == "CompositorNodeTree" else 8
         else:
             _check("preview" not in node and node["template"] in _TEMPLATES, "node template")

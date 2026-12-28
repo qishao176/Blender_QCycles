@@ -254,7 +254,14 @@ struct Child {
 struct InputSlot {};
 #endif
 
+struct SocketUI {
+  PropertySubType subtype = PROP_NONE;
+  float min = -FLT_MAX, max = FLT_MAX;
+};
+
 struct Package {
+  /* Indexed by effect ID and input position. Never sent to a Worker or read from a file. */
+  std::map<std::string, std::map<size_t, SocketUI>> socket_ui;
   std::string key, exe, dependency;
   std::vector<Effect> effects;
   int timeout, max_children;
@@ -474,6 +481,71 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
   return !pending && !inputs.empty() && outputs && (!field || mesh);
 }
 
+/* UI records follow the complete structural schema only during registration.
+ * Strip them before comparing with a saved node, including nodes created by older hosts. */
+static bool parse_registered_schema(Effect &effect, Package &package)
+{
+  const size_t split = effect.schema.find("\nu ");
+  std::string hints;
+  if (split != std::string::npos) {
+    hints = effect.schema.substr(split + 1);
+    effect.schema.resize(split + 1);
+  }
+  if (!parse_schema(effect.schema, effect.compositor, effect.ports)) {
+    return false;
+  }
+  static const std::map<std::string, PropertySubType> common = {
+      {"NONE", PROP_NONE}, {"FACTOR", PROP_FACTOR}, {"PERCENTAGE", PROP_PERCENTAGE},
+      {"PIXEL", PROP_PIXEL}};
+  static const std::map<std::string, PropertySubType> scalar = {
+      {"ANGLE", PROP_ANGLE}, {"DISTANCE", PROP_DISTANCE}, {"TIME", PROP_TIME},
+      {"TIME_ABSOLUTE", PROP_TIME_ABSOLUTE}, {"MASS", PROP_MASS}, {"FREQUENCY", PROP_FREQUENCY},
+      {"WAVELENGTH", PROP_WAVELENGTH}, {"COLOR_TEMPERATURE", PROP_COLOR_TEMPERATURE}};
+  static const std::map<std::string, PropertySubType> vector = {
+      {"TRANSLATION", PROP_TRANSLATION}, {"XYZ", PROP_XYZ}, {"EULER", PROP_EULER},
+      {"VELOCITY", PROP_VELOCITY}, {"ACCELERATION", PROP_ACCELERATION}};
+  const auto bound = [](const std::string &token, float &value) {
+    if (token == "-") {
+      return true;
+    }
+    const char *end = token.data() + token.size();
+    const auto parsed = std::from_chars(token.data(), end, value);
+    return parsed.ec == std::errc() && parsed.ptr == end && std::isfinite(value);
+  };
+  std::istringstream lines(hints);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::istringstream row(line);
+    row.imbue(std::locale::classic());
+    std::string tag, unit, lo, hi;
+    size_t index;
+    SocketUI ui;
+    if (!(row >> tag >> index >> unit >> lo >> hi) || !row.eof() || tag != "u" ||
+        index >= effect.ports.size() || !bound(lo, ui.min) || !bound(hi, ui.max) ||
+        ui.min >= ui.max)
+    {
+      return false;
+    }
+    const Port &port = effect.ports[index];
+    if (port.output || (port.type != Scalar && port.type != Vec3)) {
+      return false;
+    }
+    const auto &units = common.contains(unit) ? common : (port.type == Scalar ? scalar : vector);
+    const auto it = units.find(unit);
+    if (it == units.end()) {
+      return false;
+    }
+    ui.subtype = it->second;
+    if (port.gizmo && ui.subtype != PROP_NONE && ui.subtype != PROP_PIXEL) {
+      return false;
+    }
+    if (!package.socket_ui[effect.id].emplace(index, ui).second) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool compositor)
 {
   if (!node || !(node->custom2 & 1)) {
@@ -501,8 +573,32 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
   b.use_custom_socket_order();
   b.allow_any_socket_order();
   b.add_default_layout();
-  for (const Port &p : ports) {
+  const std::map<size_t, SocketUI> *hints = nullptr;
+  if (use_registered) {
+    const auto it = package->socket_ui.find(effect->id);
+    if (it != package->socket_ui.end()) {
+      hints = &it->second;
+    }
+  }
+  for (size_t i = 0; i < ports.size(); i++) {
+    const Port &p = ports[i];
     const UString name(p.name), id(p.id);
+    const auto apply_ui = [&](auto &input) {
+      if (!hints) {
+        return;
+      }
+      const auto it = hints->find(i);
+      if (it == hints->end()) {
+        return;
+      }
+      const SocketUI &ui = it->second;
+      if (ui.subtype != PROP_NONE) {
+        input.subtype(ui.subtype);
+      }
+      if (ui.min != -FLT_MAX || ui.max != FLT_MAX) {
+        input.min(ui.min).max(ui.max);
+      }
+    };
     BaseSocketDeclarationBuilder *socket = nullptr;
     switch (p.type) {
       case Scalar:
@@ -514,12 +610,19 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
           if (p.gizmo) {
             input.subtype(PROP_PIXEL).min(-10000.0f).max(10000.0f);
           }
+          apply_ui(input);
           socket = &input;
         }
         break;
       case Vec3:
-        socket = p.output ? &b.add_output<decl::Vector>(name, id) :
-                            &b.add_input<decl::Vector>(name, id).default_value(float3(p.value));
+        if (p.output) {
+          socket = &b.add_output<decl::Vector>(name, id);
+        }
+        else {
+          auto &input = b.add_input<decl::Vector>(name, id).default_value(float3(p.value));
+          apply_ui(input);
+          socket = &input;
+        }
         break;
       case RGBA:
         socket = p.output ? &b.add_output<decl::Color>(name, id) :
@@ -599,8 +702,9 @@ bool install(std::string key,
   {
     return false;
   }
+  auto p = std::make_shared<Package>();
   for (Effect &effect : effects) {
-    if (!effect.schema.empty() && !parse_schema(effect.schema, effect.compositor, effect.ports)) {
+    if (!effect.schema.empty() && !parse_registered_schema(effect, *p)) {
       return false;
     }
     effect.triangles = effect.schema.starts_with("1T\n");
@@ -637,7 +741,6 @@ bool install(std::string key,
       return false;
     }
   }
-  auto p = std::make_shared<Package>();
   p->key = key;
   p->exe = std::move(executable);
   p->dependency = std::move(dependency);

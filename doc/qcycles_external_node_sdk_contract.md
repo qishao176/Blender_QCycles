@@ -95,6 +95,21 @@
 - 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何用原生连线和 pin_gizmo，见开发指引。Worker 只接收参数值。
 - `qx_schema` 是宿主保存的声明快照，脚本不应改写。匹配时核对精确包版本、效果、快照、实际 ID、顺序和类型。缺包时只重建原生端口。更新不自动迁移动画索引或链接，不能把旧 ID 改作新用途。
 
+### 数值输入界面
+
+使用下列可选字段前检查 `"socket_ui_v1" in bpy.qcycles_nodes.FEATURES`。这些字段只用于上表的 Float 与 Vector 输入，覆盖几何 SINGLE、FIELD 和合成 SINGLE、DYNAMIC。输出、颜色、几何体、Bundle 及固定模板不接受这些字段。
+
+| 字段 | 语义 |
+| --- | --- |
+| `soft_min`、`soft_max` | 原生拖动下限、上限。可以只给一侧。显式边界必须是有限的 float32 可表示数值，禁止布尔值。换算到 float32 后有效下限须小于上限。向量共用一组范围 |
+| `subtype` | 可选的原生显示子类型，大小写敏感。两类均可用 `NONE`、`FACTOR`、`PERCENTAGE`、`PIXEL`。合成平移操控器的两个坐标只可用 NONE 或 PIXEL，均按像素显示 |
+| Float 专用子类型 | `ANGLE`、`DISTANCE`、`TIME`、`TIME_ABSOLUTE`、`MASS`、`FREQUENCY`、`WAVELENGTH`、`COLOR_TEMPERATURE` |
+| Vector 专用子类型 | `XYZ`、`TRANSLATION`、`EULER`、`VELOCITY`、`ACCELERATION` |
+
+FACTOR 缺省范围为 0 到 1，PERCENTAGE 为 0 到 100。普通输入缺省沿用原生范围。平移操控器无显式边界时保留 ±10000 像素。显式指定单侧时，另一侧沿用子类型缺省值或浮点极限。范围按存储单位填写，角度与欧拉角用弧度。百分数 50 在线上仍是 50。
+
+软范围只影响交互。默认值、手输、关键帧、驱动、连接的字段或图像不会被 SDK 钳制。算法仍需校验自己的合法域。界面提示只随包注册，不进入 `qx_schema` 或 Worker 协议。缺包时回到基础插槽，恢复同一结构的包后重新应用提示。调整提示不能改变存储单位或使旧工程数值改义。
+
 ### 二维曲线快照
 
 合成 schema 声明 `"gizmo":{"type":"curve_2d"}`，要求能力 `curve_2d_v1`。注册时绑定原生 Curve ID 及可选的宿主操控器，保存的声明首行为 `1B`。用 `node.curve` 引用数据块，`node.show_curve_gizmo` 决定显示。开关默认关闭，与求值和传输无关。不能在同一声明里另加 translate。ID 和连线按 Blender 规则计数、撤销与保存，缺包保留引用。普通合成节点不会收到额外数据。
