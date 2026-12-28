@@ -324,7 +324,7 @@ class NODE_PT_motion_shapes(bpy.types.Panel):
             box.label(text="仅影响共享物体，不影响合成遮罩")
 
 
-classes = (pen.IMAGE_PT_mg_pen, pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
+classes = (pen.IMAGE_PT_mg_pen, pen.NODE_OT_mg_hint, pen.NODE_OT_mg_action, pen.NODE_OT_mg_pen, NODE_OT_motion_shape, NODE_OT_motion_paint, NODE_OT_motion_object, NODE_OT_motion_vector_curve,
            NODE_MT_motion_shape_primitives, NODE_PT_motion_shapes)
 
 

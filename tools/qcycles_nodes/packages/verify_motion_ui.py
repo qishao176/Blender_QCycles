@@ -169,6 +169,14 @@ def steps():
         yield from click(x, y, dx)
         report('draft', len(pen._draft.get('points', [])))
     assert len(pen._draft['points']) == 3
+    assert len(pen._draft['history']) == 3
+    saved = [[v.copy() for v in point] for point in pen._draft['points']]
+    draft_mid = pen.path_at(saved[0], saved[1], 0.5)
+    yield from click(draft_mid.x, draft_mid.y, alt=True)
+    assert len(pen._draft['points']) == 4 and pen._draft['history'][-1][0] == 1
+    yield from key('BACK_SPACE')
+    assert pen._draft['points'] == saved
+    report('PASS draft split and handle restore')
     yield from click(-40, -15)
     assert not pen._draft
     assert len(k.pose(node().curve)) == 3 and node().curve.splines[0].use_cyclic_u
@@ -213,9 +221,40 @@ def steps():
     (hx, hy) = k.pose(node().curve)[0][2].xy
     yield from click(hx, hy, 28, 12)
     assert k.pose(node().curve)[0][2].x > hx + 1
+
+    def alt_key(value):
+        ev('LEFT_ALT', value, pos(0, 0), alt=value == 'PRESS')
+        yield 0.3
+        report('modifier', value, pen._alt_windows)
+        assert (win.as_pointer() in pen._alt_windows) == (value == 'PRESS')
+    yield from alt_key('PRESS')
+    orig = k.pose(node().curve)
+    mid = pen.path_at(orig[0], orig[1], 0.5)
+    yield from click(mid.x, mid.y, alt=True)
+    split = k.pose(node().curve)
+    assert len(split) == 3 and k.selected(node().curve) == 1
+    param = (split[0][2] - orig[0][1]).length / (orig[0][2] - orig[0][1]).length
+    assert 0.45 < param < 0.55
+    error = 0
+    for i in range(101):
+        u = i / 100
+        q = pen.path_at(split[0], split[1], u / param) if u <= param else pen.path_at(split[1], split[2], (u - param) / (1 - param))
+        error = max(error, (q - pen.path_at(*orig, u)).length)
+    report('split error', error)
+    assert error < 0.001
     yield from click(25, 0, alt=True)
-    assert len(k.pose(node().curve)) == 3
+    assert len(k.pose(node().curve)) == 4 and k.selected(node().curve) == 3
+    yield from click(30, -18, 24, 16, alt=True)
+    points = k.pose(node().curve)
+    assert len(points) == 5 and (points[4][2] - points[4][1]).length > 3
+    assert (points[4][2] + points[4][0] - points[4][1] * 2).length < 0.001
+    yield from alt_key('RELEASE')
+    yield from click(25, 0)
+    assert k.selected(node().curve) == 3
+    yield from key('DEL')
+    assert len(k.pose(node().curve)) == 4 and node().get('qx_effect') == 'path'
     assert ctx.view_layer.objects.active.data == node().curve
+    report('PASS alt split, append, drag, selection delete')
     act('DETACH')
     yield 0.3
     with ctx.temp_override(area=area, region=reg):

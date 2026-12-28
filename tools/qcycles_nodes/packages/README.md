@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | [NeDO+](win64/qx_nedo_plus.zip) · [示例](win64/qx_nedo_plus.blend) | 0.4.1 | 布料、碰撞、风场、抓取、撕裂预览。需要自行准备下述 CUDA 运行环境和权重 | [nedo](src/nedo) |
 | [SPH](win64/qx_sph.zip) · [示例](win64/qx_sph.blend) | 0.1.1 | CPU 粒子流体。几何节点添加菜单中使用单步流体或起始帧回放节点组。需 MSVC、OpenMP 运行库 | [sph](src/sph) |
-| [Motion Shapes](win64/qx_motion_shapes.zip) · [示例](win64/qx_motion_shapes.blend) | 0.3.0 | 合成器矢量图形、钢笔、曲线形态键。Alt 加左键插点，K 记录形态 | [motion](src/motion) |
+| [Motion Shapes](win64/qx_motion_shapes.zip) · [示例](win64/qx_motion_shapes.blend) | 0.3.1 | 合成器矢量图形、钢笔、曲线形态键。Alt 加左键插点，K 记录形态 | [motion](src/motion) |
 | [OFX Library](win64/qx_ofx_library.zip) · [示例](win64/qx_ofx_library.blend) | 2.0.2 | 适配当前分支的标准版，协议包键 2.0.0。344 个预设条目需匹配的本地 OFX 插件 | [library](src/ofx/library) |
 | [Spatial Controls](win64/qx_controls.zip) · [示例](win64/qx_controls.blend) | 0.1.0 | 原生动态 Gizmo，按活动物体显示，使用唯一整数点 ID。点选圆环展开移动轴 | [controls](../controls) |
 
@@ -21,12 +21,13 @@
 
 ## 钢笔和新建曲线
 
-Motion Shapes 0.3.0 和 OFX Library 2.0.2 需要包含 `curve_defaults_v1` 的宿主。请退出旧版本，启动更新后的 QCycles，再更新两个 ZIP。安装版本与节点协议标识分别管理，检查记录里的 0.2.0 和 2.0.0 是协议版本。
+Motion Shapes 0.3.1 和 OFX Library 2.0.2 需要包含 `curve_defaults_v1` 的宿主。请退出旧版本，启动更新后的 QCycles，再更新两个 ZIP。安装版本与节点协议标识分别管理，检查记录里的 0.2.0 和 2.0.0 是协议版本。
 
 - 在合成器添加曲线节点时自动分配独立数据。选取框下的 **＋ 新建** 随时可以按预设重新创建并绑定，旧曲线不会被改写。原生采样曲线引用物体，曲线位置引用 NURBS 数据，运动图形使用二维贝塞尔，OFX 根据当前通道建立折线。共享已有曲线的入口保留共享关系。
 - 在可编辑的合成树里，未选中运动图形节点时点标题栏的 **新建钢笔路径**。选中形状后点 **钢笔画布** 编辑现有曲线，在画布标题栏点 **另画路径** 开始草稿。可复用已有的查看器图像。若已有查看器连接了其他结果，请按需手动接线，工具会保留原来的连线。
 - 在独立画布上单击落点，按住拖动拉出切线，点绿色首点闭合，Enter 完成开放路径，Backspace 撤回一点，Esc 放弃草稿。草稿只在本次编辑中保留，先完成再保存。另画路径完成后绑定一条新曲线，旧曲线的动画不迁移。
-- 编辑时拖动顶点或手柄，Alt 单击空处加点，Alt 拖顶点拉出切线，Alt 拖手柄单独调整一侧。Delete 在独立画布删除选中点，K 记录形态键。按 N 打开运动图形面板，也可在这里删除顶点或退出画布编辑。原合成背板上的节点控件依然会优先接收点击。
+- 按住 Alt 查看左下角操作提示。Alt 单击空处加点，按住左键拖动同时拉出手柄。Alt 单击曲线在曲线上插点，保持轮廓。草稿里也可这样插点，Backspace 会连同相邻手柄一起恢复。
+- 完成后左键选顶点，按 Delete 删点。开放路径至少保留两个点，闭合曲线至少三个。拖动顶点移动它，Alt 拖顶点拉出切线，Alt 拖手柄单独调整一侧。K 记录形态键，N 打开运动图形面板。原合成背板上请先点中控制点，未进入钢笔编辑时 Delete 仍是 Blender 的删除节点快捷键。节点遮挡控制点时请使用独立画布。
 
 ## OFX 使用方法
 

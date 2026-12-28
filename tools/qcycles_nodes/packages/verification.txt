@@ -1,7 +1,7 @@
 Windows x64 / QCycles 5.3.1 / SDK 1.20
 Install + register + create nodes + open examples / SHA-256
 PASS qx_controls.zip qx_controls@0.1.0 1 ee46b8938b3c0db06506fb848b01d4448c4ab93960499dbefcee144ccec2a404
-PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 7 de27df22a71e211a45872a9b50cb4c02d849e3940f185364a121a9d165d02de8
+PASS qx_motion_shapes.zip qx_motion_shapes@0.2.0 7 5aae43038fdd55321ec6a0af1db429dae74dac7273ffa7b5ec1412ca053344dc
 PASS qx_nedo_plus.zip qx_nedo_plus@0.4.0 1 f30c8576208d38fbecad3f92a695c034b5a75100bba3670468229baf65eee8d3
 PASS qx_ofx_library.zip qx_ofx_library@2.0.0 344 73227d508bb67d9bb785c9ae5cf724bafad64a51d4f9b91e9e8b1a09350b7fc8
 PASS qx_sph.zip qx_sph@0.1.0 2 a50503ffa627718747071069179849866232bcbf833b11b35174beb80a7ee58a
@@ -12,4 +12,4 @@ PASS example qx_nedo_plus.blend 84317dfebfd73b84fdb597b37be833ecd8e46d3e760708de
 PASS example qx_ofx_library.blend fc066c71af654a69b1f2cf8c453611b67093226f8edcebe261e3b220968ddef2
 PASS example qx_sph.blend 8c8fc55a22f3c517537132260189276ba8ed0d860d72d4079d54d6a64f0e4740
 PASS registration 5 packages 355 nodes
-PASS verify_motion_ui.py: native defaults and New, pen canvas, handles, keys, undo/redo, image isolation
+PASS verify_motion_ui.py: native defaults and New, pen canvas, Alt hints, draft split and restore, Bezier subdivision, handles, keys, point deletion, undo/redo, image isolation
