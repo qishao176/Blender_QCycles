@@ -38,7 +38,7 @@ static void node_declare(NodeDeclarationBuilder &b)
 
 static void draw(ui::Layout &layout, bContext *C, PointerRNA *ptr)
 {
-  template_id(&layout, C, ptr, "curve", nullptr, nullptr, nullptr);
+  template_id(&layout, C, ptr, "curve", "node.new_bezier_path", nullptr, nullptr);
 }
 
 /* Use the same parameter interval and wrapping as BKE_nurb_makeCurve. Evaluate only
