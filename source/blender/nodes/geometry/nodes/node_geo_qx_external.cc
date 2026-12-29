@@ -6,13 +6,16 @@
 #include "BKE_anonymous_attribute_id.hh"
 #include "BKE_attribute.hh"
 #include "BKE_compute_contexts.hh"
+#include "BKE_curves.hh"
 #include "BKE_deform.hh"
 #include "BKE_global.hh"
+#include "BKE_instances.hh"
 #include "BKE_mesh.hh"
 #include "BKE_pointcloud.hh"
 #include "DNA_pointcloud_types.h"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
+#include "BLI_map.hh"
 #include "BLT_translation.hh"
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
@@ -250,6 +253,75 @@ static bool extract_parameter(GeoNodeExecParams &params, const qx::Port &p, void
   return p.type != qx_wire::MenuIndex || p.valid_menu(value);
 }
 
+static bke::AttrDomain attribute_domain(const uint32_t domain)
+{
+  using namespace qx_wire;
+  switch (domain) {
+    case PointData:
+      return bke::AttrDomain::Point;
+    case EdgeData:
+      return bke::AttrDomain::Edge;
+    case FaceData:
+      return bke::AttrDomain::Face;
+    case CornerData:
+      return bke::AttrDomain::Corner;
+    case CurveData:
+      return bke::AttrDomain::Curve;
+    case InstanceData:
+      return bke::AttrDomain::Instance;
+  }
+  BLI_assert_unreachable();
+  return bke::AttrDomain::Point;
+}
+
+/* Only reference table indices cross the process boundary. Copy the references
+ * actually used, keeping object and collection identity and native ownership. */
+template<typename Cancelled>
+static std::string build_instances(const uint32_t count,
+                                   const float *data,
+                                   const GeometrySet &source,
+                                   const bool indexed,
+                                   const Cancelled &cancelled,
+                                   GeometrySet &candidate)
+{
+  const bke::Instances *original = indexed ? source.get_instances() : nullptr;
+  const int references = indexed ? (original ? original->references_num() : 0) :
+                                   int(!source.is_empty());
+  const int *handles = reinterpret_cast<const int *>(data + size_t(count) * 16);
+  for (uint32_t i = 0; i < count; i++) {
+    if (i % 16384 == 0 && cancelled()) {
+      return "CANCELLED";
+    }
+    if (uint32_t(handles[i]) >= uint32_t(references)) {
+      return "BAD_INSTANCE_REFERENCE";
+    }
+    const float *m = data + size_t(i) * 16;
+    if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) {
+      return "NON_AFFINE_INSTANCE_TRANSFORM";
+    }
+  }
+  auto instances = std::make_unique<bke::Instances>(int(count));
+  if (count) {
+    static_assert(sizeof(float4x4) == 64);
+    memcpy(instances->transforms_for_write().data(), data, size_t(count) * sizeof(float4x4));
+    MutableSpan<int> dst = instances->reference_handles_for_write();
+    Map<int, int> remap;
+    for (uint32_t i = 0; i < count; i++) {
+      if (i % 16384 == 0 && cancelled()) {
+        return "CANCELLED";
+      }
+      dst[i] = remap.lookup_or_add_cb(handles[i], [&]() {
+        bke::InstanceReference ref = indexed ? original->references()[handles[i]] :
+                                               bke::InstanceReference(source);
+        ref.ensure_owns_direct_data();
+        return instances->add_new_reference(std::move(ref));
+      });
+    }
+  }
+  candidate = GeometrySet::from_instances(std::move(instances));
+  return {};
+}
+
 static std::string execute_component(GeoNodeExecParams &params,
                                      const qx::Effect &effect,
                                      const qx::Module &package,
@@ -257,10 +329,6 @@ static std::string execute_component(GeoNodeExecParams &params,
                                      const qx_wire::SimulationSample &sample)
 {
   using namespace qx_wire;
-  constexpr bke::AttrDomain domains[] = {bke::AttrDomain::Point,
-                                         bke::AttrDomain::Edge,
-                                         bke::AttrDomain::Face,
-                                         bke::AttrDomain::Corner};
   qx::Plan plan(effect);
   const auto &ports = effect.ports;
   std::vector<GeometrySet> inputs(ports.size());
@@ -268,10 +336,12 @@ static std::string execute_component(GeoNodeExecParams &params,
   std::vector<std::unique_ptr<char[]>> strings(ports.size());
   const int zero = 0;
   struct Read {
+    size_t plane;
     size_t socket;
     const qx::AttributeColumn *column;
   };
   std::vector<Read> reads;
+  std::vector<std::optional<bke::AttributeAccessor>> attributes(ports.size());
   plan.planes.clear();
   plan.input_bytes = 0;
   uint64_t scratch = 0;
@@ -316,17 +386,37 @@ static std::string execute_component(GeoNodeExecParams &params,
     }
     GeometrySet &input = inputs[i];
     input = params.extract_input<GeometrySet>(id);
-    const Mesh *mesh = input.get_mesh();
-    const PointCloud *points = input.get_pointcloud();
-    if (input.has_instances() || input.has_curves() || input.has_volume() ||
-        input.has_grease_pencil() || (points && mesh) || (p.component == NewMesh && points))
-    {
-      return "EXPECTED_SINGLE_COMPONENT: separate components explicitly";
+    /* Select one top-level component. POINTS also accepts mesh vertices as in
+     * 1.21. Never implicitly realize or traverse nested instances. */
+    const PointCloud *points = p.component == NewPoints ? input.get_pointcloud() : nullptr;
+    const Mesh *mesh = p.component == NewMesh || (p.component == NewPoints && !points) ?
+                           input.get_mesh() :
+                           nullptr;
+    const Curves *curves_id = p.component == NewCurves ? input.get_curves() : nullptr;
+    const bke::Instances *instances = p.component == NewInstances ? input.get_instances() :
+                                                                    nullptr;
+    Span<float3> pos;
+    if (mesh) {
+      pos = mesh->vert_positions();
+      attributes[i] = mesh->attributes();
     }
-    const Span<float3> pos = mesh   ? mesh->vert_positions() :
-                             points ? points->positions() :
-                                      Span<float3>();
-    if (!append(p.id, Positions, PointData, 12, pos.size(), pos.data())) {
+    else if (points) {
+      pos = points->positions();
+      attributes[i] = points->attributes();
+    }
+    else if (curves_id) {
+      pos = curves_id->geometry.wrap().positions();
+      attributes[i] = curves_id->geometry.wrap().attributes();
+    }
+    else if (instances) {
+      attributes[i] = instances->attributes();
+    }
+    else if (!input.is_empty()) {
+      return "MISSING_COMPONENT " + p.id;
+    }
+    if (p.component != NewInstances &&
+        !append(p.id, Positions, PointData, 12, pos.size(), pos.data()))
+    {
       return "BAD_POSITIONS";
     }
     if (p.component == NewMesh) {
@@ -358,15 +448,48 @@ static std::string execute_component(GeoNodeExecParams &params,
         return "BAD_TOPOLOGY";
       }
     }
+    else if (p.component == NewCurves) {
+      const int n = curves_id ? curves_id->geometry.wrap().curves_num() : 0;
+      if (!append(p.id,
+                  CurveStarts,
+                  CurveData,
+                  4,
+                  int64_t(n) + 1,
+                  n ? curves_id->geometry.wrap().offsets().data() : &zero) ||
+          !append(p.id, CurveTypes, CurveData, 4, n, nullptr))
+      {
+        return "BAD_CURVE_LAYOUT";
+      }
+      scratch += uint64_t(n) * 4;
+      reads.push_back({plan.inputs.size() - 1, i, nullptr});
+    }
+    else if (p.component == NewInstances) {
+      const int n = instances ? instances->instances_num() : 0;
+      if (!append(p.id,
+                  InstanceTransforms,
+                  InstanceData,
+                  64,
+                  n,
+                  n ? instances->transforms().data() : nullptr) ||
+          !append(p.id,
+                  ReferenceIndices,
+                  InstanceData,
+                  4,
+                  n,
+                  n ? instances->reference_handles().data() : nullptr))
+      {
+        return "BAD_INSTANCE_LAYOUT";
+      }
+    }
     for (const auto &col : p.columns) {
-      const auto domain = domains[col.domain - PointData];
-      const int count = mesh ? mesh->attributes().domain_size(domain) : int(pos.size());
+      const auto domain = attribute_domain(col.domain);
+      const int count = attributes[i] ? attributes[i]->domain_size(domain) : 0;
       const int stride = col.type == Vec3 ? 12 : 4;
       if (!append(col.name, col.type, col.domain, stride, count, nullptr)) {
         return "BAD_ATTRIBUTE";
       }
       scratch += uint64_t(count) * stride;
-      reads.push_back({i, &col});
+      reads.push_back({plan.inputs.size() - 1, i, &col});
     }
   }
   if (effect.layout.back().type == SimulationInfo &&
@@ -388,29 +511,49 @@ static std::string execute_component(GeoNodeExecParams &params,
   std::vector<std::unique_ptr<float[]>> packed;
   /* Check large attribute and topology passes without polling on every element. */
   constexpr size_t check_interval = 16384;
-  size_t index = 0;
-  for (size_t i = 0; i < plan.inputs.size(); i++) {
-    if (plan.inputs[i]) {
-      continue;
-    }
+  for (const Read &read : reads) {
+    const size_t i = read.plane;
     const SocketPlane &plane = plan.planes[i];
-    if (plane.type == Positions || plane.type == EdgePairs || plane.type == VertexIndices ||
-        plane.type == EdgeIndices)
-    {
-      continue;
-    }
-    if (index >= reads.size())
-      return "BAD_COLUMN_LAYOUT";
-    const auto &read = reads[index++];
     if (!plane.count) {
       continue;
     }
-    const GeometrySet &geo = inputs[read.socket];
-    const auto attrs = geo.has_mesh() ? geo.get_mesh()->attributes() :
-                                        geo.get_pointcloud()->attributes();
+    auto &data = packed.emplace_back(new (std::nothrow) float[plane.count * plane.stride / 4]);
+    if (!data) {
+      return "HOST_CPU_OOM";
+    }
+    plan.inputs[i] = data.get();
+    const Curves *curves_id = inputs[read.socket].get_curves();
+    if (!read.column) {
+      const VArray<int8_t> types = curves_id->geometry.wrap().curve_types();
+      for (int j = 0; j < int(plane.count); j++) {
+        if (j % check_interval == 0 && G.is_break) {
+          return "CANCELLED";
+        }
+        const int value = types[j];
+        memcpy(data.get() + j, &value, 4);
+      }
+      continue;
+    }
+    const auto &attrs = *attributes[read.socket];
     const auto &col = *read.column;
-    const auto domain = domains[col.domain - PointData];
+    const auto domain = attribute_domain(col.domain);
     const auto meta = attrs.lookup_meta_data(col.name);
+    if (!meta && ports[read.socket].component == NewCurves) {
+      /* These built-ins can be absent from storage. Their defaults are defined
+       * by Blender, not by the external worker or a column name convention. */
+      if (col.name == "cyclic" && col.type == Boolean && col.domain == CurveData) {
+        const VArray<bool> values = curves_id->geometry.wrap().cyclic();
+        for (int j = 0; j < int(plane.count); j++) {
+          const int value = values[j];
+          memcpy(data.get() + j, &value, 4);
+        }
+        continue;
+      }
+      if (col.name == "radius" && col.type == Scalar && col.domain == PointData) {
+        curves_id->geometry.wrap().radius().materialize({data.get(), int64_t(plane.count)});
+        continue;
+      }
+    }
     if (!meta || meta->domain != domain) {
       return "MISSING_ATTRIBUTE " + col.name;
     }
@@ -420,10 +563,6 @@ static std::string execute_component(GeoNodeExecParams &params,
       }
       const auto reader = attrs.lookup<T>(col.name);
       if (!reader || reader.varray.size() != plane.count) {
-        return false;
-      }
-      auto &data = packed.emplace_back(new (std::nothrow) float[plane.count * plane.stride / 4]);
-      if (!data) {
         return false;
       }
       for (int j = 0; j < int(plane.count); j++) {
@@ -439,7 +578,6 @@ static std::string execute_component(GeoNodeExecParams &params,
           memcpy(data.get() + j * (sizeof(T) / 4), &value, sizeof(T));
         }
       }
-      plan.inputs[i] = data.get();
       return true;
     };
     const bool ok = col.type == Scalar ? read_values.operator()<float>() :
@@ -453,8 +591,6 @@ static std::string execute_component(GeoNodeExecParams &params,
       return "ATTRIBUTE_TYPE_OR_MEMORY " + col.name;
     }
   }
-  if (index != reads.size())
-    return "BAD_COLUMN_LAYOUT";
   batch.plan = &plan;
   batch.count = 1;
   qx::Candidate result;
@@ -474,10 +610,63 @@ static std::string execute_component(GeoNodeExecParams &params,
       }
       return true;
     };
-    if (!finite(data, size_t(s.points) * 3)) {
+    if (s.kind == NewInstances) {
+      if (!finite(data, size_t(s.points) * 16)) {
+        return cancelled() ? "CANCELLED" : "NON_FINITE_INSTANCE_TRANSFORM";
+      }
+      const size_t source = ports.back().source_index;
+      if (source >= ports.size() - 1 || !ports[source].component) {
+        return "BAD_REFERENCE_SOURCE";
+      }
+      const std::string error = build_instances(s.points,
+                                                data,
+                                                inputs[source],
+                                                ports[source].component == NewInstances,
+                                                cancelled,
+                                                candidate);
+      if (!error.empty()) {
+        return error;
+      }
+      data += size_t(s.points) * 17;
+    }
+    else if (!finite(data, size_t(s.points) * 3)) {
       return cancelled() ? "CANCELLED" : "NON_FINITE_POSITION";
     }
-    if (s.kind == NewMesh) {
+    else if (s.kind == NewCurves) {
+      const int *offsets = reinterpret_cast<const int *>(data + size_t(s.points) * 3);
+      const int *types = offsets + s.edges + 1;
+      if (offsets[0] || offsets[s.edges] != int(s.points)) {
+        return "BAD_CURVE_OFFSETS";
+      }
+      for (uint32_t j = 0; j < s.edges; j++) {
+        if (j % check_interval == 0 && cancelled()) {
+          return "CANCELLED";
+        }
+        if (offsets[j + 1] <= offsets[j] || offsets[j + 1] > int(s.points)) {
+          return "BAD_CURVE_OFFSETS";
+        }
+        /* Bezier and NURBS need additional handle and knot data. Never silently
+         * coerce these to a different spline or manufacture missing controls. */
+        if (!ELEM(types[j], CURVE_TYPE_POLY, CURVE_TYPE_CATMULL_ROM)) {
+          return "UNSUPPORTED_CURVE_TYPE";
+        }
+      }
+      Curves *id = bke::curves_new_nomain(s.points, s.edges);
+      candidate = GeometrySet::from_curves(id);
+      if (s.edges) {
+        bke::CurvesGeometry &curves = id->geometry.wrap();
+        memcpy(curves.positions_for_write().data(), data, size_t(s.points) * 12);
+        memcpy(curves.offsets_for_write().data(), offsets, size_t(s.edges + 1) * 4);
+        MutableSpan<int8_t> dst = curves.curve_types_for_write();
+        for (uint32_t j = 0; j < s.edges; j++) {
+          dst[j] = int8_t(types[j]);
+        }
+        curves.update_curve_types();
+        curves.tag_topology_changed();
+      }
+      data = reinterpret_cast<const float *>(types + s.edges);
+    }
+    else if (s.kind == NewMesh) {
       const auto *edges = reinterpret_cast<const int *>(data + size_t(s.points) * 3);
       const int *offsets = edges + size_t(s.edges) * 2;
       const int *verts = offsets + s.faces + 1;
@@ -540,19 +729,35 @@ static std::string execute_component(GeoNodeExecParams &params,
         memcpy(cloud->positions_for_write().data(), data, size_t(s.points) * 12);
       data += size_t(s.points) * 3;
     }
-    auto attrs = s.kind == NewMesh ? candidate.get_mesh_for_write()->attributes_for_write() :
-                                     candidate.get_pointcloud_for_write()->attributes_for_write();
+    auto attrs = [&]() {
+      if (s.kind == NewInstances) {
+        /* GeometrySet::get_instances_for_write() returns null for zero instances.
+         * Our owned component still exists and must validate its column schema. */
+        auto &component = candidate.get_component_for_write<bke::InstancesComponent>();
+        return component.get_for_write()->attributes_for_write();
+      }
+      if (s.kind == NewCurves) {
+        return candidate.get_curves_for_write()->geometry.wrap().attributes_for_write();
+      }
+      return s.kind == NewMesh ? candidate.get_mesh_for_write()->attributes_for_write() :
+                                 candidate.get_pointcloud_for_write()->attributes_for_write();
+    }();
     for (const auto &col : plan.columns) {
       if (cancelled()) {
         return "CANCELLED";
       }
       /* A forbidden attribute is a schema error, even on an empty domain. */
+      const bool curve_radius = s.kind == NewCurves && col.name == "radius" &&
+                                col.domain == PointData && col.type == Scalar;
+      const bool curve_cyclic = s.kind == NewCurves && col.name == "cyclic" &&
+                                col.domain == CurveData && col.type == Boolean;
       if (!bke::allow_procedural_attribute_access(col.name) || col.name == "custom_normal" ||
-          (attrs.is_builtin(col.name) && col.name != "id" && col.name != "velocity"))
+          (attrs.is_builtin(col.name) && col.name != "id" && col.name != "velocity" &&
+           !curve_radius && !curve_cyclic))
       {
         return "PROTECTED_ATTRIBUTE";
       }
-      const auto domain = domains[col.domain - PointData];
+      const auto domain = attribute_domain(col.domain);
       const int n = attrs.domain_size(domain);
       if (!n) {
         continue;
@@ -577,6 +782,9 @@ static std::string execute_component(GeoNodeExecParams &params,
         else {
           if constexpr (!std::is_same_v<T, int>) {
             valid &= finite(data, n * (sizeof(T) / 4));
+            if (curve_radius && valid) {
+              valid = std::all_of(data, data + n, [](float radius) { return radius >= 0; });
+            }
           }
           if (valid)
             memcpy(writer.span.data(), data, n * sizeof(T));

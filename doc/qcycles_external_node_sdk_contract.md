@@ -1,10 +1,10 @@
-# QCycles 节点 SDK 约定 1.21-draft
+# QCycles 节点 SDK 约定 1.22-draft
 
 本契约取代旧 Suite 草案。与[设计](qcycles_external_node_sdk_design.md)及[开发指引与验收](qcycles_external_node_sdk_showcase.md)一起读。协议试验期，不能推定跨版本兼容。
 
 ## 声明速查
 
-初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.21、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
+初次开发请直接使用[可编译的双节点示例](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)。识别宿主用 `api.PROTOCOL` 和 `api.FEATURES`，其中 `api = bpy.qcycles_nodes`。文档版 1.22、Wire 主版本 1、插槽 schema 版本 1、扩展安装版本、节点包版本各有用途。不要用 Blender 的版本号或界面文字替代能力检测。
 
 ### nodes.json 根对象
 
@@ -106,6 +106,20 @@
 - 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何可用原生连线和 pin_gizmo，也可使用独立的 dynamic_gizmos。Worker 只接收参数值。
 - `qx_schema` 是宿主保存的声明快照，脚本不应改写。匹配时核对精确包版本、效果、快照、实际 ID、顺序和类型。缺包时只重建原生端口。更新不自动迁移动画索引或链接，不能把旧 ID 改作新用途。
 
+### 1.22 按需数据与所有权
+
+以下能力按 FEATURES 分别协商。协议主版本不变。未声明采样口不启动时间求值。插件不能从 Worker 回调 bpy、改变场景时间、提交任意地址或把私有资源写入历史。继续使用只读输入映射、宿主预算检查、独立候选、校验后发布。没有新增 CPU 或 GPU 零拷贝通道。仅回收没有活跃使用者的临时结果，实例、模拟历史和烘焙仍由原生系统持有。
+
+**sequence_samples_v1** 需要 image_domain_v1 和 CANVAS 输出。先声明 DYNAMIC 颜色输入，再用相同端口类型声明 sample_from 指向其 ID。采样口只在 Worker 布局和 $domains 中占位，不创建新插槽，不可作为静音路径或另一次采样的来源。目标时间为场景帧加子帧、常量 offset（默认为 0）及可选 offset_port 的值之和。offset_port 必须是先声明的 SINGLE 整数或浮点输入。可以关联多个独立序列，乱序或重复声明。每个采样都必须成功，不能以当前帧、最近帧或黑图代替。采样数由声明确定，Worker 运行中不能追加请求。
+
+宿主只调度源插槽的上游依赖。第一版适用于有编号的单层单视图磁盘序列及可按时间求值的上游运算。检查 ImageUser 范围、文件存在及实际解码。循环、静帧、缺帧、不可用子帧、未能安全求值的动画依赖、嵌套时域请求、跨组或区域边界不提供替代值。插件负责时间窗、插值和边界策略。宿主不替插件解释时间算法。
+
+**variable_curves_v1** 和 **variable_instances_v1** 沿用两阶段输出，几何端口可独立选用 MESH、POINTS、CURVES、INSTANCES，允许输入输出组件、计数和拓扑不同。各端口按 attributes 取用或创建列，不自动继承未声明属性。仅支持一个可变结果，使用原生 Join Geometry 组合。非空输入缺少组件时拒绝，POINTS 仍可读网格顶点。几何输入按端口需要读取组件，未隐式实现化。
+
+- CURVES 的 OutputShape.kind 为 15，points 为控制点数，edges 为样条数，余项为零。依次为 float3 位置、样条数加一的 i32 偏移、每条一个 i32 原生样条类型及声明列。偏移从零严格递增至点数。空结果仍写一个零。新建限 Poly、Catmull Rom。POINT/FLOAT radius 非负，CURVE/BOOL cyclic 使用原生语义。仅控制点快照不足以重建贝塞尔手柄或 NURBS 权重。
+- INSTANCES 的 kind 为 16，points 为实例数，余项为零。依次为所有实例的列主序 float4x4 有限仿射矩阵、i32 引用索引及 INSTANCE 列。保留 id 时显式声明 INT 并按实例关系传递。输出必须用 from 指定宿主输入。若为 INSTANCES 则索引指向该输入的引用表，否则只有索引 0 表示该输入的原生几何集合。宿主校验并持有引用，Worker 不能创建任意数据块引用。需要展开时显式连接 Realize Instances。
+- 输入拓扑平面类型 21 至 24 依次为 CurveStarts、CurveTypes、ReferenceIndices、InstanceTransforms。曲线域为 19，实例域为 20。接收方按类型和域识别。Grid 暂无可校验的稀疏块布局、变换和所有权协议，不能作为已支持的可变输出。
+
 ### 1.21 可选端口与可变结果
 
 宿主保留 Wire 1 和原有固定布局。下列三种能力彼此独立，注册前逐个检测所用的 FEATURES。包携带的声明及保存的结构签名决定布局。未请求的组件、列、时刻和依赖不随任务发送。固定几何、私有 Bundle、预览和二维曲线继续使用各自已有的处理路径。
@@ -119,7 +133,7 @@
 | NodeSocketString | 19 | 1024 | UTF-8，最多 1023 字节，不含内嵌 NUL，零填满余下字节。可连线，默认值不可打帧 |
 | NodeSocketMenu | 20 | 4 | items 为 1 至 256 个含 id 和 name 的对象，名称与非负 i32 ID 各自唯一。默认首项，default 可改为其中的 ID。线上传 ID。可连线，不直接打帧，可通过原生 Switch 切换 |
 
-**variable_mesh_v1**　几何树使用结构 MESH 或 POINTS。输入与输出均为 NodeSocketGeometry。仅允许一个输出，不写 from，可声明同类型 mute。可用纯参数生成、改变拓扑、接收多个不同规模的独立组件。混合组件、未实现实例及非约定几何直接报错，先使用原生分离组件。POINTS 接收点云或网格顶点。各插槽可选 attributes 数组，每个端口最多 32 列，每列准确给出 name、domain、type，名称遵循端口 ID 约束，不能重复或覆盖 position。列按声明顺序读取或新建。不自动重采样不同域、转换数据类型或继承 UV 与材质。空域不读列值。原生保护属性、非法命名和自定义法线不可任意写入。
+**variable_mesh_v1**　几何树使用结构 MESH 或 POINTS。输入与输出均为 NodeSocketGeometry。仅允许一个输出，不写 from，可声明同类型 mute。可用纯参数生成、改变拓扑、接收多个不同规模的独立组件。在 1.22 中，混合输入只读取所声明的组件。非空输入缺少目标组件时报错。POINTS 接收点云或网格顶点。各插槽可选 attributes 数组，每个端口最多 32 列，每列准确给出 name、domain、type，名称遵循端口 ID 约束，不能重复或覆盖 position。列按声明顺序读取或新建。不自动重采样不同域、转换数据类型或继承 UV 与材质。空域不读列值。原生保护属性、非法命名和自定义法线不可任意写入。
 
 - 点、边、面、面角的 domain 为 POINT、EDGE、FACE、CORNER，平面 shape 依次为 15 至 18。POINTS 只有点域。FLOAT、VECTOR、INT、BOOL 的 type 依次为 1、3、12、13，步幅为 4、12、4、4 字节。id 建议用点域 INT，velocity 用点域 VECTOR。
 - 描述阶段输入表按端口顺序展开。网格先传 Positions、EdgePairs、FaceStarts、VertexIndices、EdgeIndices，type 分别为 5、14、15、16、17。同一端口使用相同 ID，几何数据后紧跟该输入的列。点云只传 Positions 及列。空平面 access、offset、count 均为 0。面起点表即使空网格也有一个 0。模拟角色另有末尾的 $simulation。没有结果端口描述符。

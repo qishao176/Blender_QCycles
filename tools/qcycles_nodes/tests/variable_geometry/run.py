@@ -20,8 +20,10 @@ ROOT = SRC.parents[3]
 KEY = 'qx_variable_test@0.1.0'
 CASES = dict(re.findall(r'^QX_CASE\((\w+), "([^"]+)"\)$', (SRC / 'faults.inc').read_text('utf8'), re.M))
 assert next(iter(CASES)) == 'Good'
-EFFECTS = ('mesh', 'points', 'read', 'point_read', 'step', 'point_move')
-SUITES = ('valid', 'invalid', 'inputs', 'transaction', 'stress', 'lifecycle', 'components', 'packed')
+EFFECTS = ('mesh', 'points', 'read', 'point_read', 'step', 'point_move',
+           'write_curves', 'read_curves', 'write_instances', 'remap_instances')
+SUITES = ('valid', 'invalid', 'inputs', 'transaction', 'stress', 'lifecycle',
+          'native_io', 'components', 'packed')
 MANIFEST = """schema_version = "1.0.0"
 id = "qx_variable_test"
 version = "0.1.0"
@@ -58,6 +60,18 @@ def descriptor():
         return dict(id=name, name=name.replace('_', ' ').title(), structure='SINGLE',
                     type='NodeSocket' + suffix, default=default)
 
+    def native(name, kind):
+        socket = geom(name, True, False)
+        socket['structure'] = kind
+        if kind == 'CURVES':
+            socket['attributes'] = [dict(name='radius', domain='POINT', type='FLOAT'),
+                                    dict(name='cyclic', domain='CURVE', type='BOOL')]
+        else:
+            socket['attributes'] = [dict(name='id', domain='INSTANCE', type='INT')]
+            if name == 'result':
+                socket['from'] = 'source'
+        return socket
+
     nodes = []
     for effect in EFFECTS:
         inputs = [geom('source', effect == 'point_read', effect in ('read', 'point_read')),
@@ -71,6 +85,15 @@ def descriptor():
             outputs = [geom('result', True, False)]
             inputs[0]['attributes'] = [key, vector]
             outputs[0]['attributes'] = [key]
+        if effect in ('write_curves', 'write_instances'):
+            inputs = [geom('source', True, False), scalar('fault', 'Int', 0)]
+            outputs = [native('result', 'CURVES' if effect == 'write_curves' else 'INSTANCES')]
+        if effect == 'read_curves':
+            inputs = [native('source', 'CURVES')]
+            outputs = [geom('result', True, False)]
+        if effect == 'remap_instances':
+            inputs = [native('source', 'INSTANCES')]
+            outputs = [native('result', 'INSTANCES')]
         schema = dict(version=1, tree='GeometryNodeTree', inputs=inputs, outputs=outputs)
         node = dict(id=effect, label=effect.replace('_', ' ').title(), schema=schema)
         if effect == 'step':
@@ -562,6 +585,143 @@ def stress():
         remove(ob)
 
 
+def native_io():
+    """Round-trip native components through fresh worker results, without POINTS adapters."""
+    global scene
+    import runpy
+    support = runpy.run_path(str(SRC / 'native_components.py'))
+    geo, values = support['geometry'], support['values']
+    assert {'variable_curves_v1', 'variable_instances_v1'} <= set(api.FEATURES)
+    for side in ('inputs', 'outputs'):
+        invalid = next(n for n in descriptor()['nodes'] if n['id'] == 'remap_instances')
+        invalid['schema'][side][0]['attributes'][0]['type'] = 'FLOAT'
+        try:
+            api._schema(invalid, registration=True)
+        except ValueError as exc:
+            assert 'attribute column' in str(exc)
+        else:
+            raise AssertionError('Non-integer instance ID accepted')
+    for kind, reader, errors in (
+        ('curves', 'read_curves', ('BAD_CURVE_OFFSETS', 'UNSUPPORTED_CURVE_TYPE',
+                                   'INVALID_ATTRIBUTE radius', 'INVALID_ATTRIBUTE cyclic')),
+        ('instances', 'remap_instances', ('BAD_INSTANCE_REFERENCE', 'BAD_INSTANCE_REFERENCE',
+                                          'NON_AFFINE_INSTANCE_TRANSFORM',
+                                          'NON_FINITE_INSTANCE_TRANSFORM')),
+    ):
+        ob, unused, _ = geometry()
+        tree = ob.modifiers[0].node_group
+        tree.nodes.remove(unused)
+        source = next(n for n in tree.nodes if n.type == 'GROUP_INPUT').outputs[0]
+        dest = next(n for n in tree.nodes if n.type == 'GROUP_OUTPUT').inputs[0]
+        write = api.new(tree, KEY, 'write_' + kind)
+        read = api.new(tree, KEY, reader)
+        link = tree.links.new
+        link(source, write.inputs[0])
+        link(write.outputs[0], dest)
+        for fault, reason in enumerate((*errors, 'BAD_GEOMETRY_COUNTS'), 1):
+            write.inputs[1].default_value = fault
+            check_original(evaluated(ob))
+            info = api.status(KEY)
+            assert reason in info['message'] and not info['pid'], (kind, reason, info)
+            write.inputs[1].default_value = 0
+            result = geo(ob)
+            assert api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+            if kind == 'curves':
+                curves = result.curves
+                assert tuple(c.value for c in curves.curve_offset_data) == (0, 3, 6)
+                assert values(curves.attributes, 'curve_type') == (1, 0)
+                assert values(curves.attributes, 'cyclic') == (True, False)
+            else:
+                assert len(result.instance_references()) == 1
+                assert values(result.instances_pointcloud().attributes, 'id') == (-17, 20000001)
+        # Select just the requested component from a mixed set.
+        join = tree.nodes.new('GeometryNodeJoinGeometry')
+        link(source, join.inputs[0])
+        link(write.outputs[0], join.inputs[0])
+        link(join.outputs[0], read.inputs[0])
+        link(read.outputs[0], dest)
+        result = geo(ob)
+        assert api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+        if kind == 'curves':
+            pts = result.pointcloud
+            assert [p.co.z for p in pts.points] == [i//3 + (i+1)/8 for i in range(6)]
+        else:
+            cloud = result.instances_pointcloud()
+            attrs = cloud.attributes
+            assert values(attrs, 'id') == (20000001, -17)
+            mats = [m.value.copy() for m in attrs['instance_transform'].data]
+            assert [tuple(m.translation) for m in mats] == [(10, 0, 4), (0, 0, 4)]
+            assert all(m[0][1] == .25 for m in mats)
+            realize = tree.nodes.new('GeometryNodeRealizeInstances')
+            link(read.outputs[0], realize.inputs[0])
+            link(realize.outputs[0], dest)
+            mesh = evaluated(ob)
+            assert len(mesh.vertices) == 6 and len(mesh.polygons) == 2
+            assert sorted(v.co.x for v in mesh.vertices) == [-17, -16, -14.75, -7, -6, -4.75]
+            assert all(v.co.z == 4 for v in mesh.vertices)
+        # Empty outputs remain successful and distinct from failed candidates.
+        link(write.outputs[0], dest)
+        write.inputs[1].default_value = 6
+        result = geo(ob)
+        assert api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+        assert result.mesh is None or len(result.mesh.vertices) == 0
+        link(write.outputs[0], read.inputs[0])
+        link(read.outputs[0], dest)
+        result = geo(ob)
+        assert api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+        assert result.mesh is None or len(result.mesh.vertices) == 0
+        if kind == 'curves':
+            assert result.pointcloud is None or not result.pointcloud.points
+        else:
+            cloud = result.instances_pointcloud()
+            assert cloud is None or not cloud.points
+        remove(ob)
+        print('PASS native component IO', kind, 'mixed input, empty, 5 errors and recovery', flush=True)
+
+    # Two upstream Object Info references. Compare with the actual native graph
+    # before the external node, not a specific reference table ordering.
+    obj, sources = support['make_instances']()
+    graph = support['Graph'](obj)
+    graph.instance_input(sources)
+    graph.link(graph.original, graph.dest)
+    names, handles, mats = support['instance_snapshot'](obj)
+    expected_refs = tuple(names[h] for h in reversed(handles))
+    store = graph.node('GeometryNodeStoreNamedAttribute', 0, 3, data_type='INT', domain='INSTANCE')
+    store.inputs['Name'].default_value = 'id'
+    graph.link(graph.original, store.inputs[0])
+    graph.link(graph.key, store.inputs['Value'])
+    remap = api.new(graph.tree, KEY, 'remap_instances')
+    graph.link(store.outputs[0], remap.inputs[0])
+    graph.link(remap.outputs[0], graph.dest)
+    path = str(Path.cwd() / 'native_io.blend')
+    for reopen in (False, True):
+        if reopen:
+            assert bpy.ops.wm.save_as_mainfile(filepath=path, compress=True) == {'FINISHED'}
+            assert bpy.ops.wm.open_mainfile(filepath=path, use_scripts=False, load_ui=False) == {'FINISHED'}
+            scene = bpy.context.scene
+        for frame in (1, 4, 2, 1):
+            scene.frame_set(frame)
+            result = geo(scene.objects[support['INSTANCES']])
+            cloud = result.instances_pointcloud()
+            assert cloud is not None, api.status(KEY)
+            refs = result.instance_references()
+            actual = values(cloud.attributes, '.reference_index')
+            assert tuple(refs[i].original.name for i in actual) == expected_refs
+            assert values(cloud.attributes, 'id') == support['KEYS'][::-1]
+            transforms = cloud.attributes['instance_transform'].data
+            for mat, after in zip(reversed(mats), transforms, strict=True):
+                target = mat.copy()
+                target[2][3] += 4
+                assert after.value == target
+    remove(scene.objects[support['INSTANCES']])
+    for name in ('Triangle', 'Quad'):
+        ob = scene.objects[name]
+        mesh = ob.data
+        bpy.data.objects.remove(ob, do_unlink=True)
+        bpy.data.meshes.remove(mesh)
+    print('PASS reordered native Object Info references and instance IDs across save/reopen', flush=True)
+
+
 def components():
     global scene
     import runpy
@@ -703,4 +863,8 @@ for name in SUITES:
         print('RUN', name, flush=True)
         globals()[name]()
         print('PASS suite', name, flush=True)
+# Release the worker before Windows removes the disposable extension folder.
+if api.is_trusted() and api.status(KEY)['pid']:
+    assert bpy.ops.preferences.addon_disable(module='bl_ext.user_default.qx_variable_test') == {'FINISHED'}
+    assert not api.status(KEY)['pid']
 print('PASS variable geometry', suite, flush=True)

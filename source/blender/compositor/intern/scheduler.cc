@@ -742,7 +742,8 @@ Schedule compute_schedule(const Context &context,
                           const bNodeTree &node_group,
                           const ComputeContext &compute_context,
                           const SocketResultFn socket_result_fn,
-                          const bke::bNodeTreeZone *zone)
+                          const bke::bNodeTreeZone *zone,
+                          const bNodeSocket *sample_output)
 {
   Schedule schedule = Schedule{node_group, zone};
 
@@ -754,8 +755,19 @@ Schedule compute_schedule(const Context &context,
   }
 
   /* Get a stack of the initial output nodes used to traverse the node group. */
-  Stack<const bNode *> node_stack = get_output_nodes(
-      context, node_group, compute_context, zone, socket_result_fn);
+  Stack<const bNode *> node_stack;
+  if (sample_output) {
+    if (&sample_output->owner_tree() != &node_group || !sample_output->is_output() ||
+        zones->get_zone_by_node(sample_output->owner_node().identifier) != zone)
+    {
+      return schedule;
+    }
+    schedule.sample_output = sample_output;
+    node_stack.push(&sample_output->owner_node());
+  }
+  else {
+    node_stack = get_output_nodes(context, node_group, compute_context, zone, socket_result_fn);
+  }
 
   /* No output nodes, the node group has no effect, return an empty schedule. */
   if (node_stack.is_empty()) {
@@ -804,7 +816,7 @@ int compute_output_reference_count(const bNodeSocket &output,
                                    const Schedule &schedule,
                                    const VectorSet<const bNode *> *ignored_nodes)
 {
-  int count = 0;
+  int count = int(schedule.sample_output == &output);
   Set<const bke::bNodeTreeZone *> child_zones_counted;
   const bke::bNodeTreeZones &zones = *schedule.node_group.zones();
   for (const bNodeSocket *input : output.logically_linked_sockets()) {

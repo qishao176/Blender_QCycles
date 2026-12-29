@@ -1,6 +1,30 @@
-# QCycles 节点 SDK 开发指引与验收 1.21
+# QCycles 节点 SDK 开发指引与验收 1.22
 
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
+
+## 1.22 只请求实际使用的数据
+
+一个输入线可以对应多个时间。下面是 CANVAS 节点的 inputs 数组。扩展注册前检查 image_domain_v1 和 sequence_samples_v1。只给 Image 和 Shift 创建插槽，Worker 按清单顺序读取四个输入及各自的数据窗。第 11 帧、Shift 为 −3 时，past 取得第 8 帧，future 取得第 13 帧。两者都经上游处理。把 Shift 接到整数节点就可以改变请求时间。
+
+```json
+[
+  {"id":"image","name":"Image","type":"NodeSocketColor","structure":"DYNAMIC"},
+  {"id":"shift","name":"Shift","type":"NodeSocketInt","structure":"SINGLE","default":-3},
+  {"id":"past","name":"Past","type":"NodeSocketColor","structure":"DYNAMIC","sample_from":"image","offset_port":"shift"},
+  {"id":"future","name":"Future","type":"NodeSocketColor","structure":"DYNAMIC","sample_from":"image","offset":2}
+]
+```
+
+给 Image 接入磁盘编号序列。先用原生节点处理序列，再接时域节点。确认当前帧和采样帧都存在。不要靠 Image User 循环或持帧弥补缺图。用 [verify.py](../tools/qcycles_nodes/tests/temporal_inputs/verify.py) 与 [worker.cc](../tools/qcycles_nodes/tests/temporal_inputs/worker.cc) 复现多输入、不同画幅和错误路径。
+
+几何端按需检查 variable_curves_v1 或 variable_instances_v1。位置输入用 POINTS 就能读取网格顶点，无需复制面角。要分配新样条则输出 CURVES，实例输出用 from 选引用来源。显式声明要保留的 id 列。先接原生 Viewer 检查实例域，再在需要顶点的下游接 Realize Instances。见[组件往返测试](../tools/qcycles_nodes/tests/variable_geometry/run.py)。
+
+在 VS x64 开发终端从仓库根目录执行以下命令。把路径换成独立测试宿主，几何测试输出目录应为空。
+
+```bat
+python -B tools/qcycles_nodes/tests/temporal_inputs/verify.py build/prod/install/blender.exe
+python -B tools/qcycles_nodes/tests/variable_geometry/run.py build/prod/install/blender.exe build/geometry-check --suite native_io
+```
 
 ## 1.21 实例与回归
 

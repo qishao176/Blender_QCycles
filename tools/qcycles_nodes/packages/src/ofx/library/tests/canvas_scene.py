@@ -28,6 +28,11 @@ with zipfile.ZipFile(pkg) as z:
     info = json.loads(z.read('catalog.json'))
 key = info['key']
 module = key.split('@')[0]
+if 'QX_SIDE_ZIP' in os.environ:
+    assert module == 'qx_ofx_sequence'
+    assert bpy.ops.extensions.package_install_files(filepath=os.environ['QX_SIDE_ZIP'], repo=repo.module,
+                                                    enable_on_install=True) == {'FINISHED'}
+    assert any(p['key'] == 'qx_ofx_library@2.0.0' for p in api.packages())
 assert bpy.ops.extensions.package_install_files(filepath=str(
     pkg), repo=repo.module, enable_on_install=True) == {'FINISHED'}
 assert any(p['key'] == key for p in api.packages())
@@ -426,12 +431,12 @@ def spatial_case():
     trial(side, 'side_by_side', plane_at(np.concatenate([left, secondary], axis=1), 24, 16), (96, 32, 0, 0))
 
 
-def temporal_case():
+def write_sequence(prefix, seed):
     # Use real, high precision local files. A different image at every source
     # time prevents a constant or a held last frame from passing.
-    frames = [chart(W, Y, k) for k in range(23)]
+    frames = [chart(W, Y, seed+k) for k in range(23)]
     for k in range(1, 23):
-        f = wd/('stamp_%04d.exr' % k)
+        f = wd/f'{prefix}_{k:04d}.exr'
         pic = bpy.data.images.new(f.name, W, Y, alpha=True, float_buffer=True)
         pic.alpha_mode = 'PREMUL'
         pic.pixels.foreach_set(frames[k].ravel())
@@ -442,7 +447,7 @@ def temporal_case():
         bpy.data.images.remove(pic)
         delta = float(abs(read_pixels(f)-frames[k]).max())
         assert delta < 2.e-7, delta
-    movie = bpy.data.images.load(str(wd/'stamp_0001.exr'), check_existing=False)
+    movie = bpy.data.images.load(str(wd/f'{prefix}_0001.exr'), check_existing=False)
     movie.alpha_mode = 'PREMUL'
     movie.source = 'SEQUENCE'
 
@@ -454,6 +459,148 @@ def temporal_case():
         src.frame_offset = offset
         src.use_auto_refresh = True
         return src
+
+    return frames, seq
+
+
+def sequence_case():
+    """One live input link per temporal effect. No offset reader nodes for individual samples."""
+    global tree, scene, render, dest
+    assert 'sequence_samples_v1' in api.FEATURES
+    frames, seq = write_sequence('stamp', 0)
+    other, seq_b = write_sequence('second', 30)
+    reader = seq(0)
+    grade = effect(129, reader.outputs[0], p_clampblack=0)
+    exposure = tree.nodes.new('CompositorNodeExposure')
+    tree.links.new(grade.outputs[0], exposure.inputs[0])
+    exposure.inputs['Exposure'].default_value = 1
+    blend = effect(119, exposure.outputs[0])
+    assert sum(s.is_linked for s in blend.inputs) == 1
+    assert len([n for n in tree.nodes if n.bl_idname == 'CompositorNodeImage']) == 1
+    full = (W, Y, 0, 0)
+
+    def reference(f, scale=(2., 2., 2., 1.)):
+        data = np.mean([frames[f+dt] for dt in (-5, -3, -1)], axis=0, dtype='d')
+        return data * np.array(scale)
+
+    # T-2 does not belong to the 3.1 plan. A dense implementation will fail
+    # this first render because the corresponding frame is deliberately absent.
+    gap = wd/'stamp_0009.exr'
+    saved = gap.rename(gap.with_suffix('.missing'))
+    try:
+        first = trial(blend, 'sparse', reference(11), full, frame=11)
+        assert report['runs'][-1]['requests'] == 5  # Grade at T, T-1, T-3, T-5 and one blend.
+    finally:
+        saved.rename(gap)
+    for i, f in enumerate((16, 8, 11, 13, 7, 11)):
+        image = trial(blend, f'seek_{i}', reference(f), full, frame=f)
+        if f == 11:
+            assert np.array_equal(first, image)
+    exposure.inputs['Exposure'].default_value = 0
+    trial(blend, 'change_native', reference(11, (1., 1., 1., 1.)), full)
+    settings_on(grade, p_multiply=(.5, 1., 1.5))
+    trial(blend, 'change_external', reference(11, (.5, 1., 1.5, 1.)), full)
+    exposure.inputs['Exposure'].default_value = 1
+    settings_on(grade, p_multiply=(1., 1., 1.))
+    trial(blend, 'restore_chain', first, full)
+    reader.frame_offset = 1
+    trial(blend, 'reader_offset', reference(12), full)
+    reader.frame_offset = 0
+    trial(blend, 'reader_restore', first, full)
+    # Parameters that would invalidate the fixed plan are not editable.
+    assert not {'p_frameinterval', 'p_framerange_x', 'p_framerange_y', 'local_time'} & {
+        s.identifier for s in blend.inputs}
+    old = effect(120, reader.outputs[0])
+    trial(old, 'sparse_legacy', np.mean([frames[i] for i in (7, 9, 11)], axis=0, dtype='d'), full)
+
+    past = effect(243, reader.outputs[0])
+    future = effect(244, reader.outputs[0])
+    assert len(past.inputs) == len(future.inputs) == 1
+    trial(past, 'past', frames[9], full)
+    trial(future, 'future', frames[14], full)
+    trial(past, 'before_start', frame=2, reject='SEQUENCE_OUT_OF_RANGE')
+    trial(future, 'after_end', frame=20, reject='SEQUENCE_OUT_OF_RANGE')
+    static = effect(243, add_picture(frames[11], 'Still'))
+    trial(static, 'still', frame=11, reject='SEQUENCE_REQUIRED')
+
+    # Use a fresh sequence so that the missing file was never pixel-cached.
+    second = seq_b(0)
+    tree.links.new(second.outputs[0], future.inputs[0])
+    missing = wd/'second_0014.exr'
+    saved = missing.rename(missing.with_suffix('.missing'))
+    try:
+        trial(future, 'missing', reject='SEQUENCE_MISSING_FRAME')
+    finally:
+        saved.rename(missing)
+    second.image.reload()
+    trial(future, 'restored_file', other[14], full)
+    saved = missing.rename(missing.with_suffix('.missing'))
+    try:
+        trial(future, 'cached_missing', reject='SEQUENCE_MISSING_FRAME')
+    finally:
+        saved.rename(missing)
+    trial(future, 'cached_recover', other[14], full)
+    nested = effect(243, future.outputs[0])
+    trial(nested, 'nested', reject='SEQUENCE_NESTED_REQUEST')
+    exposure.inputs['Exposure'].keyframe_insert(data_path='default_value', frame=11)
+    trial(blend, 'animated_upstream', reject='SEQUENCE_ANIMATED_DEPENDENCY')
+    tree.animation_data_clear()
+    trial(blend, 'static_recover', first, full)
+    both = effect(157, reader.outputs[0], second.outputs[0])
+    tree.links.new(both.outputs[0], past.inputs[0])
+    trial(past, 'two_sequences', frames[9]+other[9], full)
+    second.frame_offset = 3
+    trial(past, 'two_sequences_offset', frames[9]+other[12], full)
+    # An actual sequence sample smaller than the current image. The host
+    # keeps the native centered domain until the final compositor output.
+    small = chart(W//2, Y//2, 27)
+    pic = add_picture(small, 'Small sample').node.image
+    pic.save_render(str(wd/'second_0017.exr'), scene=scene)
+    second.image.reload()
+    trial(future, 'smaller_sample', plane_at(small, 24, 16), (48, 32, 24, 16))
+
+    # Deliver the live single-link graph next to its 22 relative EXR files.
+    tree.links.new(blend.outputs[0], dest.inputs[0])
+    chain = [reader, grade, exposure, blend, dest]
+    for n in list(tree.nodes):
+        if n not in chain:
+            tree.nodes.remove(n)
+    for i, n in enumerate(chain):
+        n.location = ((i-2)*285, 120)
+        if n.get('qx_effect'):
+            ui.compact(n, ui.FX[n['qx_effect']])
+    tree.nodes.active = blend
+    scene.frame_start, scene.frame_end = 6, 22
+    scene.frame_set(11)
+    render.filepath = '//Output/Sequence-####'
+    file = wd/'OFX Sequence.blend'
+    assert not file.exists()
+    reader.image.filepath = '//stamp_0001.exr'
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(file), compress=True, relative_remap=False) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=str(file), load_ui=False, use_scripts=False) == {'FINISHED'}
+    scene = bpy.context.scene
+    render = scene.render
+    tree = scene.compositor_effects[0].node_group
+    dest = next(n for n in tree.nodes if n.type == 'GROUP_OUTPUT')
+    blend = dest.inputs[0].links[0].from_node
+    assert blend['qx_package'] == key and blend['qx_effect'] == variants[119]['id']
+    assert len(tree.nodes) == 5 and sum(s.is_linked for s in blend.inputs) == 1
+    trial(blend, 'reopen', first, full, frame=11)
+    trial(blend, 'reopen_start', reference(6), full, frame=6)
+
+
+def subframe_case():
+    assert 'sequence_samples_v1' in api.FEATURES
+    frames, seq = write_sequence('fractional', 0)
+    reader = seq(0)
+    blur = effect(240, reader.outputs[0])
+    trial(blur, 'fractional', frame=11, reject='SEQUENCE_SUBFRAME_UNAVAILABLE')
+    assert report['runs'][-1]['requests'] == 0
+    trial(reader, 'after_fractional', frames[11])
+
+
+def temporal_case():
+    frames, seq = write_sequence('stamp', 0)
 
     def setup(index, offsets):
         n = effect(index)
@@ -783,6 +930,12 @@ def large_case():
 if suite == 'viewer':
     assert not bpy.app.background
     viewer_case()
+elif suite == 'sequence':
+    sequence_case()
+    done()
+elif suite == 'subframe':
+    subframe_case()
+    done()
 elif suite == 'canvas':
     spatial_case()
     temporal_case()

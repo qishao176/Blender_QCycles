@@ -6,7 +6,7 @@ Run from this folder on Windows x64 with a matching QCycles Blender and an x64 V
 python -B run.py ..\..\..\..\build\prod\install\blender.exe %TEMP%\qx-variable
 ```
 
-Outside a developer prompt, add `--vsdevcmd "%ProgramFiles%\Microsoft Visual Studio\2022\Professional\Common7\Tools\VsDevCmd.bat"`. To run one suite, add `--suite valid`, `--suite invalid`, `--suite inputs`, `--suite transaction`, `--suite stress`, `--suite lifecycle`, `--suite components` or `--suite packed`. Use Python 3.10 or later with assertions enabled.
+Outside a developer prompt, add `--vsdevcmd "%ProgramFiles%\Microsoft Visual Studio\2022\Professional\Common7\Tools\VsDevCmd.bat"`. To run one suite, add `--suite valid`, `--suite invalid`, `--suite inputs`, `--suite transaction`, `--suite stress`, `--suite lifecycle`, `--suite native_io`, `--suite components` or `--suite packed`. Use Python 3.10 or later with assertions enabled.
 
 The harness builds a dedicated worker from this checkout, creates a temporary ZIP, installs it through Blender's Extension operator, runs a native geometry modifier, and removes the profile and ZIP on exit. The process starts offline with factory preferences and file scripts disabled. Do not distribute the fault fixture as a production package. Expected failures print Blender warnings. A complete run ends with `PASS variable geometry all`.
 
@@ -20,6 +20,14 @@ The harness builds a dedicated worker from this checkout, creates a temporary ZI
 - **Packed render** saves a four-frame scene with three objects. One uses an ordinary node followed by Bake. One bakes the native simulation output. The third uses a native zone and a downstream reader, with only its final Bake selected for packing. The test reopens with a freshly enabled package, then again after disabling it and revoking node trust in the temporary profile. Both passes read stored attributes backwards and render Cycles CPU with motion blur. It checks all three alpha silhouettes in every PNG using coverage and horizontal centroid, and requires zero worker requests and no worker process. Run this suite last because it disables the test package.
 
 The package budget is 248 MiB including host estimates. The staging pool is 256 MiB and the worker job limit is 128 MiB. Windows reports separate lifetime peak working sets for Blender and its live worker. The suite adds those peaks conservatively, checks for a total below 950 MiB, and stops scaling if the host peak reaches 760 MiB. These checks measure resident memory. Device memory and system commit are outside this test.
+
+## Native curve and instance I/O
+
+Run `--suite native_io` for the variable-size `CURVES` and `INSTANCES` protocol. The temporary ZIP installs four test nodes. A mesh vertex input produces a cyclic Poly spline and an open Catmull-Rom spline. A second worker operation reads the curves from a mixed geometry set and returns a point cloud with the radius added to Z. The test checks the offsets, spline types, radii, cyclic flags and resulting coordinates. Creating Bezier or NURBS curves with handles or knot data is outside this layout.
+
+The instance writer creates two transforms referencing the input geometry. Another operation reads the instance component and reverses the order while changing Z. The test checks matrix shear, signed 32-bit IDs, reference indices and native Realize Instances as a separate downstream node. A second graph uses two Object Info references. It compares each reordered instance with the native input before and after saving and reopening the scene.
+
+Each writer also emits an empty candidate and five invalid candidates. Invalid counts, references, transforms, offsets, radii, spline types and booleans must roll back the modifier and retire the worker. A subsequent valid evaluation must recover. The fixtures use synthetic data and stay in the isolated test profile.
 
 ## Native curve and instance reference
 

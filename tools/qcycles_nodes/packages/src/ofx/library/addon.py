@@ -202,7 +202,7 @@ def filter_fx(wm):
         if mode=='GPU' and not p['gpu']:return False
         if mode=='GIZMO' and not p['gizmo']:return False
         if mode=='CANVAS' and not p.get('canvas'):return False
-        if mode=='TEMP' and not any(i['dt'] for i in p['images']):return False
+        if mode=='TEMP' and not p.get('sequence') and not any(i['dt'] for i in p['images']):return False
         if mode=='ANALYSIS' and not p['outputs']:return False
         return all(q in SEARCH[p['id']] for q in terms)
     return sorted((p for p in FX.values() if match(p)),key=lambda p:(p['label'].lower(),p['legacy'],[-v for v in p['version']]))
@@ -597,7 +597,10 @@ def draw_node(layout,wm,tree,n,p):
     if p['images']:button(row,'恢复效果' if n.mute else '旁路','BYPASS','RESTRICT_VIEW_ON' if n.mute else 'RESTRICT_VIEW_OFF')
     missing=[s.name for s,i in zip(n.inputs,p['images']) if i['required'] and not s.is_linked]
     if missing:box.label(text='待连接  '+'、'.join(missing[:2])+(' 等 %d 路'%len(missing) if len(missing)>2 else ''),icon='ERROR')
-    if p['continuous']:box.label(text='需要真实子帧，请按时间接线',icon='TIME')
+    if p.get('sequence'):
+        box.label(text='连接一路图像序列，自动采样',icon='TIME')
+        box.label(text=p['sequence'])
+    elif p['continuous']:box.label(text='需要真实子帧，请按时间接线',icon='TIME')
     elif any(im.get('absolute') for im in p['images']):box.label(text='每个片段从 F1 顺序接入，最多 3 帧',icon='TIME')
     elif any(im['dt'] for im in p['images']):button(box,'从序列连接整数邻帧','NEIGHBORS','TIME')
     if p['gizmo'].get('type')=='translate':
@@ -689,6 +692,7 @@ def register():
     INFO.update(json.loads(Path(__file__).with_name('catalog.json').read_text('utf8')))
     FX.update({p['id']:p for p in INFO['fx']})
     if any(p.get('canvas') for p in FX.values()):required.add('image_domain_v1')
+    if any(p.get('sequence') for p in FX.values()):required.add('sequence_samples_v1')
     if any(c.get('wire') for p in FX.values() for c in p['controls']):required.add('typed_inputs_v1')
     required.update(p['gizmo']['type']+'_v1' for p in FX.values() if p['gizmo'])
     if not api.is_trusted() or api.PROTOCOL!=1 or not required<=set(api.FEATURES):

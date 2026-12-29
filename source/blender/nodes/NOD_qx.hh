@@ -38,6 +38,8 @@ struct Port {
 
   std::string id, name, source, mute, private_type;
   uint32_t type = 0;
+  std::string sample_from, offset_port;
+  double offset = 0;
   size_t source_index = 0;
   int gizmo = 0; /* Image, horizontal and vertical inputs use 1, 2, 3. */
   bool output = false, varying = false;
