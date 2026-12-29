@@ -1,4 +1,4 @@
-OFX Library 2.0 / QCycles local build. GPL-3.0-or-later.
+OFX Library 2.1 / QCycles local build. GPL-3.0-or-later.
 This package contains no OFX plug-in, OFX support DLL or driver. The user
 provides their own local .ofx bundles and the permitted runtime dependencies.
 QCycles QX_wire.hh and example_worker.hh: GPL-2.0-or-later.

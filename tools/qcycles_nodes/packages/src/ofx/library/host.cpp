@@ -41,6 +41,8 @@ using L=OfxMutexHandle;
 #include <chrono>
 #include <memory>
 #include "QX_wire.hh"
+#include "channel.hh"
+#include "transfer.hh"
 int W=96,Y=64,N=W*Y*4,frame=1,last=1,passes=2;bool save=false;
 string pattern="chart";
 map<string,vector<double>> settings,curves;
@@ -48,7 +50,12 @@ vector<string> connected;
 // A sample is one named, explicitly supplied image at one time and view.
 using Sample=tuple<string,long long,int>;
 static Sample sampleKey(const string&n,double t,int v){return {n,llround(t*1000000.),v};}
-struct ImageRef{const float* data;int components;};
+struct ImageRef{const float* data;int components;PixelBox box{};};
+static unsigned nativeCanvas=0; // 1 independent inputs, 2 generator context
+static PixelBox outputBox{};
+static string requestTrace,missingPlane;
+// Supplied only by the child. Pauses before allocating or rendering the result.
+static float* (*approveCanvas)(const PixelBox&)=nullptr;
 static map<Sample,ImageRef> inputs;
 static map<string,double> fixedEnds;
 static map<Sample,vector<float>> owned;
@@ -69,6 +76,7 @@ static void prepareSamples(){
  if(encoding>2||pattern!="wire"||it==inputs.end()||it->second.components!=4||computeMode||glRequested)throw 7;
  for(auto&[k,v]:inputs)if(&v!=&it->second&&v.components!=1)throw 7;
  if(encoding!=1)return;
+ if(nativeCanvas&&it->second.box.area()*4!=N)throw 7;
  auto*src=it->second.data;straightPixels.resize(N);
  for(int i=0;i<N;i+=4){
    float a=src[i+3];straightPixels[i+3]=a;
@@ -221,6 +229,7 @@ OfxParameterSuiteV1 params={
 #include "planes.hh"
 bool temporal=false;
 int fetchFrame(C,double,const OfxRectD*,PS*);
+int fetchBounds(C,double,int,OfxRectD*);
 map<Sample,unique_ptr<Clip>> sequence;
 OfxImageEffectSuiteV1 images={
  [](E e,PS*p){*p=((Effect*)e)->getHandle();return 0;},[](E e,P*p){*p=(P)e;return 0;},
@@ -230,7 +239,7 @@ OfxImageEffectSuiteV1 images={
  [](E e,const char*n,C*out,PS*p){auto&m=((Effect*)e)->clips;if(!m.count(n))return 9;auto&c=m.at(n);if(out)*out=(C)&c;if(p)*p=c.getHandle();return 0;},
  [](C h,PS*p){*p=((Clip*)h)->getHandle();return 0;},
  fetchFrame,
- [](PS){return 0;},[](C,double t,OfxRectD*r){*r={0,0,double(W),double(Y)};return 0;},[](E){return 0;},
+ [](PS){return 0;},[](C h,double t,OfxRectD*r){return fetchBounds(h,t,renderView,r);},[](E){return 0;},
  [](E,size_t n,M*m){*m=(M)malloc(n);return *m?0:8;},[](M m){free(m);return 0;},[](M m,void**p){*p=m;return 0;},[](M){return 0;}
 };
 OfxMultiThreadSuiteV1 threads={
@@ -298,12 +307,22 @@ void setup(Props&h){
  h.i(kOfxParamHostPropSupportsStrChoice,0);h.i(kOfxParamHostPropSupportsStrChoiceAnimation,0);
  h.s(kOfxImageEffectHostPropNativeOrigin,kOfxHostNativeOriginBottomLeft);h.ptr(kOfxPropHostOSHandle,nullptr);
  for(auto k:{kOfxImageEffectPropSupportsMultipleClipDepths,kOfxImageEffectPropSupportsMultipleClipPARs,kOfxImageEffectPropTemporalClipAccess,kOfxImageEffectPropSupportsTiles,kOfxImageEffectPropSupportsMultiResolution,kOfxImageEffectPropSupportsOverlays,kOfxImageEffectPropSetableFrameRate,kOfxImageEffectPropSetableFielding,kOfxParamHostPropSupportsCustomInteract,kOfxParamHostPropSupportsBooleanAnimation,kOfxParamHostPropSupportsStringAnimation,kOfxParamHostPropSupportsChoiceAnimation,kOfxParamHostPropSupportsCustomAnimation,kOfxParamHostPropMaxPages})h.i(k,0);
+ h.i(kOfxImageEffectPropSupportsMultiResolution,nativeCanvas?1:0);
  h.i(kOfxImageEffectPropTemporalClipAccess,1);h.s(kOfxImageEffectPropCPURenderSupported,"true");h.i(kOfxParamHostPropMaxParameters,-1);h.i(kOfxParamHostPropPageRowColumnCount,0,1);
  for(int j=0;j<4;j++)h.s(kOfxImageEffectPropSupportedContexts,contexts[j],j);
  h.i(kFnOfxImageEffectPropMultiPlanar,multiLayer);
  if(rgbOutput)h.s(kOfxImageEffectPropSupportedComponents,kOfxImageComponentRGB,2);
  h.s(kOfxImageEffectPropSupportedComponents,kOfxImageComponentRGBA);h.s(kOfxImageEffectPropSupportedComponents,kOfxImageComponentAlpha,1);
  h.s(kOfxImageEffectPropSupportedPixelDepths,kOfxBitDepthFloat);
+}
+static void setBox(Clip&c,PixelBox box,int ch){
+  const int rect[]={box.x,box.y,box.x+int(box.w),box.y+int(box.h)};
+  for(int i=0;i<4;i++){
+    c.i("OfxImageClipPropFormat",rect[i],i);
+    c.img.i(kOfxImagePropBounds,rect[i],i);
+    c.img.i(kOfxImagePropRegionOfDefinition,rect[i],i);
+  }
+  c.img.i(kOfxImagePropRowBytes,int(box.w)*ch*4);
 }
 void initclip(Clip&c,const string&n,int seed,bool fp,double at,int view=0){
  c.name=n;c.fp=fp;c.seed=seed;c.atTime=at;
@@ -345,8 +364,10 @@ void initclip(Clip&c,const string&n,int seed,bool fp,double at,int view=0){
  if(pattern=="wire"&&!output){
   auto it=inputs.find(sampleKey(n,at,view));
   if(!fp||it==inputs.end()||ch!=it->second.components)throw 62;
+  if(nativeCanvas)setBox(c,it->second.box,ch);
   a.ptr(kOfxImagePropData,(void*)it->second.data);return;
  }
+ if(output&&nativeCanvas){a.ptr(kOfxImagePropData,nullptr);return;}
  if(output&&directOutput){
   if(!fp||ch!=4||count!=N)throw 7;
   a.ptr(kOfxImagePropData,directOutput);return;
@@ -392,7 +413,10 @@ void run(Effect&e,bool fp){
  pref.d(("OfxImageClipPropPAR_"+n).c_str(),1);}
  pref.i("OfxImageClipPropFormat",W,2);pref.i("OfxImageClipPropFormat",Y,3);
  pref.d(kOfxImageEffectPropFrameRate,24);pref.s(kOfxImageEffectPropPreMultiplication,encoding==1?kOfxImageUnPreMultiplied:kOfxImagePreMultiplied);
- action(kOfxImageEffectActionGetClipPreferences,&e,nullptr,&pref);
+ staticPreferences=nativeCanvas&&!e.getIntProperty(kOfxImageEffectPropTemporalClipAccess);
+ try{action(kOfxImageEffectActionGetClipPreferences,&e,nullptr,&pref);}
+ catch(...){staticPreferences=false;throw;}
+ staticPreferences=false;
  for(auto&[n,c]:e.clips)if(c.connected){
    if(pref.getStringProperty(("OfxImageClipPropComponents_"+n).c_str())!=c.getStringProperty(kOfxImageEffectPropComponents)||pref.getStringProperty(("OfxImageClipPropDepth_"+n).c_str())!=c.getStringProperty(kOfxImageEffectPropPixelDepth)){logline("negotiation mismatch ",n);throw 7;}
  }
@@ -435,7 +459,9 @@ void run(Effect&e,bool fp){
   }
   if(status!=kOfxStatReplyDefault)throw 70;
  }
- Canvas canvas;canvas.prepare(e,dst,arg);
+ Canvas canvas;
+ if(nativeCanvas)canvas.native(e,dst,arg,pref);
+ else canvas.prepare(e,dst,arg);
  if(inspectRequests&&logfout.is_open()){
    Props a(arg),roi,needed;
    for(int j=0;j<4;j++)a.d(kOfxImageEffectPropRegionOfInterest,arg.getIntProperty(kOfxImageEffectPropRenderWindow,j),j);
@@ -463,7 +489,7 @@ void run(Effect&e,bool fp){
  for(int pass=0;pass<passes;pass++){
  float* renderTarget=directOutput?directOutput:dst.f.data();
  if(directOutput){
-   if(passes!=1||canvas.count()!=N||save||fitBounds||multiLayer)throw 7;
+   if(passes!=1||(!nativeCanvas&&canvas.count()!=N)||save||fitBounds||multiLayer)throw 7;
  }else fill_n(renderTarget,canvas.count(),NAN);
  action(kOfxImageEffectActionBeginSequenceRender,&e,&arg);
  try{auto start=chrono::steady_clock::now();
@@ -511,6 +537,10 @@ void test(bool describeOnly){
  for(auto s:{kOfxBitDepthByte,kOfxBitDepthShort,kOfxBitDepthHalf,kOfxBitDepthFloat})
   if(desc.has(kOfxImageEffectPropSupportedPixelDepths,s))logline("depth ",s);
  string ctx;for(auto s:contexts)if(desc.has(kOfxImageEffectPropSupportedContexts,s)){ctx=s;break;}
+ if(nativeCanvas==2){
+   if(!desc.has(kOfxImageEffectPropSupportedContexts,kOfxImageEffectContextGenerator))throw 93;
+   ctx=kOfxImageEffectContextGenerator;
+ }
  if(ctx.empty())throw 20;
  compute.describe(desc,describeOnly);
  const auto glSupport=desc.getStringProperty(kOfxImageEffectPropOpenGLRenderSupported);

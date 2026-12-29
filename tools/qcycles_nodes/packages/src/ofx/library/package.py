@@ -5,6 +5,7 @@ from scan import ROOT,locate,scan,local_sources,curate
 from pathlib import Path
 import json,struct,zipfile,argparse
 VER='2.0.0'
+BINDING_VERSION='QXOFX2.8'
 PACKAGE='qx_ofx_library'
 KEY=PACKAGE+'@'+VER
 def compact(obj):return json.dumps(obj,separators=(',',':'),ensure_ascii=False,allow_nan=False)
@@ -13,14 +14,14 @@ def encode(info):
     def d(v):return struct.pack('<d',v)
     def s(text):
         raw=text.encode();return u(len(raw))+raw
-    buf=bytearray(s('QXOFX2.6')+s(info['key'])+u(len(info['sources'])))
+    buf=bytearray(s(BINDING_VERSION)+s(info['key'])+u(len(info['sources'])))
     for binary in info['sources']:
         path=binary['path'].encode('utf-16le')
         buf+=u(len(path)//2)+path+bytes.fromhex(binary['sha'])
     buf+=u(len(info['fx']))
     for p in info['fx']:
         buf+=s(p['id'])+s(p['uid'])
-        for k in (p['source'],p['index'],*p['version'],p['frame'],p['last'],p['views'],p['mode'],p['identity'],p['continuous']):buf+=u(k)
+        for k in (p['source'],p['index'],*p['version'],p['frame'],p['last'],p['views'],p['mode'],p['identity'],p['continuous'],p.get('canvas',0)):buf+=u(k)
         buf+=s(p['curve'])+d(p['xspan'])+s(p['button'])
         buf+=u(len(p['images']))
         for c in p['images']:buf+=s(c['id'])+s(c['clip'])+u(c['ch'])+u(c['view'])+u(c['required'])+d(c['dt'])+u(c.get('absolute',False))
@@ -29,6 +30,7 @@ def encode(info):
         buf+=u(len(p['controls']))
         for c in p['controls']:
             buf+=s(c['id'])+s(c['param'])+u(c['width'])+u(c['offset'])+u(c['mode'])
+            if p.get('canvas'):buf+=u(c.get('wire',0))
             for i in range(c['width']):
                 for k in ('lo','hi','ref'):buf+=d(c[k] if c['width']==1 else c[k][i])
         buf+=u(len(p['outputs']))
@@ -48,12 +50,13 @@ def schema(p):
     inputs=[socket(i,i['ch'],'DYNAMIC') for i in p['images']]
     inputs.extend(socket(c,c['width']) for c in p['controls'])
     out=dict(id='result',name='Image',type='NodeSocketColor',structure='DYNAMIC')
-    if p['images'][0]['ch']==4:out['mute']=p['images'][0]['id']
+    if p.get('canvas'):out['structure']='CANVAS'
+    elif p['images'][0]['ch']==4:out['mute']=p['images'][0]['id']
     return dict(version=1,tree='CompositorNodeTree',inputs=inputs,outputs=[out]+[socket(o,1) for o in p['outputs']])
 def manifest(name,title):
     return f'''schema_version = "1.0.0"
 id = "{name}"
-version = "2.0.2"
+version = "2.1.0"
 name = "{title}"
 tagline = "Run trusted local OpenFX effects in separate processes"
 maintainer = "QCycles OFX Lab"
@@ -125,6 +128,8 @@ def build(data,destination,selected=None,missing_test=False,custom=None):
     from socket_ui import apply_hints
     info=describe(data,selected,missing_test,custom);spec=descriptor(info)
     apply_hints(data,info,spec)
+    from canvas_profiles import extend
+    extend(info,spec)
     name=spec['id'];code=(ROOT/'addon.py').read_text('utf8').replace('qxstudio',name).replace('QXSTUDIO',name.upper())
     packed=compact(spec).encode()
     if len(packed)>1024*1024:raise ValueError('节点清单超过 SDK 默认 1 MiB，请缩小选择')

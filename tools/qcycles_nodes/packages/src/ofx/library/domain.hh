@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Only the output may use a different intermediate rectangle. Wire 1 always
-// receives the original operation domain. All pixels must be written before scaling.
+// Native canvas effects retain their RoD with integer pixel coordinates.
+// The fixed-output profiles below keep their original optional fit policy.
+#include "canvas_actions.hh"
 struct Canvas{
  int w=W,h=Y,channels=4;
  size_t count()const{return size_t(w)*h*channels;}
+ void native(Effect&e,Clip&dst,Props&arg,Props&pref){
+   if(!approveCanvas||fitBounds||multiLayer||honorIdentity||glActive||computeMode||
+      pref.getDoubleProperty("OfxImageClipPropPAR_Output")!=1.)throw 91;
+   channels=rgbOutput?3:4;
+   outputBox=planCanvas(e,dst,arg,channels);
+   w=int(outputBox.w);h=int(outputBox.h);
+   // Grant the plugin writable private memory only after host admission.
+   directOutput=approveCanvas(outputBox);
+   if(!directOutput)throw 78;
+   dst.img.ptr(kOfxImagePropData,directOutput);
+ }
  void prepare(Effect&e,Clip&dst,Props&arg){
    channels=dst.getStringProperty(kOfxImageEffectPropComponents)==kOfxImageComponentRGB?3:4;
    if(!fitBounds&&!logfout.is_open())return;

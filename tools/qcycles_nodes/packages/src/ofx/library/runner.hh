@@ -105,11 +105,15 @@ struct Runner {
   if(!ok)return false;
   process=pi.hProcess;pid=pi.dwProcessId;CloseHandle(pi.hThread);return true;
  }
- DWORD execute(PrivateJob&job,DWORD& childId,bool useRGB){
+ DWORD execute(PrivateJob&job,DWORD& childId,bool useRGB,bool resume=false){
+  // Fill must continue the same paused instance, never a replacement process.
+  if(resume&&(!process||!slot||effect!=job.p->which||serial>=128||
+             rgb!=useRGB||WaitForSingleObject(process,0)!=WAIT_TIMEOUT))return 903;
   auto id=job.p->which;
   if(process&&(effect!=id||serial>=128||rgb!=useRGB||WaitForSingleObject(process,0)!=WAIT_TIMEOUT))reset();
   if(slot&&InterlockedCompareExchange(&slot->state,1,0)!=0)reset();
   if(!process){
+   if(resume)return 903;
    if(!launch()){reset();return 901;}
    effect=id;rgb=useRGB;
    if(InterlockedCompareExchange(&slot->state,1,0)!=0){reset();return 903;}

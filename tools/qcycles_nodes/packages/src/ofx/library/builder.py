@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Local, explicit selection of trusted Windows binaries. No system-wide scan."""
-import queue,threading,tkinter as tk,sys,json,re
+import queue,threading,tkinter as tk,sys,json,re,zipfile
 from tkinter import ttk,filedialog,messagebox
 from pathlib import Path
 from paths import session
@@ -63,7 +63,7 @@ class App:
         title=ttk.Frame(body);title.grid(row=0,column=0,sticky='ew')
         ttk.Label(title,text='OFX Library',font=('Segoe UI Semibold',18)).pack(side='left')
         ttk.Label(title,text='    生成本地 QCycles 节点 ZIP',font=('Microsoft YaHei UI',11)).pack(side='left',pady=(7,0))
-        ttk.Label(title,text='Windows x64     /     2.0').pack(side='right')
+        ttk.Label(title,text='Windows x64     /     2.1').pack(side='right')
         ttk.Label(body,text='仅选择可信且允许独立运行的 OFX。扫描会在子进程执行本机代码和 GPU 试渲。不会搜索系统插件目录。').grid(row=1,column=0,sticky='w',pady=(5,9))
         self.actions=[]
         def cmd(parent,text,callback,side='left',guard=True,width=None):
@@ -278,7 +278,9 @@ class App:
         if not target:return
         try:
             key=export_zip(self.data,self.selection,Path(target),self.custom)
-            self.status.set('已生成  '+key)
+            with zipfile.ZipFile(target) as built:
+                count = len(json.loads(built.read("nodes.json"))["nodes"])
+            self.status.set('已生成  '+key+'  ·  '+str(count)+' 个节点入口')
             messagebox.showinfo('已完成',key+'\n'+target+'\n\n可在 QCycles 的扩展菜单选择「从磁盘安装」。请保留原 OFX 路径。')
             return key
         except Exception as e:messagebox.showerror('未生成',str(e))
