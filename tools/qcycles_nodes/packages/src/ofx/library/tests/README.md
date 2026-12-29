@@ -31,7 +31,13 @@ python -B "$tests/check_canvas.py" --blender $blender --package $local --out $ou
 
 此次使用 NatronGitHub/openfx-misc 的 natron_testing 开发构建 openfx-misc-build-windows_msvc_x64-testing.zip，提交 68844cfa7dbfbb6967b33dc73820de5d620c3f6f。压缩包 SHA-256 为 732554afd24d655a3585341ef06ffa0fed54c41d93c8105e854039b367d1302a。同名构建可滚动更新，复测请核对下方 Misc.ofx 摘要。Misc 及其各组件适用上游 SOURCES 列明的独立条款，须自行取得。Builder 包含建包程序，完整 C++ 源码见[同一版本源码目录](../)，许可原文见 [GPL](../../../../GPL-3.0-or-later.txt)。
 
-绑定工具核对二进制摘要并创建新的本机 ZIP，保留原预设包标识。直接绑定本机 Misc 的预设包已经通过 140 项 CPU 检查。**本机 ZIP 记录本地路径，应留在本机。** 不需要将插件安装到系统目录。运行器会在 `$out` 下逐次创建隔离目录并打印位置。每次从空白工程启动，使用临时配置、离线模式和独立扩展目录。`results.json`、`blender.log` 和 EXR 留在该目录中。运行器逐轮验证返回码和用例。两轮像素摘要和 staging 状态需另行比较，见结果 JSON。后台成功应打印 `Passed 140 checks`，带 `--viewer` 应打印 `Passed 3 checks`。Viewer 需要可用的桌面会话。日志中的预期缺帧等错误须与 `canvas_cases.csv` 核对。零退出码和返回的图像同时通过检查才算成功。
+绑定工具核对二进制摘要并创建新的本机 ZIP，保留原预设包标识。直接绑定本机 Misc 的预设包已经通过 140 项 CPU 检查。**本机 ZIP 记录本地路径，应留在本机。** 不需要将插件安装到系统目录。运行器会在 `$out` 下逐次创建隔离目录并打印位置。每次从空白工程启动，使用临时配置、离线模式和独立扩展目录。`results.json`、`blender.log` 和 EXR 留在该目录中。运行器逐轮验证返回码和用例。记录两次运行打印的目录，分别赋给 $cpu 和 $gpu。在上述命令目录运行下列比较，检查 128 对输出的像素、画幅、12 对拒绝和实际发出请求时的 GPU 中转标志。另列出与本次基准逐字节一致的结果数，供跨机器比较。
+
+~~~powershell
+python -B "$tests/compare_canvas.py" "$cpu/results.json" "$gpu/results.json"
+~~~
+
+后台成功应打印 `Passed 140 checks`，带 `--viewer` 应打印 `Passed 3 checks`。Viewer 需要可用的桌面会话。日志中的预期缺帧等错误须与 `canvas_cases.csv` 核对。零退出码和返回的图像同时通过检查才算成功。
 
 可选的进程和大图检查独立运行，默认不会分配 UHD 图像。`--renew` 执行 66 次交替尺寸的请求。每个 `--size` 检查执行 6 次，单色和四节点链路各 3 次。查看 `results.json` 的 `seconds` 获取每次从渲染到写入的用时。
 
