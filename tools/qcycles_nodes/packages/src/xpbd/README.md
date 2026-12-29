@@ -1,5 +1,7 @@
 # XPBD · 布料与绳索
 
+[属性速查表](../ATTRIBUTES.md)列出输入、输出及内部保留名称。
+
 这是 Windows x64 上的独立 QCycles 几何节点包。需要提供 `variable_mesh_v1`、`simulation_zone_v1` 和 `menu_group_v1` 的 QCycles SDK。插件使用双精度 CPU 解算，结果以 Blender 原生单精度网格及属性存入模拟区。
 
 ## 从菜单开始

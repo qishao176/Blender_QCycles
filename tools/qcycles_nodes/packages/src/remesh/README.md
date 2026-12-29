@@ -1,5 +1,7 @@
 # Quad Remesh · 四边形重拓扑
 
+[属性速查表](../ATTRIBUTES.md)列出输入、输出及内部保留名称。
+
 通过几何节点调用独立的 QuadriFlow CPU 进程，重建可继续编辑的四边形网格。适用于支持 `variable_mesh_v1` 和 `menu_group_v1` 的 QCycles 5.3 Windows x64。官方原版 Blender 缺少这套节点接口。
 
 ## 使用

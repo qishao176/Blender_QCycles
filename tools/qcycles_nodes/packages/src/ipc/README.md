@@ -1,5 +1,7 @@
 # IPC · CUDA 0.1
 
+[属性速查表](../ATTRIBUTES.md)列出输入、输出及内部保留名称。
+
 此包单独依赖 Windows x64 CPython 3.10、官方 PyPI pyuipc 1.0.1 和兼容 NVIDIA 驱动。仅在独立进程加载它们。ZIP 不分发 Python、libuipc、CUDA、驱动或其他运行库。安装脚本见同目录 prepare_runtime.py。先配置 QCYCLES_NODE_DEPS 的绝对路径，再启动 Blender。对受信任的包手动启用节点扩展。
 
 在几何节点中添加 Tetrahedral Contact。每连续四个顶点必须构成一个独立、非退化、闭合的四面体，面必须是三角形，初始形状不得穿插。第一路为软体，第二路为固定仿射刚体。使用局部坐标、米、秒和帕。默认 Young Modulus 为 40000 Pa。求解步长须在 0 至 50 毫秒之间，0 表示初始化。每路最多 4096 顶点。重力沿负 Z。仅支持无摩擦接触和 BDF1。没有通用体网格划分、双向自由刚体反馈、BDF2 历史或自动恢复任意私有状态。
