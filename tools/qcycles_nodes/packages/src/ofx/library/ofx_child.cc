@@ -51,13 +51,19 @@ static void process(const Binding& b){
  action(kOfxActionUnload);
 }
 
+#include "canvas_child.hh"
 static int service(Payload& q,float *pixels,size_t capacity){
- if(q.magic!=stamp||q.which>=bindings.size()||!q.w||!q.h||q.w>3840||q.h>2160)return 2;
+ if(q.magic!=stamp||q.which>=bindings.size())return 2;
+ nativeCanvas=bindings[q.which].canvas;
+ if(q.purpose!=unsigned(nativeCanvas!=0))return 2;
+ outputBox={q.w,q.h,0,0};
+ if(!outputBox.valid()||(!nativeCanvas&&(q.w>3840||q.h>2160)))return 2;
  const auto&b=bindings[q.which];
  const auto&source=binaries.at(b.bundle);
  W=q.w;Y=q.h;N=W*Y*4;frame=b.frame;last=b.last;pattern="wire";save=false;passes=1;
- const uint64_t size=4ull*(uint64_t(q.outputStart)+N+guardFloats);
- if(size>capacity||size>maxTransfer||q.curvePoints>1024||q.outputStart!=q.inputs+9ull*q.curvePoints)return 11;
+ const uint64_t size=nativeCanvas?4ull*q.inputs:4ull*(uint64_t(q.outputStart)+N+guardFloats);
+ if(nativeCanvas&&(q.curvePoints||q.outputStart||q.requested))return 11;
+ if(size>capacity||size>maxTransfer||q.curvePoints>1024||(!nativeCanvas&&q.outputStart!=q.inputs+9ull*q.curvePoints))return 11;
  settings=b.values;glRequested=b.gpu==1;computeMode=b.gpu>1&&b.gpu<5?b.gpu:0;honorIdentity=b.identity;continuous=b.continuous;viewCount=b.views;
  int lane=0,preset=0,alphaPolicy=0;const float*matte=nullptr;
  bool press=!b.button.empty();
@@ -65,8 +71,16 @@ static int service(Payload& q,float *pixels,size_t capacity){
    auto&c=b.controls[i];
    for(unsigned j=0;j<c.width;j++){
     unsigned component=c.offset+j;
-    double x=q.control[i][j],axis=component?Y:W;
-    if(!isfinite(x)||x<float(c.lo[j])||x>float(c.hi[j]))return 3;
+    double x,axis=component?Y:W;
+    if(c.wire){
+      int32_t raw;
+      memcpy(&raw,q.control[i],sizeof(raw));
+      if(raw<c.lo[0]||raw>c.hi[0])return 3;
+      x=raw;
+    }else{
+      x=q.control[i][j];
+      if(!isfinite(x)||x<float(c.lo[j])||x>float(c.hi[j]))return 3;
+    }
     switch(c.mode){
      case ViewIndex:renderView=(int)round(x);continue;
      case CurveLane:lane=(int)round(x);continue;
@@ -94,14 +108,16 @@ static int service(Payload& q,float *pixels,size_t capacity){
  for(unsigned i=0;i<b.clips.size();i++){
    auto&c=b.clips[i];
    if(q.image[i]==noImage){if(c.required)throw 62;continue;}
-   size_t count=(size_t)W*Y*c.width;
+   PixelBox box=nativeCanvas?q.domains[i]:PixelBox{q.w,q.h,0,0};
+   if(!box.valid())return 11;
+   size_t count=box.area()*c.width;
    if(q.image[i]!=cursor||cursor+count>q.inputs)return 11;
    double at=(c.absolute?1:frame)+c.dt;
    if(c.absolute){
      auto&end=fixedEnds[c.clip];if(end+1!=at)throw 21;end=at;
    }
    auto key=sampleKey(c.clip,at,c.view);
-   if(!inputs.emplace(key,ImageRef{pixels+cursor,int(c.width)}).second)return 11;
+   if(!inputs.emplace(key,ImageRef{pixels+cursor,int(c.width),box}).second)return 11;
    cursor+=count;
  }
  if(cursor!=q.inputs)return 11;
@@ -123,9 +139,25 @@ static int service(Payload& q,float *pixels,size_t capacity){
    }
  }
  auto*result=pixels+q.outputStart;
- if(!fitBounds&&!multiLayer&&!rgbOutput&&!honorIdentity)directOutput=result;
- if(!guardIntact(result+N))return 11;
+ if(nativeCanvas){
+   if(fitBounds||multiLayer||alphaPolicy||honorIdentity||b.gpu)return 11;
+   pendingInput=&q;approveCanvas=acceptCanvas;
+ }else{
+   if(!fitBounds&&!multiLayer&&!rgbOutput&&!honorIdentity)directOutput=result;
+   if(!guardIntact(result+N))return 11;
+ }
  process(b);
+ if(nativeCanvas){
+   if(!pendingResult||!directWritten||!directOutput)return 11;
+   N=int(outputBox.area()*4);result=directOutput;
+   if(rgbOutput){
+     // OFX wrote packed RGB. Expand in reverse within the admitted RGBA block.
+     if(!isnan(result[3*N/4]))throw 22;
+     for(int i=N/4-1;i>=0;--i){
+       memmove(result+4*i,result+3*i,3*sizeof(float));result[4*i+3]=1.f;
+     }
+   }
+ }
  if(!guardIntact(result+N))throw 22;
  if(!lib||!GetModuleHandleW(source.path.c_str())||(directOutput?!directWritten:sdkResult.size()!=N)||temporal||restricted||usedIdentity!=bool(b.identity)||glActive!=(b.gpu==1)||computeMode!=(b.gpu>1&&b.gpu<5?b.gpu:0))return 4;
  if(!directOutput&&!copyFinite(result,sdkResult.data(),N))return 6;
@@ -149,6 +181,12 @@ static int service(Payload& q,float *pixels,size_t capacity){
    if(it==results.end()||it->second.size()<=aux.component||!isfinite(it->second.at(aux.component)))throw 76;
    q.aux[i]=float(it->second.at(aux.component));
  }
+ if(nativeCanvas){
+   auto&reply=*pendingResult;
+   reply.pid=GetCurrentProcessId();reply.done=stamp;reply.count=N;
+   strncpy_s(reply.trace,requestTrace.c_str(),_TRUNCATE);
+   return 0;
+ }
  q.pid=GetCurrentProcessId();q.done=stamp;q.count=N;q.identity=usedIdentity;
  q.reusedDevice=computeMode?compute.reuseHits:glActive?glctx.reuseHits:0;
  q.texIn=texturesIn;q.texOut=texturesOut;q.ns=elapsedNs;
@@ -158,6 +196,10 @@ static int service(Payload& q,float *pixels,size_t capacity){
 // No clip, OFX instance, parameter values, analysis key or input address
 // survives the response. The module, context and bounded device storage may persist.
 static void clearJob(){
+ approveCanvas=nullptr;pendingInput=nullptr;
+ if(pendingResult)UnmapViewOfFile(pendingResult);
+ pendingResult=nullptr;
+ nativeCanvas=0;outputBox={};requestTrace.clear();missingPlane.clear();
  encoding=0;vector<float>().swap(straightPixels);
  directOutput=nullptr;directWritten=false;compute.clear();inputs.clear();sequence.clear();owned.clear();fixedEnds.clear();layers.clear();selectedPlane.clear();
  renderView=0;fitBounds=projectLayer=0;rgbOutput=multiLayer=false;sampleLocation=.5;
@@ -180,6 +222,8 @@ static int processMapping(HANDLE handle,uint32_t& effect){
    catch(int e){code=100+e;}catch(const bad_alloc&){code=108;}catch(...){code=12;}
   }
  }
+ if(code&&pendingInput&&!missingPlane.empty())
+   strncpy_s((pendingResult?pendingResult:pendingInput)->trace,missingPlane.c_str(),_TRUNCATE);
  clearJob();
  UnmapViewOfFile(q);return code;
 }
@@ -193,7 +237,8 @@ int wmain(int argc,wchar_t**argv){
  }
  auto*slot=(Mailbox*)MapViewOfFile(h[0],FILE_MAP_WRITE,0,0,sizeof(Mailbox));
  if(!slot)return 10;
- uint32_t effect=noImage,serial=0;
+ uint32_t effect=noImage;
+ childSlot=slot;childReady=h[1];childDone=h[2];
  for(;;){
   const bool warm=compute.hasBlocks()||glctx.hasBlocks();
   DWORD state=WaitForSingleObject(h[1],warm?6000:15000);
@@ -211,6 +256,7 @@ int wmain(int argc,wchar_t**argv){
   HANDLE section=(HANDLE)slot->transfer;
   int rc=processMapping(section,effect);
   CloseHandle(section);
+  if(slot->state==2)break;
   slot->response=serial;slot->status=rc;
   InterlockedExchange(&slot->state,0);
   if(!SetEvent(h[2]))return 11;

@@ -10,12 +10,48 @@ using namespace std;
 #include "transfer.hh"
 #include "example_worker.hh"
 #include "runner.hh"
+static void explain(const Binding&b,Reply&r,DWORD rc){
+   if(rc==180)strcpy_s(r.diagnostic,"OFX requested unavailable samples. Connect the requested frames or adjust the time range.");
+   else if(rc==191)strcpy_s(r.diagnostic,"Invalid OFX ROI, time range, output PAR or format. Canvas mode requires square pixels.");
+   else if(rc==192)strcpy_s(r.diagnostic,"The OFX effect does not support independent image domains.");
+   else if(rc==193)strcpy_s(r.diagnostic,"The OFX effect cannot run in generator context.");
+   else if(rc==901)strcpy_s(r.diagnostic,"Could not start OFX child. Check node policy and worker budget.");
+   else if(rc==190)strcpy_s(r.diagnostic,"Could not unpremultiply the input safely. Check alpha and RGB.");
+   else if(rc==181)strcpy_s(r.diagnostic,"No compatible GPU or system driver for the requested API.");
+   else if(rc==185||rc==186||rc==188||rc==1102)strcpy_s(r.diagnostic,"GPU render or device transfer failed. No automatic CPU fallback.");
+   else if(rc==187||rc==189)strcpy_s(r.diagnostic,"OFX no longer supports the requested compute mode.");
+   else if(rc==101&&b.gpu>1)strcpy_s(r.diagnostic,"GPU action failed. Check the OFX plugin and requested device.");
+   else if(rc==101&&b.gpu)strcpy_s(r.diagnostic,"OFX OpenGL render failed. Check GLSL, shader inputs and the device.");
+   else if(rc==101)strcpy_s(r.diagnostic,"OFX action failed. Check source images, program and parameters.");
+   else if(rc==903)strcpy_s(r.diagnostic,"OFX child stopped or sent an invalid reply.");
+   else if(rc==182)strcpy_s(r.diagnostic,"OFX bundle missing, changed or unloadable");
+   else if(rc==183)strcpy_s(r.diagnostic,"OFX ID or version mismatch");
+   else if(rc==902)strcpy_s(r.diagnostic,"OFX render exceeded 60 s");
+   else if(rc==121)strcpy_s(r.diagnostic,"OFX requested a missing time, view or mask sample");
+   else if(rc==161)strcpy_s(r.diagnostic,"Invalid OFX parameter set for the selected context.");
+   else if(rc==107||rc==162)strcpy_s(r.diagnostic,"OFX requires a different image, clip or alpha format");
+   else if(rc==122)strcpy_s(r.diagnostic,"OFX exceeded the image bounds. Child stopped.");
+   else if(rc==123||rc==6)strcpy_s(r.diagnostic,"OFX output contains missing or non-finite pixels");
+   else if(rc==171||rc==172)strcpy_s(r.diagnostic,"OFX needs a hardware OpenGL context. Choose the CPU node if available.");
+   else if(rc==173||rc==174)strcpy_s(r.diagnostic,"OFX GPU texture transfer failed");
+   else if(rc==175)strcpy_s(r.diagnostic,"Curve X must increase. Avoid reversed or crossing handles.");
+   else if(rc==176)strcpy_s(r.diagnostic,"OFX analysis produced no value. Check reference, current frame and search area.");
+   else if(rc==177)strcpy_s(r.diagnostic,"OFX reported a render error. Check clips and parameters.");
+   else if(rc==178)strcpy_s(r.diagnostic,"OFX output bounds are invalid or exceed the intermediate canvas budget.");
+   else if(rc==179)strcpy_s(r.diagnostic,"Selected OFX output plane is missing. Connect the named layer or select Color.");
+   else if(rc==215)strcpy_s(r.diagnostic,"OFX reported a restriction. No image was committed.");
+   else sprintf_s(r.diagnostic,"OFX child failed %lu in %.39s",rc,b.effect.c_str());
+}
+#include "canvas_worker.hh"
 static uint32_t run(const Task&t,Reply&r){
  Section in(t.input),output(t.output);
+ if(t.header.opcode==FillOutput)return pending.fill(t,r,output);
+ pending.cancel();
  if(!t.input||!t.output||t.source_size||t.release_event||t.session||t.tick||t.triangles)return Unsupported;
  auto it=find_if(bindings.begin(),bindings.end(),[&](const Binding&b){return same(t.effect,b.effect.c_str());});
  if(it==bindings.end())return Unsupported;
  const auto&b=*it;
+ if(b.canvas)return pending.describe(t,r,in,output,b);
  const auto W=t.header.reserved,Y=t.reserved;
  const unsigned imgs=unsigned(b.clips.size()),controls=unsigned(b.controls.size());
  const unsigned dst=imgs+controls,end=dst+1+unsigned(b.outputs.size());
@@ -105,31 +141,7 @@ static uint32_t run(const Task&t,Reply&r){
  if(rc||q.done!=stamp||!pid||q.pid!=pid||q.count!=N||GetModuleHandleW(binaries.at(b.bundle).path.c_str())||
     (b.gpu&&b.gpu!=5&&(!q.texOut||q.renderer[0]==0))||(b.gpu==5&&(q.texIn||q.texOut||q.ns||q.renderer[0]))||q.identity!=b.identity){
    if(!rc)runner.reset();
-   if(rc==901)strcpy_s(r.diagnostic,"Could not start OFX child. Check node policy and worker budget.");
-   else if(rc==190)strcpy_s(r.diagnostic,"Could not unpremultiply the input safely. Check alpha and RGB.");
-   else if(rc==181)strcpy_s(r.diagnostic,"No compatible GPU or system driver for the requested API.");
-   else if(rc==185||rc==186||rc==188||rc==1102)strcpy_s(r.diagnostic,"GPU render or device transfer failed. No automatic CPU fallback.");
-   else if(rc==187||rc==189)strcpy_s(r.diagnostic,"OFX no longer supports the requested compute mode.");
-   else if(rc==101&&b.gpu>1)strcpy_s(r.diagnostic,"GPU action failed. Check the OFX plugin and requested device.");
-   else if(rc==101&&b.gpu)strcpy_s(r.diagnostic,"OFX OpenGL render failed. Check GLSL, shader inputs and the device.");
-   else if(rc==101)strcpy_s(r.diagnostic,"OFX action failed. Check source images, program and parameters.");
-   else if(rc==903)strcpy_s(r.diagnostic,"OFX child stopped or sent an invalid reply.");
-   else if(rc==182)strcpy_s(r.diagnostic,"OFX bundle missing, changed or unloadable");
-   else if(rc==183)strcpy_s(r.diagnostic,"OFX ID or version mismatch");
-   else if(rc==902)strcpy_s(r.diagnostic,"OFX render exceeded 60 s");
-   else if(rc==121)strcpy_s(r.diagnostic,"OFX requested a missing time, view or mask sample");
-   else if(rc==107||rc==162)strcpy_s(r.diagnostic,"OFX requires a different image, clip or alpha format");
-   else if(rc==122)strcpy_s(r.diagnostic,"OFX exceeded the image bounds. Child stopped.");
-   else if(rc==123||rc==6)strcpy_s(r.diagnostic,"OFX output contains missing or non-finite pixels");
-   else if(rc==171||rc==172)strcpy_s(r.diagnostic,"OFX needs a hardware OpenGL context. Choose the CPU node if available.");
-   else if(rc==173||rc==174)strcpy_s(r.diagnostic,"OFX GPU texture transfer failed");
-   else if(rc==175)strcpy_s(r.diagnostic,"Curve X must increase. Avoid reversed or crossing handles.");
-   else if(rc==176)strcpy_s(r.diagnostic,"OFX analysis produced no value. Check reference, current frame and search area.");
-   else if(rc==177)strcpy_s(r.diagnostic,"OFX reported a render error. Check clips and parameters.");
-   else if(rc==178)strcpy_s(r.diagnostic,"OFX output bounds are invalid or exceed the intermediate canvas budget.");
-   else if(rc==179)strcpy_s(r.diagnostic,"Selected OFX output plane is missing. Connect the named layer or select Color.");
-   else if(rc==215)strcpy_s(r.diagnostic,"OFX reported a restriction. No image was committed.");
-   else sprintf_s(r.diagnostic,"OFX child failed %lu in %.39s",rc,b.effect.c_str());
+   explain(b,r,rc);
    return ComputationFailed;
  }
  if(!guardIntact(result+N)){

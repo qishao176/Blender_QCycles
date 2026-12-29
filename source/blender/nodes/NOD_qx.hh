@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "QX_wire.hh"
@@ -22,7 +23,19 @@ class NodeDeclarationBuilder;
 }
 
 namespace nodes::qx {
+struct AttributeColumn {
+  std::string name;
+  uint32_t domain, type;
+};
 struct Port {
+  std::vector<AttributeColumn> columns;
+  uint32_t component = 0;
+  int integer = 0;
+  std::string text;
+  std::vector<std::pair<int, std::string>> menu;
+  bool valid_menu(int value) const;
+  static bool copy_text(void *dst, const std::string &value);
+
   std::string id, name, source, mute, private_type;
   uint32_t type = 0;
   size_t source_index = 0;
@@ -111,6 +124,8 @@ struct Plan {
   uint64_t input_bytes = 0, output_bytes = 0;
   uint64_t private_epoch = 0;
   bool private_output = false;
+  uint32_t variable = 0;
+  std::vector<AttributeColumn> columns;
   explicit Plan(const Effect &effect);
   bool add(uint32_t shape, uint64_t count, bool needed);
   bool reserve(const Module &module,
@@ -139,6 +154,9 @@ struct Batch {
   /* Host-only, valid until the synchronous request returns. */
   bool protected_output = false;
   std::function<bool()> is_canceled;
+  /* Synchronous host validation on the private snapshot, before releasing the package lane.
+   * Build only an unpublished candidate. Never evaluate another node from here. */
+  std::function<std::string(const qx_wire::OutputShape &, const float *)> validate_geometry;
   Preview preview;
   GeometrySample sample;
   const int *triangles = nullptr;
@@ -167,6 +185,7 @@ bool fits_image(const Module &module,
                 Reservation *lease = nullptr);
 struct ResourceLease;
 struct Candidate {
+  qx_wire::OutputShape shape{};
   std::shared_ptr<ResourceLease> resources;
   std::unique_ptr<float[]> data;
   std::string warning;

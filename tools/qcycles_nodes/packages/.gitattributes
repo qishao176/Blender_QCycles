@@ -1,3 +1,5 @@
 # Keep small installable archives directly downloadable from this source branch.
 win64/*.zip -filter -text -diff -merge
 win64/*.blend -filter -text -diff -merge
+# Keep the small, searchable test matrices accessible without Git LFS.
+src/ofx/library/tests/*.csv -filter text eol=lf diff merge

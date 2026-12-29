@@ -1,6 +1,13 @@
-# QCycles 节点 SDK 开发指引与验收 1.19
+# QCycles 节点 SDK 开发指引与验收 1.21
 
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
+
+## 1.21 实例与回归
+
+- [独立安装包与可编辑示例](../tools/qcycles_nodes/packages/README.md)包含动态点云、液面、布料与绳索、软体接触、重拓扑和多尺寸合成案例。按实际用到的 FEATURES 启用端口，缺能力时在注册阶段报告原因。示例工程保留原生时间范围和原生 Bake。
+- [参数与画布](../tools/qcycles_nodes/tests/typed_inputs/verify.py)可在 VS x64 终端中以 Python 直接运行，唯一参数为 Blender 可执行文件。使用临时 ZIP，检查原生连线、保存重开、整数精度、1×1 与单值、CPU 与 GPU 合成的失败恢复。
+- [几何、生命周期和组件](../tools/qcycles_nodes/tests/variable_geometry/README.md)覆盖新建点云和网格、无效输出、真实进程退出、原生模拟区回滚、撤销、重做、打包渲染、曲线和实例对照。仅运行自己的受信任测试 Worker。
+- 运行仓库 tests/qcycles_nodes 中的 build_packages.py 和 run_windows.ps1 检查既有固定协议、私有连线、时间线及 GPU 合成。测试用隔离的工厂环境。机型相关的数值仅供对照。
 
 ## 从空目录做出可拖入的 ZIP
 

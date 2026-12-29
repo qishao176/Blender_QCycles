@@ -16,7 +16,7 @@ FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1"
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
                       "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1", "gizmo_interaction_v1",
-                      "menu_group_v1", "curve_defaults_v1", "curve_splines_v1"})
+                      "menu_group_v1", "curve_defaults_v1", "curve_splines_v1", "variable_mesh_v1", "image_domain_v1", "typed_inputs_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
 _menu_groups = {}
@@ -151,16 +151,21 @@ def _translations(data, key, tagline):
 
 # Advertise only native shapes with an implemented snapshot adapter. The compact
 # host string is saved on the node so reopening never depends on an installed ZIP.
+_TYPED_INPUTS = {name: ("SINGLE",) for name in
+                 ("NodeSocketInt", "NodeSocketBool", "NodeSocketString", "NodeSocketMenu")}
 SOCKET_SCHEMA = {
-    "GeometryNodeTree": {"NodeSocketBundle": ("SINGLE",), "NodeSocketGeometry": ("SINGLE",), "NodeSocketFloat": ("SINGLE", "FIELD", "EDGE_FIELD"),
-                         "NodeSocketBool": ("EDGE_FIELD",),
+    "GeometryNodeTree": {**_TYPED_INPUTS, "NodeSocketBundle": ("SINGLE",),
+                         "NodeSocketGeometry": ("SINGLE", "MESH", "POINTS"),
+                         "NodeSocketFloat": ("SINGLE", "FIELD", "EDGE_FIELD"),
+                         "NodeSocketBool": ("EDGE_FIELD", "SINGLE"),
                          "NodeSocketVector": ("SINGLE", "FIELD")},
-    "CompositorNodeTree": {name: ("SINGLE", "DYNAMIC")
+    "CompositorNodeTree": _TYPED_INPUTS | {name: ("SINGLE", "DYNAMIC")
                            for name in ("NodeSocketFloat", "NodeSocketVector", "NodeSocketColor")},
 }
 
 
 _SOCKET_UNITS = {
+    "NodeSocketInt": {"NONE"},
     "NodeSocketFloat": {"NONE", "FACTOR", "PERCENTAGE", "PIXEL", "ANGLE", "DISTANCE", "TIME",
                         "TIME_ABSOLUTE", "MASS", "FREQUENCY", "WAVELENGTH", "COLOR_TEMPERATURE"},
     "NodeSocketVector": {"NONE", "FACTOR", "PERCENTAGE", "PIXEL", "TRANSLATION", "XYZ",
@@ -175,6 +180,11 @@ def _socket_ui(port, index):
     typ = port["type"]
     unit = port.get("subtype", "NONE")
     _check(isinstance(unit, str) and unit in _SOCKET_UNITS.get(typ, ()), "invalid socket subtype")
+    if typ == "NodeSocketInt":
+        lo = port.get("soft_min", -2**31)
+        hi = port.get("soft_max", 2**31 - 1)
+        _check(type(lo) is type(hi) is int and -2**31 <= lo < hi < 2**31, "invalid integer bounds")
+        return f"u {index} NONE {lo} {hi}"
     bounds = []
     for key, fallback in (("soft_min", 0), ("soft_max", 1 if unit == "FACTOR" else 100)):
         if key not in port and unit not in {"FACTOR", "PERCENTAGE"}:
@@ -206,7 +216,13 @@ def _schema(node, *, registration=False):
     tree = s["tree"]
     _check(isinstance(tree, str) and tree in SOCKET_SCHEMA, "UNSUPPORTED_TREE")
     comp = tree == "CompositorNodeTree"
-    lines = ["1C" if comp else "1G"]
+    _check(isinstance(s["outputs"], list), "outputs must be a list")
+    variable = any(isinstance(port, dict) and port.get("structure") in {"MESH", "POINTS", "CANVAS"}
+                   for port in s["outputs"])
+    if variable:
+        _check(len(s["outputs"]) == 1 and "preview" not in node and node.get("gizmo", "none") == "none",
+               "variable outputs require a single geometry or canvas")
+    lines = ["1I" if comp and variable else "1C" if comp else "1G"]
     ui = []
     inputs, seen, bypass = {}, set(), set()
     for side in ("inputs", "outputs"):
@@ -215,16 +231,30 @@ def _schema(node, *, registration=False):
         for port in s[side]:
             required = {"id", "name", "type", "structure"}
             private = isinstance(port, dict) and port.get("type") == "NodeSocketBundle"
+            if isinstance(port, dict) and port.get("type") == "NodeSocketMenu":
+                required.add("items")
             if private:
                 required |= {"private_type", "version"}
             optional = {"from", "mute"} if output else {"default", "soft_min", "soft_max", "subtype", "hide"}
+            if isinstance(port, dict) and port.get("structure") in {"MESH", "POINTS"}:
+                optional.add("attributes")
             _check(isinstance(port, dict) and required <= port.keys()
                    and port.keys() <= required | optional, "port fields")
             ident, name, typ, shape = (port[k] for k in ("id", "name", "type", "structure"))
-            _check(_identifier(ident) and ident not in seen and _label(name), "port ID or name")
+            # SocketPlane.id holds 40 bytes including the terminating NUL.
+            _check(_identifier(ident) and len(ident) < 40 and ident not in seen and _label(name), "port ID or name")
             _check(type(port.get("hide", False)) is bool, "hide requires a boolean")
             seen.add(ident)
-            _check(isinstance(typ, str) and shape in SOCKET_SCHEMA[tree].get(typ, ())
+            if variable:
+                _check(typ != "NodeSocketBundle" and shape not in {"FIELD", "EDGE_FIELD"} and
+                       (typ != "NodeSocketGeometry" or shape in {"MESH", "POINTS"}), "variable port")
+            else:
+                _check(shape not in {"MESH", "POINTS"}, "variable output required")
+            _check(not output or typ not in _TYPED_INPUTS, "parameter types are input-only")
+            if typ == "NodeSocketInt":
+                _check(type(port.get("default", 0)) is int and -2**31 <= port.get("default", 0) < 2**31, "integer default")
+            _check(isinstance(typ, str) and (shape in SOCKET_SCHEMA[tree].get(typ, ())
+                   or (comp and output and shape == "CANVAS" and typ == "NodeSocketColor"))
                    and not (output and shape in {"FIELD", "EDGE_FIELD"})
                    and (shape != "EDGE_FIELD" or node.get("preview") == "surface"), "UNSUPPORTED_SOCKET or structure")
             if typ == "NodeSocketBool":
@@ -239,7 +269,7 @@ def _schema(node, *, registration=False):
             geometry = typ == "NodeSocketGeometry"
             source, mute = port.get("from", "-"), port.get("mute", "-")
             if output:
-                _check((isinstance(source, str) and inputs.get(source) == typ) if geometry else "from" not in port,
+                _check((isinstance(source, str) and inputs.get(source) == typ) if geometry and not variable else "from" not in port,
                        "geometry output requires a source")
                 if "mute" in port:
                     _check(isinstance(mute, str) and inputs.get(mute) == typ, "invalid mute path")
@@ -247,8 +277,29 @@ def _schema(node, *, registration=False):
                     _check(len(bypass) == 1, "UNSUPPORTED multiple mute sources")
             else:
                 inputs[ident] = typ
+            if typ == "NodeSocketString":
+                value = port.get("default", "")
+                _check(isinstance(value, str) and "\x00" not in value and len(value.encode()) < 1024,
+                       "invalid text default")
+                lines.append(f"i {ident} {typ} SINGLE:{value.encode().hex()} - - 0 0 0 0 {name}")
+                continue
+            if typ == "NodeSocketMenu":
+                items = port["items"]
+                _check(isinstance(items, list) and 1 <= len(items) <= 256, "menu size")
+                ids, labels = set(), set()
+                for item in items:
+                    _check(isinstance(item, dict) and set(item) == {"id", "name"} and
+                           type(item["id"]) is int and 0 <= item["id"] < 2**31 and item["id"] not in ids
+                           and _label(item["name"]) and item["name"] not in labels, "invalid menu item")
+                    ids.add(item["id"])
+                    labels.add(item["name"])
+                value = port.get("default", items[0]["id"])
+                _check(type(value) is int and value in ids, "unknown menu default")
+                encoded = "".join(f":{item['id']},{item['name'].encode().hex()}" for item in items)
+                lines.append(f"i {ident} {typ} SINGLE{encoded} - - {value} 0 0 0 {name}")
+                continue
             width = 0 if private else {"NodeSocketFloat": 1, "NodeSocketVector": 3, "NodeSocketColor": 4,
-                     "NodeSocketGeometry": 0, "NodeSocketBool": 1}[typ]
+                     "NodeSocketGeometry": 0, "NodeSocketInt": 1, "NodeSocketBool": 1}[typ]
             _check(not geometry or "default" not in port, "geometry has no default")
             values = port.get("default", 0 if width == 1 else [0] * width)
             if typ == "NodeSocketBool":
@@ -259,6 +310,20 @@ def _schema(node, *, registration=False):
                    all(type(v) in {float, int} and abs(v) <= 3.40282346e38 and math.isfinite(v) for v in values),
                    "invalid socket default")
             defaults = " ".join(format(v, ".9g") for v in values + [0] * (4 - width))
+            if typ == "NodeSocketInt":
+                defaults = f"{values[0]} 0 0 0"
+            if "attributes" in port:
+                cols = port["attributes"]
+                _check(isinstance(cols, list) and len(cols) <= 32, "attribute columns")
+                names = set()
+                for col in cols:
+                    _check(isinstance(col, dict) and set(col) == {"name", "domain", "type"}
+                           and _identifier(col["name"]) and len(col["name"]) < 40
+                           and col["name"] != "position" and col["name"] not in names
+                           and col["domain"] in (("POINT",) if port["structure"] == "POINTS" else ("POINT", "EDGE", "FACE", "CORNER"))
+                           and col["type"] in ("FLOAT", "VECTOR", "INT", "BOOL"), "attribute column")
+                    names.add(col["name"])
+                    shape += ":" + col["name"] + "," + col["domain"] + "," + col["type"]
             lines.append(f"{side[0]} {ident} {typ} {shape} {source} {mute} {defaults} {name}")
     if any(p["structure"] == "FIELD" for p in s["inputs"]):
         _check("NodeSocketGeometry" in inputs.values(), "FIELD requires a mesh input")
@@ -451,6 +516,8 @@ def register_node_module(owner, filename, *, menu_groups=None, curve_factories=N
             _check(isinstance(node.get("compute"), str) and node["compute"] in _COMPUTE,
                    "compositor requires compute cpu, gpu or prefer_gpu")
             _check(node.get("gpu_compositor") in ("stage", "reject"), "compositor requires gpu_compositor stage or reject")
+            if kind == 9 and code.startswith("1I\n"):
+                _check(node["compute"] == "cpu", "canvas uses CPU wire operations, GPU compositor staging is allowed")
             allowed_gizmos = ("none", "translate") if kind == 2 else ("none",)
             _check(kind == 9 or node.get("gizmo", "none") in allowed_gizmos, "unsupported gizmo")
         else:

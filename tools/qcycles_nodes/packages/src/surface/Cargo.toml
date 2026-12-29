@@ -1,0 +1,11 @@
+[package]
+name = "qx_surface"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "surface.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+splashsurf_lib = { path = "../splashsurf/splashsurf_lib" }

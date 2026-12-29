@@ -7,7 +7,10 @@
 #include "BKE_attribute.hh"
 #include "BKE_compute_contexts.hh"
 #include "BKE_deform.hh"
+#include "BKE_global.hh"
 #include "BKE_mesh.hh"
+#include "BKE_pointcloud.hh"
+#include "DNA_pointcloud_types.h"
 #include "BKE_node_runtime.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLT_translation.hh"
@@ -19,6 +22,7 @@
 #include "GEO_mesh_split_edges.hh"
 #include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_qx.hh"
+#include "NOD_menu_value.hh"
 #include "QX_wire.hh"
 #include "RNA_access.hh"
 #include "UI_interface.hh"
@@ -233,6 +237,379 @@ static const BundleKey private_key = *BundleKey::from_str("Resource");
 
 /* Geometry is a native GeometrySet in the tree. Only the position view crosses
  * this adapter. Outputs inherit their declared source, including other components. */
+static bool extract_parameter(GeoNodeExecParams &params, const qx::Port &p, void *data)
+{
+  const UString id(p.id);
+  if (p.type == qx_wire::Utf8) {
+    return qx::Port::copy_text(data, params.extract_input<std::string>(id));
+  }
+  const int value = p.type == qx_wire::Int32   ? params.extract_input<int>(id) :
+                    p.type == qx_wire::Boolean ? int(params.extract_input<bool>(id)) :
+                                                 params.extract_input<MenuValue>(id).value;
+  memcpy(data, &value, 4);
+  return p.type != qx_wire::MenuIndex || p.valid_menu(value);
+}
+
+static std::string execute_component(GeoNodeExecParams &params,
+                                     const qx::Effect &effect,
+                                     const qx::Module &package,
+                                     qx::Batch &batch,
+                                     const qx_wire::SimulationSample &sample)
+{
+  using namespace qx_wire;
+  constexpr bke::AttrDomain domains[] = {bke::AttrDomain::Point,
+                                         bke::AttrDomain::Edge,
+                                         bke::AttrDomain::Face,
+                                         bke::AttrDomain::Corner};
+  qx::Plan plan(effect);
+  const auto &ports = effect.ports;
+  std::vector<GeometrySet> inputs(ports.size());
+  std::vector<float3> constants(ports.size());
+  std::vector<std::unique_ptr<char[]>> strings(ports.size());
+  const int zero = 0;
+  struct Read {
+    size_t socket;
+    const qx::AttributeColumn *column;
+  };
+  std::vector<Read> reads;
+  plan.planes.clear();
+  plan.input_bytes = 0;
+  uint64_t scratch = 0;
+  auto append = [&](const std::string &id,
+                    uint32_t type,
+                    uint32_t shape,
+                    uint32_t stride,
+                    uint64_t count,
+                    const void *data) {
+    SocketPlane d{{}, type, shape, 1, stride, 0, 0};
+    memcpy(d.id, id.c_str(), id.size() + 1);
+    plan.planes.push_back(d);
+    if (!plan.add(shape, count, true)) {
+      return false;
+    }
+    plan.inputs.back() = static_cast<const float *>(data);
+    return true;
+  };
+  for (size_t i = 0; i + 1 < ports.size(); i++) {
+    const qx::Port &p = ports[i];
+    const UString id(p.id);
+    if (!p.component) {
+      void *data = &constants[i];
+      if (p.type == Utf8) {
+        strings[i].reset(new (std::nothrow) char[text_stride]);
+        data = strings[i].get();
+      }
+      if (p.type == Int32 || p.type == Boolean || p.type == MenuIndex || p.type == Utf8) {
+        if (!data || !extract_parameter(params, p, data))
+          return "INVALID_PARAMETER";
+      }
+      else if (p.type == Vec3) {
+        constants[i] = params.extract_input<float3>(id);
+      }
+      else {
+        constants[i][0] = params.extract_input<float>(id);
+      }
+      if (!append(p.id, p.type, Single, effect.layout[i].stride, 1, data)) {
+        return "BAD_PARAMETER";
+      }
+      continue;
+    }
+    GeometrySet &input = inputs[i];
+    input = params.extract_input<GeometrySet>(id);
+    const Mesh *mesh = input.get_mesh();
+    const PointCloud *points = input.get_pointcloud();
+    if (input.has_instances() || input.has_curves() || input.has_volume() ||
+        input.has_grease_pencil() || (points && mesh) || (p.component == NewMesh && points))
+    {
+      return "EXPECTED_SINGLE_COMPONENT: separate components explicitly";
+    }
+    const Span<float3> pos = mesh   ? mesh->vert_positions() :
+                             points ? points->positions() :
+                                      Span<float3>();
+    if (!append(p.id, Positions, PointData, 12, pos.size(), pos.data())) {
+      return "BAD_POSITIONS";
+    }
+    if (p.component == NewMesh) {
+      if (!append(p.id,
+                  EdgePairs,
+                  EdgeData,
+                  8,
+                  mesh ? mesh->edges_num : 0,
+                  mesh ? mesh->edges().data() : nullptr) ||
+          !append(p.id,
+                  FaceStarts,
+                  FaceData,
+                  4,
+                  mesh ? int64_t(mesh->faces_num) + 1 : 1,
+                  mesh && mesh->faces_num ? mesh->face_offsets().data() : &zero) ||
+          !append(p.id,
+                  VertexIndices,
+                  CornerData,
+                  4,
+                  mesh ? mesh->corners_num : 0,
+                  mesh ? mesh->corner_verts().data() : nullptr) ||
+          !append(p.id,
+                  EdgeIndices,
+                  CornerData,
+                  4,
+                  mesh ? mesh->corners_num : 0,
+                  mesh ? mesh->corner_edges().data() : nullptr))
+      {
+        return "BAD_TOPOLOGY";
+      }
+    }
+    for (const auto &col : p.columns) {
+      const auto domain = domains[col.domain - PointData];
+      const int count = mesh ? mesh->attributes().domain_size(domain) : int(pos.size());
+      const int stride = col.type == Vec3 ? 12 : 4;
+      if (!append(col.name, col.type, col.domain, stride, count, nullptr)) {
+        return "BAD_ATTRIBUTE";
+      }
+      scratch += uint64_t(count) * stride;
+      reads.push_back({i, &col});
+    }
+  }
+  if (effect.layout.back().type == SimulationInfo &&
+      !append("$simulation", SimulationInfo, Single, sizeof(sample), 1, &sample))
+  {
+    return "BAD_CONTEXT";
+  }
+  const size_t header = plan.planes.size() * sizeof(SocketPlane);
+  plan.input_bytes += header;
+  for (SocketPlane &d : plan.planes) {
+    if (d.access) {
+      d.offset += header;
+    }
+  }
+  qx::Reservation lease;
+  if (!plan.reserve(package, lease, false, scratch)) {
+    return "BUDGET_EXCEEDED";
+  }
+  std::vector<std::unique_ptr<float[]>> packed;
+  /* Check large attribute and topology passes without polling on every element. */
+  constexpr size_t check_interval = 16384;
+  size_t index = 0;
+  for (size_t i = 0; i < plan.inputs.size(); i++) {
+    if (plan.inputs[i]) {
+      continue;
+    }
+    const SocketPlane &plane = plan.planes[i];
+    if (plane.type == Positions || plane.type == EdgePairs || plane.type == VertexIndices ||
+        plane.type == EdgeIndices)
+    {
+      continue;
+    }
+    if (index >= reads.size())
+      return "BAD_COLUMN_LAYOUT";
+    const auto &read = reads[index++];
+    if (!plane.count) {
+      continue;
+    }
+    const GeometrySet &geo = inputs[read.socket];
+    const auto attrs = geo.has_mesh() ? geo.get_mesh()->attributes() :
+                                        geo.get_pointcloud()->attributes();
+    const auto &col = *read.column;
+    const auto domain = domains[col.domain - PointData];
+    const auto meta = attrs.lookup_meta_data(col.name);
+    if (!meta || meta->domain != domain) {
+      return "MISSING_ATTRIBUTE " + col.name;
+    }
+    const auto read_values = [&]<typename T>() {
+      if (meta->data_type != bke::cpp_type_to_attribute_type(CPPType::get<T>())) {
+        return false;
+      }
+      const auto reader = attrs.lookup<T>(col.name);
+      if (!reader || reader.varray.size() != plane.count) {
+        return false;
+      }
+      auto &data = packed.emplace_back(new (std::nothrow) float[plane.count * plane.stride / 4]);
+      if (!data) {
+        return false;
+      }
+      for (int j = 0; j < int(plane.count); j++) {
+        if (j % check_interval == 0 && G.is_break) {
+          return false;
+        }
+        if constexpr (std::is_same_v<T, bool>) {
+          const int value = reader.varray[j];
+          memcpy(data.get() + j, &value, 4);
+        }
+        else {
+          const T value = reader.varray[j];
+          memcpy(data.get() + j * (sizeof(T) / 4), &value, sizeof(T));
+        }
+      }
+      plan.inputs[i] = data.get();
+      return true;
+    };
+    const bool ok = col.type == Scalar ? read_values.operator()<float>() :
+                    col.type == Vec3   ? read_values.operator()<float3>() :
+                    col.type == Int32  ? read_values.operator()<int>() :
+                                         read_values.operator()<bool>();
+    if (!ok) {
+      if (G.is_break) {
+        return "CANCELLED";
+      }
+      return "ATTRIBUTE_TYPE_OR_MEMORY " + col.name;
+    }
+  }
+  if (index != reads.size())
+    return "BAD_COLUMN_LAYOUT";
+  batch.plan = &plan;
+  batch.count = 1;
+  qx::Candidate result;
+  GeometrySet candidate;
+  batch.validate_geometry = [&](const OutputShape &s, const float *data) -> std::string {
+    packed.clear();
+    const auto cancelled = [&]() { return G.is_break || !qx::current(package, result.epoch); };
+    const auto finite = [&](const float *values, const size_t size) {
+      for (size_t i = 0; i < size; i += check_interval) {
+        if (cancelled() ||
+            !std::all_of(values + i,
+                         values + std::min(size, i + check_interval),
+                         [](float v) { return std::isfinite(v); }))
+        {
+          return false;
+        }
+      }
+      return true;
+    };
+    if (!finite(data, size_t(s.points) * 3)) {
+      return cancelled() ? "CANCELLED" : "NON_FINITE_POSITION";
+    }
+    if (s.kind == NewMesh) {
+      const auto *edges = reinterpret_cast<const int *>(data + size_t(s.points) * 3);
+      const int *offsets = edges + size_t(s.edges) * 2;
+      const int *verts = offsets + s.faces + 1;
+      const int *indices = verts + s.corners;
+      if (offsets[0] || offsets[s.faces] != int(s.corners)) {
+        return "BAD_FACE_OFFSETS";
+      }
+      for (uint32_t j = 0; j < s.edges; j++) {
+        if (j % check_interval == 0 && cancelled()) {
+          return "CANCELLED";
+        }
+        if (uint32_t(edges[2 * j]) >= s.points || uint32_t(edges[2 * j + 1]) >= s.points ||
+            edges[2 * j] == edges[2 * j + 1])
+        {
+          return "BAD_EDGE";
+        }
+      }
+      for (uint32_t j = 0; j < s.faces; j++) {
+        int start = offsets[j], end = offsets[j + 1];
+        if (end > int(s.corners) || int64_t(end) - start < 3) {
+          return "BAD_FACE_OFFSETS";
+        }
+        for (int k = start; k < end; k++) {
+          if (k % check_interval == 0 && cancelled()) {
+            return "CANCELLED";
+          }
+          if (uint32_t(verts[k]) >= s.points || uint32_t(indices[k]) >= s.edges) {
+            return "BAD_CORNER";
+          }
+          const int *edge = edges + 2ull * indices[k];
+          const int a = verts[k], b = verts[k + 1 == end ? start : k + 1];
+          if (!((edge[0] == a && edge[1] == b) || (edge[0] == b && edge[1] == a))) {
+            return "BAD_EDGE_ASSOCIATION";
+          }
+        }
+      }
+      Mesh *mesh = BKE_mesh_new_nomain(s.points, s.edges, s.faces, s.corners);
+      candidate = GeometrySet::from_mesh(mesh);
+      if (s.points)
+        memcpy(mesh->vert_positions_for_write().data(), data, size_t(s.points) * 12);
+      if (s.edges)
+        memcpy(mesh->edges_for_write().data(), edges, size_t(s.edges) * 8);
+      if (s.faces) {
+        memcpy(mesh->face_offsets_for_write().data(), offsets, size_t(s.faces + 1) * 4);
+        memcpy(mesh->corner_verts_for_write().data(), verts, size_t(s.corners) * 4);
+        memcpy(mesh->corner_edges_for_write().data(), indices, size_t(s.corners) * 4);
+      }
+      if (cancelled()) {
+        return "CANCELLED";
+      }
+      if (!bke::mesh_is_valid(*mesh, false)) {
+        return "INVALID_MESH";
+      }
+      data = reinterpret_cast<const float *>(indices + s.corners);
+    }
+    else {
+      PointCloud *cloud = BKE_pointcloud_new_nomain(PointCloudType::Points, s.points);
+      candidate = GeometrySet::from_pointcloud(cloud);
+      if (s.points)
+        memcpy(cloud->positions_for_write().data(), data, size_t(s.points) * 12);
+      data += size_t(s.points) * 3;
+    }
+    auto attrs = s.kind == NewMesh ? candidate.get_mesh_for_write()->attributes_for_write() :
+                                     candidate.get_pointcloud_for_write()->attributes_for_write();
+    for (const auto &col : plan.columns) {
+      if (cancelled()) {
+        return "CANCELLED";
+      }
+      /* A forbidden attribute is a schema error, even on an empty domain. */
+      if (!bke::allow_procedural_attribute_access(col.name) || col.name == "custom_normal" ||
+          (attrs.is_builtin(col.name) && col.name != "id" && col.name != "velocity"))
+      {
+        return "PROTECTED_ATTRIBUTE";
+      }
+      const auto domain = domains[col.domain - PointData];
+      const int n = attrs.domain_size(domain);
+      if (!n) {
+        continue;
+      }
+      const auto write = [&]<typename T>() {
+        auto writer = attrs.lookup_or_add_for_write_span<T>(col.name, domain);
+        if (!writer)
+          return false;
+        bool valid = writer.domain == domain && writer.span.size() == n;
+        if constexpr (std::is_same_v<T, bool>) {
+          for (int j = 0; valid && j < n; j++) {
+            if (j % check_interval == 0 && cancelled()) {
+              valid = false;
+              break;
+            }
+            uint32_t value;
+            memcpy(&value, data + j, 4);
+            valid = value <= 1;
+            writer.span[j] = value == 1;
+          }
+        }
+        else {
+          if constexpr (!std::is_same_v<T, int>) {
+            valid &= finite(data, n * (sizeof(T) / 4));
+          }
+          if (valid)
+            memcpy(writer.span.data(), data, n * sizeof(T));
+        }
+        writer.finish();
+        return valid;
+      };
+      const bool valid = col.type == Scalar ? write.operator()<float>() :
+                         col.type == Vec3   ? write.operator()<float3>() :
+                         col.type == Int32  ? write.operator()<int>() :
+                                              write.operator()<bool>();
+      if (!valid) {
+        return cancelled() ? "CANCELLED" : "INVALID_ATTRIBUTE " + col.name;
+      }
+      data += size_t(n) * (col.type == Vec3 ? 3 : 1);
+    }
+    return {};
+  };
+  const std::string error = qx::run(package, batch, lease, result);
+  batch.validate_geometry = {};
+  if (!error.empty()) {
+    return error;
+  }
+  if (!qx::current(package, result.epoch) || G.is_break) {
+    return "CANCELLED";
+  }
+  if (!result.warning.empty()) {
+    params.error_message_add(NodeWarningType::Warning, result.warning);
+  }
+  params.set_output(UString(ports.back().id), std::move(candidate));
+  return {};
+}
+
 static std::string execute_schema(GeoNodeExecParams &params,
                                   const qx::Effect &effect,
                                   const qx::Module &package,
@@ -271,6 +648,9 @@ static std::string execute_schema(GeoNodeExecParams &params,
         }
       }
     }
+  }
+  if (ports.back().component) {
+    return execute_component(params, effect, package, batch, sample);
   }
   if (effect.preview) {
     const auto *data = params.user_data()->call_data->modifier_data;
@@ -469,6 +849,9 @@ static std::string execute_schema(GeoNodeExecParams &params,
             MutableSpan<float3>(reinterpret_cast<float3 *>(dst), primary->verts_num));
       }
       evaluator.evaluate();
+    }
+    else if (p.type == Int32 || p.type == Boolean || p.type == MenuIndex || p.type == Utf8) {
+      if (!extract_parameter(params, p, dst)) return "INVALID_PARAMETER";
     }
     else if (p.type == Scalar) {
       *dst = params.extract_input<float>(id);

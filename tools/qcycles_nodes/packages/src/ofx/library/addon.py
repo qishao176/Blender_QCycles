@@ -12,6 +12,23 @@ CN.update({'Kernel rows':'卷积矩阵','Strength':'强度','Color samples':'颜
 CN.update({'temp':'色温','tint':'色调','hue':'色相','sat':'饱和度','gamma':'伽马','lift':'暗部','lift anchor':'暗部锚点','gain anchor':'增益锚点','gang rgb':'联动 RGB','gang all':'联动通道','colour space':'颜色空间','process':'处理方式','options':'选项','filter type':'滤镜类型','blur':'模糊','sharpen':'锐化','threshold':'阈值','scale':'缩放','normalise':'归一化','display':'显示','output alpha':'输出 Alpha','display alpha':'显示 Alpha','display highlights':'显示高光','source log':'输入对数空间','display high frequency':'显示高频','preserve luma':'保留亮度','preserve saturation':'保留饱和度','luma math':'亮度算法','red channel':'红通道','green channel':'绿通道','blue channel':'蓝通道','red':'红','green':'绿','blue':'蓝','alpha':'Alpha','row 1':'第一行','row 2':'第二行','row 3':'第三行'})
 for _k,_v in [('gain','增益'),('lift','暗部'),('offset','偏移'),('gamma','伽马')]:
     for _ch in 'RGB':CN[_k+' '+_ch]=_v+' '+_ch
+CN.update({
+    'Size w ×':'宽度倍率','Size h ×':'高度倍率','Bottom Left X Δpx':'左下角 X（像素）',
+    'Bottom Left Y Δpx':'左下角 Y（像素）','Add Pixels w':'每侧增宽（像素）',
+    'Add Pixels h':'每侧增高（像素）','Border Conditions':'边界条件','Color':'颜色',
+    'Color A':'透明度','Reformat':'原点归零','Intersect':'与输入取交集',
+    'Black Outside':'附加黑边','Bounding Box':'画幅范围','Type':'类型',
+    'Size X':'宽度（像素）','Size Y':'高度（像素）','Force This Shape':'强制尺寸',
+    'Pixel Aspect Ratio':'像素宽高比','Resize Type':'调整方式','Use Source RoD':'使用输入边界',
+    'Keep Origin':'保留原点','Preserve BBox':'保留原边界','Turn':'转向',
+    'Time Offset (Frames)':'帧偏移','Frame Interval':'采样间隔','Frame Range first':'起始帧',
+    'Frame Range last':'结束帧','Divisions':'采样数','Shutter':'快门','Shutter Offset':'快门偏移',
+    'Union':'并集','Intersection':'交集','To Format':'预设格式','To Box':'指定尺寸',
+    'Scale':'缩放','To Project Format':'项目尺寸','Width':'按宽度','Height':'按高度',
+    'Fit':'完整显示','Fill':'填满','Distort':'拉伸','None':'无','Black':'黑色',
+    'Nearest':'最近像素','Impulse':'最近邻','Bilinear':'双线性','Cubic':'三次插值',
+    'Average':'平均','Max':'最大','Min':'最小','Sum':'求和','Product':'乘积',
+})
 CN_FOLD={k.casefold():v for k,v in CN.items()}
 def tr(t):return CN.get(t,CN_FOLD.get(t.casefold(),t))
 def tree_of(ctx):
@@ -64,7 +81,10 @@ def curve_lock(n):
     if not points(n):return '需要一条开放的二维贝塞尔样条'
     return ''
 def compact(n,p,on=True):
-    keep=set(list(p['gizmo'].values()))
+    keep=set(p['gizmo'].values())
+    if p.get('canvas'):
+        keep.update(('p_color','p_size_x','p_size_y','p_boxsize_x','p_boxsize_y',
+                     'p_frameinterval','p_timeoffset','p_addpixels_x','p_addpixels_y'))
     count=0
     for i,c in enumerate(p['controls']):
         s=ctl_socket(n,p,i)
@@ -74,12 +94,14 @@ def compact(n,p,on=True):
         if not s.is_linked:s.hide=bool(on and not show)
     for i,c in enumerate(p['images']):
         s=n.inputs[i]
-        if not s.is_linked:s.hide=bool(on and not c['required'] and (i>=4 or c['dt']!=0))
+        # Sparse is allowed, but keep the temporal Source sockets discoverable.
+        show_sample=p.get('canvas') and c['clip']=='Source' and c['dt']!=0
+        if not s.is_linked:s.hide=bool(on and not show_sample and not c['required'] and (i>=4 or c['dt']!=0))
     for i in range(1,len(n.outputs)):
         if not n.outputs[i].is_linked:n.outputs[i].hide=bool(on and i>4)
 def new_node(tree,k,attach=True,condensed=True):
     p=FX[k];src=tree.nodes.active
-    port=next((s for s in src.outputs if s.type=='RGBA' and s.enabled and not s.hide),None) if src and attach and p['images'][0]['ch']==4 else None
+    port=next((s for s in src.outputs if s.type=='RGBA' and s.enabled and not s.hide),None) if src and attach and p['images'] and p['images'][0]['ch']==4 else None
     node=bpy.qcycles_nodes.new(tree,INFO['key'],k)
     try:
         node.width=220
@@ -92,12 +114,28 @@ def new_node(tree,k,attach=True,condensed=True):
     except Exception:
         tree.nodes.remove(node)
         raise
+def control_value(s,c):
+    # RNA menu identifiers are the original item names. OFX and the SDK
+    # wire store stable integer IDs for this exact version of the effect.
+    v=s.default_value
+    if c.get('wire')==20:
+        return c['options'].index(v) if v in c['options'] else -1
+    return v
+def set_control(s,c,v):
+    wire=c.get('wire')
+    if wire==20:
+        index=math.floor(v+.5)
+        if not 0<=index<len(c['options']):raise ValueError('枚举选项不在范围内')
+        v=c['options'][index]
+    elif wire==13:v=bool(v>=.5)
+    elif wire==12:v=int(math.copysign(math.floor(abs(v)+.5),v))
+    s.default_value=v
 def reset(n,p,mode):
     count=0
     for i,c in enumerate(p['controls']):
         s=ctl_socket(n,p,i)
         if locked(s) or (mode=='CENTER' and c['id'] not in (p['gizmo'].get('x'),p['gizmo'].get('y'))):continue
-        s.default_value=c['d'];count+=1
+        set_control(s,c,c['d']);count+=1
     return count
 def preview(tree,n,space):
     viewer=next((v for v in tree.nodes if v.bl_idname=='CompositorNodeViewer' and v.get('ofx_preview_package')==INFO['key'] and not v.parent),None)
@@ -108,14 +146,20 @@ def preview(tree,n,space):
         viewer.location=(n.location_absolute.x+n.width+65,n.location_absolute.y-180)
     tree.links.new(n.outputs[0],viewer.inputs[0])
     tree.nodes.active=viewer
-    focus(tree,n)
-    space.show_backdrop=space.show_gizmo=space.show_gizmo_active_node=True
+    # Selecting an RNA node alone does not make it the active compositor
+    # viewer if the user already has a different Viewer in this tree.
+    try:
+        if tree_of(bpy.context)==tree and bpy.ops.node.activate_viewer.poll():
+            bpy.ops.node.activate_viewer()
+    finally:
+        focus(tree,n)
+    # Preserve the editor’s chosen backdrop and overlay settings.
     p=FX[n.get('qx_effect')]
     if p['curve'] and n.curve:n.show_curve_gizmo=True
     tree.update_tag()
     return viewer
 def sequence_frames(tree,n,p):
-    if not n.inputs[0].is_linked:raise ValueError('先把图像序列连接到 T')
+    if not p['images'] or not n.inputs[0].is_linked:raise ValueError('先把图像序列连接到 T')
     source=n.inputs[0].links[0].from_node
     if source.bl_idname!='CompositorNodeImage' or not source.image or source.image.source not in ('SEQUENCE','MOVIE'):
         raise ValueError('T 必须直接连接图像序列或影片节点')
@@ -157,6 +201,7 @@ def filter_fx(wm):
         if cat!='ALL' and p['cat']!=cat:return False
         if mode=='GPU' and not p['gpu']:return False
         if mode=='GIZMO' and not p['gizmo']:return False
+        if mode=='CANVAS' and not p.get('canvas'):return False
         if mode=='TEMP' and not any(i['dt'] for i in p['images']):return False
         if mode=='ANALYSIS' and not p['outputs']:return False
         return all(q in SEARCH[p['id']] for q in terms)
@@ -190,7 +235,7 @@ class QXSTUDIO_OT_choice(Operator):
         if not p or n.name!=self.target or p['id']!=self.effect or not (0<=self.index<len(p['controls'])):return {'CANCELLED'}
         s=ctl_socket(n,p,self.index);opts=p['controls'][self.index]['options']
         if locked(s) or not self.option.isdigit() or not (0<=int(self.option)<len(opts)):return {'CANCELLED'}
-        s.default_value=int(self.option)
+        set_control(s,p['controls'][self.index],int(self.option))
         return {'FINISHED'}
 class QXSTUDIO_OT_coordinate(Operator):
     bl_idname='qxstudio.coordinate'
@@ -254,15 +299,16 @@ def copy_peer(tree,n,p,other,condensed):
         for s,d in zip(new.inputs,other['images']+other['controls']):
             if d['id'] not in old:continue
             src,desc=old[d['id']]
-            if src.type!=s.type or desc.get('param')!=d.get('param') or desc.get('clip')!=d.get('clip'):continue
-            if src.is_linked:tree.links.new(src.links[0].from_socket,s)
-            elif 'd' in d:
-                v=src.default_value
+            if desc.get('param')!=d.get('param') or desc.get('clip')!=d.get('clip'):continue
+            if src.is_linked:
+                if src.type==s.type:tree.links.new(src.links[0].from_socket,s)
+            elif 'd' in d and desc.get('kind')==d['kind']:
+                v=control_value(src,desc)
                 if desc.get('options') and desc['options']!=d.get('options'):
                     i=math.floor(v+.5)
                     if not (0<=i<len(desc['options']) and desc['options'][i] in d.get('options',[])):continue
                     v=d['options'].index(desc['options'][i])
-                s.default_value=v
+                set_control(s,d,v)
         new.location=(n.location.x+n.width+60,n.location.y-120)
         if p['curve'] and p['curve']==other['curve'] and n.curve:
             unused=new.curve
@@ -286,7 +332,7 @@ class QXSTUDIO_OT_tool(Operator):
         if props.mode=='ADD' and props.effect in FX:
             p=FX[props.effect]
             return p['uid']+' · '+'.'.join(map(str,p['version']))+'\n'+p['hint']
-        return {'GROUP':'展开或收起这组参数，保留所有连线与数值','PEER':'创建对应计算路径的独立节点，复制兼容的输入和静态参数，保留原输出和预览','VIEW':'连接本包专用 Viewer，开启背景图和原生操控器，保留合成输出',
+        return {'GROUP':'展开或收起这组参数，保留所有连线与数值','PEER':'创建对应计算路径的独立节点，复制兼容的输入和静态参数，保留原输出和预览','VIEW':'连接本包专用 Viewer，保留合成输出和当前背景显示设置',
             'RESET':'仅重置未连接、无动画且无驱动的参数，保留曲线数据','CENTER':'将可编辑的 X、Y 偏移归零',
             'NEIGHBORS':'从已连接的序列创建整数帧偏移节点，保留已有连接。请核实首尾范围',
             'CURVE':'为当前通道新建一条默认曲线，不修改原有数据块',
@@ -302,7 +348,7 @@ class QXSTUDIO_OT_tool(Operator):
             if op=='ADD' and self.effect in FX:
                 n=new_node(tree,self.effect,wm.qxstudio_link,wm.qxstudio_compact)
                 wm.qxstudio_group='';wm.qxstudio_find='';wm.qxstudio_point=1
-                if not n.inputs[0].is_linked:self.report({'INFO'},'请连接首个图像输入以确定画幅')
+                if FX[self.effect]['images'] and not n.inputs[0].is_linked:self.report({'INFO'},'请连接首个图像输入以确定画幅')
             elif op=='CLEAR':
                 wm.qxstudio_category='ALL';wm.qxstudio_legacy=False;wm.qxstudio_search='';wm.qxstudio_kind='ALL'
             elif op in ('PREV','NEXT'):
@@ -338,7 +384,7 @@ class QXSTUDIO_OT_tool(Operator):
             elif op=='TOGGLE' and 0<=self.index<len(p['controls']):
                 s=ctl_socket(n,p,self.index)
                 if locked(s) or p['controls'][self.index]['kind']!='Boolean':return {'CANCELLED'}
-                s.default_value=float(s.default_value<.5)
+                set_control(s,p['controls'][self.index],int(s.default_value<.5))
             elif op in ('SMOOTH','VECTOR','ADD_POINT','DELETE_POINT') and p['curve'] and not curve_lock(n):
                 pts=points(n);i=min(wm.qxstudio_point-1,len(pts)-1)
                 if op in ('SMOOTH','VECTOR'):pts[i].handle_left_type=pts[i].handle_right_type='AUTO' if op=='SMOOTH' else 'VECTOR'
@@ -386,8 +432,10 @@ def live_states(n,p):
     for i,c in enumerate(p['controls']):
         if c['param'] not in switches:continue
         s=ctl_socket(n,p,i)
-        if s.is_linked or not math.isfinite(s.default_value):return {},True
-        values[c['param']]=math.floor(s.default_value+.5)
+        if s.is_linked:return {},True
+        value=control_value(s,c)
+        if not math.isfinite(value):return {},True
+        values[c['param']]=math.floor(value+.5)
     states=rule['base'].copy()
     matches=[(conditions,delta) for conditions,delta in rule['cases'] if all(values.get(k)==v for k,v in conditions.items())]
     # One option can reveal its own secondary selector. Compute selector
@@ -414,17 +462,20 @@ def visible_groups(n,p,query,advanced):
     return (dict(sorted(groups.items(),key=lambda item:item[0]!='Main')),unknown)
 def draw_control(box,n,p,i,c,title=None):
     s=ctl_socket(n,p,i);lock=locked(s);label=tr(title or c['label'])
-    row=box.row(align=True);v=s.default_value
+    row=box.row(align=True);v=control_value(s,c)
     if s.is_linked:
         row.label(text=label+' · 连线控制',icon='LINKED')
         return
     if c['width']>1:
         row.alert=any(x<lo or x>hi for x,lo,hi in zip(v,c['lo'],c['hi']))
     else:row.alert=v<c['lo'] or v>c['hi']
-    if c['kind']=='Choice' and c['options'] and not lock:
+    if c.get('wire'):
+        row.prop(s,'default_value',text=label)
+        if lock:row.label(text=lock,icon='KEY_HLT')
+    elif c['kind']=='Choice' and c['options'] and not lock:
         pick=math.floor(v+.5);opts=c['options']
         row.label(text=label)
-        op=row.operator('qxstudio.choose',text=opts[pick] if 0<=pick<len(opts) else '超出范围',icon='DOWNARROW_HLT')
+        op=row.operator('qxstudio.choose',text=tr(opts[pick]) if 0<=pick<len(opts) else '超出范围',icon='DOWNARROW_HLT')
         op.effect=p['id'];op.target=n.name;op.index=i
     elif c['kind']=='Boolean' and not lock:button(row,label,'TOGGLE','CHECKBOX_HLT' if v>=.5 else 'CHECKBOX_DEHLT',idx=i)
     elif c['width']==3:
@@ -510,13 +561,25 @@ def draw_node(layout,wm,tree,n,p):
     row.label(text=title,icon='NODE')
     button(row,'','FRAME','VIEWZOOM')
     box.label(text=('GPU · '+p['backend'] if p['gpu'] else 'CPU 接口')+'   /   '+INFO['sources'][p['source']]['name']+'    v'+'.'.join(map(str,p['version'])))
+    if p.get('canvas'):
+        box.label(text='生成器 · 无需图像输入' if p['canvas']==2 else '独立画幅 · 保留像素位置',icon='IMAGE_DATA')
+        if p['canvas']==2:
+            box.label(text='尺寸倍率以当前渲染分辨率为准')
+        elif any(im['dt'] for im in p['images']):
+            box.label(text='按需连接，缺失采样将报错',icon='TIME')
+        if any(c['param']=='blackOutside' for c in p['controls']):
+            box.label(text='黑边会在四周各增加一像素')
+        if any(c['param']=='reformatType' for c in p['controls']):
+            box.label(text='改尺寸时先选类型和调整方式')
     if p.get('private_device'):
         box.label(text='主存图像 · 插件自行调度设备',icon='INFO')
         box.label(text='运算方式由作者声明，无宿主 GPU 计时')
     peers=peer_modes(p)
     if peers:
         row=box.row(align=True)
-        for other in peers:button(row,'复制为 '+other['backend'].replace('OpenCL ','CL '),'PEER','DUPLICATE',other['id'])
+        for other in peers:
+            role='独立画幅' if other.get('canvas') else '原画幅' if p.get('canvas') else other['backend'].replace('OpenCL ','CL ')
+            button(row,'复制为 '+role,'PEER','DUPLICATE',other['id'])
     for note in observations(p):box.label(text=note,icon='INFO')
     if not observations(p) and 'alpha_policy' in {c['id'] for c in p['controls']} and not p['uid'].startswith('com.OpenFXSample.'):
         box.label(text='原生输出可能改变 Alpha',icon='INFO')
@@ -531,7 +594,7 @@ def draw_node(layout,wm,tree,n,p):
         box.label(text='找不到本地 OFX，保留节点与连线',icon='ERROR')
     row=box.row(align=True)
     button(row,'预览与手柄' if p['gizmo'] else '预览','VIEW','HIDE_OFF')
-    button(row,'恢复效果' if n.mute else '旁路','BYPASS','RESTRICT_VIEW_ON' if n.mute else 'RESTRICT_VIEW_OFF')
+    if p['images']:button(row,'恢复效果' if n.mute else '旁路','BYPASS','RESTRICT_VIEW_ON' if n.mute else 'RESTRICT_VIEW_OFF')
     missing=[s.name for s,i in zip(n.inputs,p['images']) if i['required'] and not s.is_linked]
     if missing:box.label(text='待连接  '+'、'.join(missing[:2])+(' 等 %d 路'%len(missing) if len(missing)>2 else ''),icon='ERROR')
     if p['continuous']:box.label(text='需要真实子帧，请按时间接线',icon='TIME')
@@ -625,13 +688,15 @@ def register():
     required={'curve_defaults_v1','socket_ui_v1','socket_schema_v1','worker_children_v1','worker_memory_v1','node_description_v1','label_translations_v1','resource_policy_v1','optional_timeout_v1','worker_warning_v1'}
     INFO.update(json.loads(Path(__file__).with_name('catalog.json').read_text('utf8')))
     FX.update({p['id']:p for p in INFO['fx']})
+    if any(p.get('canvas') for p in FX.values()):required.add('image_domain_v1')
+    if any(c.get('wire') for p in FX.values() for c in p['controls']):required.add('typed_inputs_v1')
     required.update(p['gizmo']['type']+'_v1' for p in FX.values() if p['gizmo'])
     if not api.is_trusted() or api.PROTOCOL!=1 or not required<=set(api.FEATURES):
         raise RuntimeError('请使用兼容的 QCycles SDK 并启用节点扩展。缺失能力 '+', '.join(sorted(required-set(api.FEATURES))))
     for p in FX.values():
         SEARCH[p['id']]=' '.join([p['label'],p['zh'],p['uid'],p['group'],CATS.get(p['cat'],''),INFO['sources'][p['source']]['name'],'gpu '+p['backend'] if p['gpu'] else 'cpu']).casefold()
         for i,c in enumerate(p['controls']):
-            if c['options']:OPTIONS[p['id'],i]=[(str(j),label or '(空)',c['hint'] or label or '',j)for j,label in enumerate(c['options'])]
+            if c['options']:OPTIONS[p['id'],i]=[(str(j),tr(label) or '(空)',c['hint'] or label or '',j)for j,label in enumerate(c['options'])]
     QXSTUDIO_PT_tools.bl_label=INFO['title']
     api.register_node_module(__name__,__file__,curve_factories={
         p['id']:populate_curve for p in FX.values() if p['curve']})
@@ -641,7 +706,7 @@ def register():
         prop('page',IntProperty,min=0);prop('point',IntProperty,min=1,max=1024,default=1)
         prop('search',StringProperty,update=first_page);prop('find',StringProperty);prop('group',StringProperty)
         prop('category',EnumProperty,items=[('ALL','全部类别','')]+[(c,CATS.get(c,c),'')for c in sorted(set(p['cat']for p in FX.values()))],update=first_page)
-        prop('kind',EnumProperty,items=[('ALL','全部功能',''),('GPU','GPU 计算','仅 OFX 子进程使用 GPU 的节点'),('GIZMO','操控器',''),('TEMP','邻帧',''),('ANALYSIS','分析输出','')],update=first_page)
+        prop('kind',EnumProperty,items=[('ALL','全部功能',''),('GPU','GPU 计算','仅 OFX 子进程使用 GPU 的节点'),('GIZMO','操控器',''),('TEMP','邻帧',''),('CANVAS','独立画幅',''),('ANALYSIS','分析输出','')],update=first_page)
         prop('legacy',BoolProperty,update=first_page)
         for k in ('link','compact','library','controls','info','advanced','handles','details'):prop(k,BoolProperty,default=k in ('link','compact','library','controls'))
         for cls in CLASSES:bpy.utils.register_class(cls)

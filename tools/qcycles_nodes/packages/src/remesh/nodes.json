@@ -1,0 +1,113 @@
+{
+  "id": "qx_quad_remesh",
+  "version": "0.1.0",
+  "protocol": 1,
+  "platform": "windows-x64",
+  "worker": "worker.exe",
+  "dependencies": {},
+  "menu_label": "Quad Remesh",
+  "budget_mb": 512,
+  "worker_memory_mb": 2048,
+  "timeout_ms": 120000,
+  "nodes": [
+    {
+      "id": "remesh",
+      "label": "QuadriFlow Remesh",
+      "description": "Rebuild an oriented manifold surface as quads. Target face count is approximate. The menu group triangulates first and exposes topology attributes.",
+      "schema": {
+        "version": 1,
+        "tree": "GeometryNodeTree",
+        "inputs": [
+          {
+            "id": "source",
+            "name": "Triangles",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH"
+          },
+          {
+            "id": "target",
+            "name": "Target Faces",
+            "type": "NodeSocketInt",
+            "structure": "SINGLE",
+            "default": 500
+          },
+          {
+            "id": "seed",
+            "name": "Seed",
+            "type": "NodeSocketInt",
+            "structure": "SINGLE",
+            "default": 0
+          },
+          {
+            "id": "allow_open",
+            "name": "Allow Open Surfaces",
+            "type": "NodeSocketBool",
+            "structure": "SINGLE",
+            "default": true
+          },
+          {
+            "id": "sharp",
+            "name": "Preserve Sharp",
+            "type": "NodeSocketBool",
+            "structure": "SINGLE",
+            "default": false
+          },
+          {
+            "id": "adaptive",
+            "name": "Adaptive Scale",
+            "type": "NodeSocketBool",
+            "structure": "SINGLE",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "id": "result",
+            "name": "Quads",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "mute": "source",
+            "attributes": [
+              {
+                "name": "qx_source_index",
+                "domain": "POINT",
+                "type": "INT"
+              },
+              {
+                "name": "qx_valence",
+                "domain": "POINT",
+                "type": "INT"
+              },
+              {
+                "name": "qx_boundary",
+                "domain": "EDGE",
+                "type": "BOOL"
+              },
+              {
+                "name": "qx_quality",
+                "domain": "FACE",
+                "type": "FLOAT"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "translations": {
+    "zh_HANS": {
+      "Quad Remesh": "四边形重拓扑",
+      "QuadriFlow Remesh": "QuadriFlow 四边形重拓扑",
+      "Remesh manifold surfaces into quads with editable topology fields": "以四边形重建流形表面，并输出可用的拓扑字段",
+      "description:remesh": "重建法线方向一致的流形网格。目标面数为近似值。菜单节点组先执行原生三角化，再输出拓扑属性。",
+      "diagnostic:Use 16 to 50000 target faces and a nonnegative seed.": "目标面数应在 16 至 50000 之间，种子需为非负整数。",
+      "diagnostic:Triangulate the input or use the Quad Remesh menu group.": "请先三角化输入，或使用菜单中的四边形重拓扑节点组。",
+      "diagnostic:Provide oriented manifold triangles without loose elements or degenerate faces.": "请使用朝向一致的流形三角网格，并移除松散元素和退化面。",
+      "diagnostic:Open surface detected. Enable Allow Open Surfaces or close the mesh.": "检测到开放网格。请启用允许开放曲面，或先封闭网格。",
+      "diagnostic:QuadriFlow could not build a mesh. Change the seed, target or input.": "QuadriFlow 无法生成网格。请修改种子、目标面数或输入网格。",
+      "diagnostic:QuadriFlow produced invalid quads. Change the seed, target or input.": "求解产生无效四边形。请修改种子、目标面数或输入网格。",
+      "diagnostic:The remesh changed surface topology. Raise the target or remesh separate islands.": "重建改变了表面拓扑。请提高目标面数或分开处理网格岛。",
+      "diagnostic:Limit the input to one million points and one million triangles.": "输入不能超过一百万个顶点或一百万个三角面。"
+    }
+  }
+}

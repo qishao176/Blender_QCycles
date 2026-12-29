@@ -1,0 +1,706 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Build a test-only extension and run it in a clean, offline QCycles Blender."""
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+
+
+SRC = Path(__file__).resolve().parent
+ROOT = SRC.parents[3]
+KEY = 'qx_variable_test@0.1.0'
+CASES = dict(re.findall(r'^QX_CASE\((\w+), "([^"]+)"\)$', (SRC / 'faults.inc').read_text('utf8'), re.M))
+assert next(iter(CASES)) == 'Good'
+EFFECTS = ('mesh', 'points', 'read', 'point_read', 'step', 'point_move')
+SUITES = ('valid', 'invalid', 'inputs', 'transaction', 'stress', 'lifecycle', 'components', 'packed')
+MANIFEST = """schema_version = "1.0.0"
+id = "qx_variable_test"
+version = "0.1.0"
+name = "Variable Geometry Test"
+tagline = "Isolated regression fixtures for the geometry worker protocol"
+maintainer = "QCycles"
+type = "add-on"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-2.0-or-later"]
+platforms = ["windows-x64"]
+"""
+INIT = """# SPDX-License-Identifier: GPL-2.0-or-later
+import bpy
+
+def register():
+    bpy.qcycles_nodes.register_node_module(__package__, __file__)
+
+def unregister():
+    bpy.qcycles_nodes.unregister_node_module(__package__)
+"""
+
+
+def descriptor():
+    columns = [dict(name=name, domain=domain, type=typ) for name, domain, typ in (
+        ('id', 'POINT', 'INT'), ('velocity', 'POINT', 'VECTOR'), ('marked', 'EDGE', 'BOOL'),
+        ('ratio', 'FACE', 'FLOAT'), ('uvtest', 'CORNER', 'VECTOR'))]
+
+    def geom(name, points, attrs):
+        return dict(id=name, name=name.title(), type='NodeSocketGeometry',
+                    structure='POINTS' if points else 'MESH',
+                    attributes=columns[:2 if points else 5] if attrs else [])
+
+    def scalar(name, suffix, default):
+        return dict(id=name, name=name.replace('_', ' ').title(), structure='SINGLE',
+                    type='NodeSocket' + suffix, default=default)
+
+    nodes = []
+    for effect in EFFECTS:
+        inputs = [geom('source', effect == 'point_read', effect in ('read', 'point_read')),
+                  scalar('count', 'Int', 3), scalar('fault', 'Int', 0), scalar('enabled', 'Bool', True),
+                  scalar('delta_time' if effect == 'step' else 'offset', 'Float', 0.0)]
+        outputs = [geom('result', effect in ('points', 'point_read'), True)]
+        if effect == 'point_move':
+            key = dict(name='ctrl_id', domain='POINT', type='INT')
+            vector = dict(name='displace', domain='POINT', type='VECTOR')
+            inputs = [geom('source', True, False), scalar('gain', 'Float', 1.0)]
+            outputs = [geom('result', True, False)]
+            inputs[0]['attributes'] = [key, vector]
+            outputs[0]['attributes'] = [key]
+        schema = dict(version=1, tree='GeometryNodeTree', inputs=inputs, outputs=outputs)
+        node = dict(id=effect, label=effect.replace('_', ' ').title(), schema=schema)
+        if effect == 'step':
+            node['simulation'] = 'step'
+        nodes.append(node)
+    # One million points through both writer and reader needs about 229 MiB including
+    # the host's staging estimate. The 4M-point rejected declaration never allocates it.
+    return dict(id='qx_variable_test', version='0.1.0', protocol=1, platform='windows-x64',
+                worker='worker.exe', dependencies={}, budget_mb=248, worker_memory_mb=128,
+                timeout_ms=2000, nodes=nodes)
+
+
+def build(folder, vsdevcmd, env):
+    cmd = ['cl', '/nologo', '/std:c++17', '/utf-8', '/O2', '/MT', '/EHsc', '/W3',
+           '/I' + str(ROOT / 'tools/qcycles_nodes'), '/I' + str(ROOT / 'source/blender/nodes'),
+           str(SRC / 'worker.cc'), '/Fe:worker.exe']
+    if vsdevcmd:
+        # Batch files live in the disposable build directory, including all object files.
+        batch = folder / 'build.cmd'
+        batch.write_text('@echo off\ncall "%QX_TEST_VSDEV%" -arch=x64 -host_arch=x64 || exit /b 1\n' +
+                         subprocess.list2cmdline(cmd) + '\n', encoding='utf8')
+        env['QX_TEST_VSDEV'] = str(vsdevcmd.resolve(strict=True))
+        cmd = ['cmd.exe', '/d', '/c', 'build.cmd']
+    subprocess.run(cmd, cwd=folder, env=env, check=True, timeout=120)
+    archive = folder / 'qx_variable_test.zip'
+    with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('blender_manifest.toml', MANIFEST)
+        z.writestr('__init__.py', INIT)
+        z.writestr('nodes.json', json.dumps(descriptor()))
+        z.write(folder / 'worker.exe', 'worker.exe')
+    return archive
+
+
+def launch():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('blender', type=Path)
+    parser.add_argument('workdir', type=Path)
+    parser.add_argument('--vsdevcmd', type=Path, help='VsDevCmd.bat, optional if x64 cl.exe is on PATH')
+    parser.add_argument('--suite', choices=(*SUITES, 'all'), default='all')
+    parser.add_argument('--example', type=Path, help='Save the components example in a new directory')
+    args = parser.parse_args()
+    blender = args.blender.resolve(strict=True)
+    print('HOST SHA256', hashlib.sha256(blender.read_bytes()).hexdigest(), flush=True)
+    args.workdir.mkdir(parents=True, exist_ok=True)
+    if args.example and args.suite != 'components':
+        parser.error('--example requires --suite components')
+    if args.example:
+        args.example = args.example.resolve()
+        args.example.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=args.workdir.resolve(), prefix='qx_variable_') as tmp:
+        wd = Path(tmp)
+        env = dict(os.environ, BLENDER_USER_RESOURCES=tmp, TMP=tmp, TEMP=tmp, TMPDIR=tmp,
+                   PYTHONDONTWRITEBYTECODE='1', OPENBLAS_NUM_THREADS='1', QCYCLES_NODE_STAGING_MB='256')
+        for name in ('CONFIG', 'EXTENSIONS', 'SCRIPTS', 'DATAFILES'):
+            env['BLENDER_USER_' + name] = str(wd / name.lower())
+        for name in ('QCYCLES_NODE_DEPS', 'BLENDER_USER_EXTENSIONS_REPOS'):
+            env.pop(name, None)
+        archive = build(wd, args.vsdevcmd, env)
+        if args.example:
+            env['QX_TEST_EXAMPLE'] = str(args.example)
+        else:
+            env.pop('QX_TEST_EXAMPLE', None)
+        subprocess.run([blender, '-b', '--factory-startup', '--offline-mode', '--disable-autoexec',
+                        '-t', '2', '--python-exit-code', '2', '-P', Path(__file__).resolve(),
+                        '--', args.suite, archive], cwd=wd, env=env, check=True, timeout=180)
+
+
+if '--' not in sys.argv:
+    launch()
+    sys.exit(0)
+
+
+import bpy
+
+suite, archive = sys.argv[-2], Path(sys.argv[-1])
+ctx = bpy.context
+scene = ctx.scene
+api = bpy.qcycles_nodes
+repo = next(r for r in ctx.preferences.extensions.repos if r.module == 'user_default')
+assert '--factory-startup' in sys.argv and not bpy.data.filepath
+assert Path.cwd().name.startswith('qx_variable_') and Path(repo.directory).resolve().is_relative_to(Path.cwd())
+assert archive.resolve().parent == Path.cwd()
+assert 'variable_mesh_v1' in api.FEATURES
+ctx.preferences.extensions.use_node_extensions = True
+assert bpy.ops.extensions.package_install_files(filepath=str(archive), repo=repo.module,
+                                               enable_on_install=True) == {'FINISHED'}
+package = next(p for p in api.packages() if p['key'] == KEY)
+assert tuple(node['id'] for node in package['nodes']) == EFFECTS
+bpy.ops.object.select_all(action='SELECT')
+bpy.ops.object.delete(use_global=False)
+scene.frame_start, scene.frame_end = 1, 64
+scene.render.fps, scene.render.fps_base = 24, 1
+scene.sync_mode = 'NONE'
+print('HOST', bpy.app.version_string, bpy.app.build_hash, suite, flush=True)
+
+
+def geometry(effect='mesh', *, reader=False, simulate=False):
+    mesh = bpy.data.meshes.new('Original')
+    mesh.from_pydata([(-17, 0, 0), (-16, 0, 0), (-15, 1, 0)], [], [(0, 1, 2)])
+    mesh.update()
+    mesh.attributes.new('source_tag', 'INT', 'POINT').data[0].value = 1701
+    ob = bpy.data.objects.new('Fixture', mesh)
+    scene.collection.objects.link(ob)
+    tree = bpy.data.node_groups.new('Variable Geometry', 'GeometryNodeTree')
+    for direction in ('INPUT', 'OUTPUT'):
+        tree.interface.new_socket(name='Geometry', in_out=direction, socket_type='NodeSocketGeometry')
+    md = ob.modifiers.new('Regression', 'NODES')
+    md.node_group = tree
+    first = tree.nodes.new('NodeGroupInput').outputs[0]
+    dest = tree.nodes.new('NodeGroupOutput').inputs[0]
+    link = tree.links.new
+    node = api.new(tree, KEY, effect)
+    assert [s.bl_idname for s in node.inputs] == [
+        'NodeSocketGeometry', 'NodeSocketInt', 'NodeSocketInt', 'NodeSocketBool', 'NodeSocketFloat']
+    assert node.inputs[1].default_value == 3 and node.inputs[3].default_value is True
+    if simulate:
+        begin = tree.nodes.new('GeometryNodeSimulationInput')
+        end = tree.nodes.new('GeometryNodeSimulationOutput')
+        assert begin.pair_with_output(end)
+        end.state_items[0].name = 'State'
+        link(first, begin.inputs['State'])
+        link(begin.outputs['State'], node.inputs[0])
+        link(begin.outputs[0], node.inputs[4])
+        link(node.outputs[0], end.inputs['State'])
+        current = end.outputs['State']
+    else:
+        link(first, node.inputs[0])
+        current = node.outputs[0]
+        node.inputs[4].default_value = 5
+    second = None
+    if reader:
+        second = api.new(tree, KEY, 'point_read' if effect == 'points' else 'read')
+        link(current, second.inputs[0])
+        current = second.outputs[0]
+    if effect == 'points':
+        convert = tree.nodes.new('GeometryNodePointsToVertices')
+        link(current, convert.inputs[0])
+        current = convert.outputs[0]
+    link(current, dest)
+    return ob, node, second
+
+
+def remove(ob):
+    tree = ob.modifiers[0].node_group
+    mesh = ob.data
+    bpy.data.objects.remove(ob, do_unlink=True)
+    bpy.data.node_groups.remove(tree)
+    bpy.data.meshes.remove(mesh)
+
+
+def evaluated(ob):
+    return ob.evaluated_get(ctx.evaluated_depsgraph_get()).data
+
+
+def check_data(mesh, count, x, *, points=False):
+    attrs = mesh.attributes
+    assert 'source_tag' not in attrs, api.status(KEY)
+    assert len(mesh.vertices) == count, (len(mesh.vertices), count, api.status(KEY))
+    triangle = not points and count >= 3
+    assert (len(mesh.edges), len(mesh.polygons), len(mesh.loops)) == ((3, 1, 3) if triangle else (0, 0, 0))
+    if count:
+        assert attrs['id'].domain == 'POINT' and attrs['id'].data_type == 'INT'
+        assert attrs['velocity'].domain == 'POINT' and attrs['velocity'].data_type == 'FLOAT_VECTOR'
+        for i in {0, count // 2, count - 1}:
+            assert tuple(mesh.vertices[i].co) == (x + i, float(i == 2), 0), (i, tuple(mesh.vertices[i].co), x)
+            assert attrs['id'].data[i].value == -i - 1
+            assert tuple(attrs['velocity'].data[i].vector) == (.125, i, -3)
+    if triangle:
+        assert tuple(mesh.polygons[0].vertices) == (0, 1, 2)
+        assert attrs['marked'].domain == 'EDGE' and attrs['marked'].data_type == 'BOOLEAN'
+        assert [b.value for b in attrs['marked'].data] == [False, True, False]
+        assert attrs['ratio'].domain == 'FACE' and attrs['ratio'].data[0].value == .625
+        assert attrs['uvtest'].domain == 'CORNER'
+        assert [tuple(c.vector) for c in attrs['uvtest'].data] == [(i, .5, 2) for i in range(3)]
+
+
+def check_original(mesh):
+    assert len(mesh.vertices) == 3 and 'source_tag' in mesh.attributes, api.status(KEY)
+    assert mesh.attributes['source_tag'].data[0].value == 1701
+    assert tuple(mesh.vertices[0].co) == (-17, 0, 0)
+    assert tuple(mesh.polygons[0].vertices) == (0, 1, 2)
+
+
+def valid():
+    for effect in ('mesh', 'points'):
+        for reader in (False, True):
+            ob, node, second = geometry(effect, reader=reader)
+            for n in (0, 1, 2, 3, 13, 0, 3):
+                node.inputs[1].default_value = n
+                if reader:
+                    second.inputs[1].default_value = n
+                mesh = evaluated(ob)
+                assert api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+                check_data(mesh, n, -12, points=effect == 'points')
+            node.inputs[3].default_value = False
+            check_data(evaluated(ob), 3, -17, points=effect == 'points')
+            target = second if reader else node
+            pid = api.status(KEY)['pid']
+            target.inputs[2].default_value = tuple(CASES).index('WarningOutput')
+            check_data(evaluated(ob), 3, -17, points=effect == 'points')
+            info = api.status(KEY)
+            assert info['pid'] == pid and CASES['WarningOutput'] in info['message'], info
+            target.inputs[2].default_value = 0
+            check_data(evaluated(ob), 3, -17, points=effect == 'points')
+            assert api.status(KEY)['message'].endswith(' OK')
+            print('PASS', effect, 'reader', reader, 'empty, loose, triangle, typed columns, bool, warning', flush=True)
+            remove(ob)
+
+
+def rejected(ob, name, frame=None):
+    # Wait on the test worker's lifetime, not a PID comparison (Windows may
+    # reuse a PID). This handle confers synchronization rights only.
+    initial = api.status(KEY)
+    assert initial['pid'] and initial['pid'] != os.getpid(), initial
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel.OpenProcess(0x100000, 0, initial['pid']))
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        result = inject(ob, name, frame)
+        assert kernel.WaitForSingleObject(handle, 3000) == 0, (name, 'worker still alive')
+    finally:
+        kernel.CloseHandle(handle)
+    return result
+
+
+def inject(ob, name, frame):
+    timer = None
+    if name == 'FillCancel':
+        timer = threading.Timer(.2, api.cancel, (KEY,))
+        timer.start()
+    start = time.perf_counter()
+    try:
+        if frame is not None:
+            scene.frame_set(frame)
+        mesh = evaluated(ob)
+    finally:
+        if timer:
+            timer.join()
+    elapsed = time.perf_counter() - start
+    state = api.status(KEY)
+    assert CASES[name] in state['message'], (name, state)
+    check_original(mesh)
+    assert not state['pid'], state
+    if name == 'FillCancel':
+        assert elapsed < 1.8, elapsed
+    if name == 'FillTimeout':
+        assert 1.7 < elapsed < 5.5, elapsed
+    return f'{state["message"]} {elapsed*1000:.1f} ms'
+
+
+def invalid():
+    for effect in ('mesh', 'points'):
+        ob, node, _ = geometry(effect)
+        check_data(evaluated(ob), 3, -12, points=effect == 'points')
+        for i, name in enumerate(CASES):
+            if name in ('Good', 'WarningOutput') or (effect == 'points' and name not in {
+                    'EdgesWithoutPoints', 'NanPosition', 'InfiniteVelocity', 'OverBudget'}):
+                continue
+            node.inputs[2].default_value = i
+            generation = api.status(KEY)['generation']
+            state = rejected(ob, name)
+            node.inputs[2].default_value = 0
+            check_data(evaluated(ob), 3, -12, points=effect == 'points')
+            after = api.status(KEY)
+            assert after['message'].endswith(' OK') and after['pid'] and after['generation'] != generation, after
+            print('PASS', name, state, 'retired and recovered', flush=True)
+        remove(ob)
+
+
+def inputs():
+    ob, node, _ = geometry('read')
+    attrs = ob.data.attributes
+
+    def expect(reason):
+        ob.data.update()
+        initial = api.status(KEY)
+        before = initial['requests']
+        check_original(evaluated(ob))
+        state = api.status(KEY)
+        assert reason in state['message'] and state['requests'] == before, state
+        assert state['pid'] == initial['pid'] and state['generation'] == initial['generation'], state
+        print('PASS input rejected before IPC, worker unchanged', reason, flush=True)
+
+    expect('MISSING_ATTRIBUTE id')
+    attrs.new('id', 'INT', 'POINT')
+    for i, item in enumerate(attrs['id'].data):
+        item.value = -i - 1
+    attrs.new('velocity', 'FLOAT_VECTOR', 'POINT')
+    for i, item in enumerate(attrs['velocity'].data):
+        item.vector = (.125, i, -3)
+    attrs.new('marked', 'BOOLEAN', 'FACE')
+    expect('MISSING_ATTRIBUTE marked')
+    attrs.remove(attrs['marked'])
+    # Native field access normally permits implicit type conversion. These
+    # wire columns must reject it even if every converted value would be valid.
+    attrs.new('marked', 'INT', 'EDGE').data[1].value = 1
+    expect('ATTRIBUTE_TYPE_OR_MEMORY marked')
+    attrs.remove(attrs['marked'])
+    attrs.new('marked', 'BOOLEAN', 'EDGE').data[1].value = True
+    attrs.new('ratio', 'BOOLEAN', 'FACE')
+    expect('ATTRIBUTE_TYPE_OR_MEMORY ratio')
+    attrs.remove(attrs['ratio'])
+    attrs.new('ratio', 'FLOAT', 'FACE').data[0].value = .625
+    attrs.new('uvtest', 'FLOAT', 'CORNER')
+    expect('ATTRIBUTE_TYPE_OR_MEMORY uvtest')
+    attrs.remove(attrs['uvtest'])
+    attrs.new('uvtest', 'FLOAT_VECTOR', 'CORNER')
+    for i, item in enumerate(attrs['uvtest'].data):
+        item.vector = (i, .5, 2)
+    ob.data.update()
+    check_data(evaluated(ob), 3, -12)
+    attrs['ratio'].data.foreach_set('value', [float('nan')])
+    expect('NON_FINITE_INPUT')
+    attrs['ratio'].data[0].value = .625
+    ob.data.update()
+    check_data(evaluated(ob), 3, -12)
+    print('PASS corrected attributes accepted', flush=True)
+    remove(ob)
+
+
+def transaction():
+    scene.frame_set(1)
+    ob, node, second = geometry('step', reader=True, simulate=True)
+    errors = ('DescribeGuard', 'FillGuard', 'EdgeOutside',
+              'NotBool', 'NanPosition', 'FillOom', 'FillGpuOom', 'FillExit', 'FillAbort', 'FillCancel', 'FillTimeout')
+    fault = second.inputs[2]
+    for f in range(1, len(errors) * 2 + 3):
+        fault.default_value = tuple(CASES).index(errors[f // 2 - 1]) if f % 2 == 0 and f <= len(errors)*2 else 0
+        fault.keyframe_insert('default_value', frame=f)
+
+    def check(f, x):
+        scene.frame_set(f)
+        check_data(evaluated(ob), 3, x)
+
+    check(1, -17)
+    for i, name in enumerate(errors, 1):
+        state = rejected(ob, name, frame=i*2)
+        # Native Blender clamps a jump to one frame of elapsed time. If the failed
+        # frame had leaked into history, x would advance by two instead of one.
+        x = -17 + i
+        check(i*2 + 1, x)
+        ob.update_tag()
+        check_data(evaluated(ob), 3, x)
+        print('PASS rollback', name, state, 'next x', x, flush=True)
+    check(len(errors)*2 + 2, -16 + len(errors))
+    for i in (3, 1, len(errors), 0):
+        check(i*2 + 1, -17 + i)
+    # Reaching frame 1 resets invalid (gapped) simulation history by design.
+    check(7, -16)
+    print('PASS transaction, same-frame refresh and committed-frame rewind', flush=True)
+    remove(ob)
+
+
+def lifecycle():
+    global scene
+    for effect in ('mesh', 'points', 'step'):
+        simulate = effect == 'step'
+        points = effect == 'points'
+        scene.frame_set(1)
+        ob, node, second = geometry(effect, reader=True, simulate=simulate)
+        driver = bpy.data.objects.new('Live driver', None)
+        scene.collection.objects.link(driver)
+        tree = ob.modifiers[0].node_group
+        info = tree.nodes.new('GeometryNodeObjectInfo')
+        info.inputs['Object'].default_value = driver
+        if simulate:
+            split = tree.nodes.new('ShaderNodeSeparateXYZ')
+            tree.links.new(info.outputs['Location'], split.inputs[0])
+            # Scale the real simulation-zone delta from another object.
+            driver.location.x = 1
+            factor = tree.nodes.new('ShaderNodeMath')
+            factor.operation = 'MULTIPLY'
+            tree.links.new(node.inputs[4].links[0].from_socket, factor.inputs[0])
+            tree.links.new(split.outputs[0], factor.inputs[1])
+            tree.links.new(factor.outputs[0], node.inputs[4])
+        else:
+            # Ordinary nodes have no clock. Only current inputs may change output.
+            translate = tree.nodes.new('GeometryNodeTransform')
+            tree.links.new(node.inputs[0].links[0].from_socket, translate.inputs[0])
+            tree.links.new(info.outputs['Location'], translate.inputs['Translation'])
+            tree.links.new(translate.outputs[0], node.inputs[0])
+            for f in range(1, 7):
+                node.inputs[4].default_value = f - 1
+                node.inputs[4].keyframe_insert('default_value', frame=f)
+
+        def check(x, n=3):
+            check_data(evaluated(ob), n, x, points=points)
+
+        for f in (1, 2, 3, 4, 5, 6, 6, 3, 2, 5, 4):
+            scene.frame_set(f)
+            for _ in range(3):
+                check(-18 + f)
+        # Marking the object edited, even at the same value, invalidates future
+        # simulation frames. Exercise this separately from read-only scrubbing.
+        for _ in range(3):
+            ob.update_tag()
+            check(-14)
+        for delta in (1, -.5, 0):
+            driver.location.x = (1 if simulate else 0) + delta
+            check(-14 + delta)
+            check(-14 + delta)
+        if simulate:
+            # Change an already-visited frame and ensure future history is dropped.
+            driver.location.x = 2
+            check(-13)
+            scene.frame_set(5)
+            check(-11)
+            scene.frame_set(6)
+            check(-9)
+            driver.location.x = 1
+            scene.frame_set(1)
+            check(-17)
+            for frame in (2, 3, 4):
+                scene.frame_set(frame)
+                check(-18 + frame)
+        else:
+            for delta in (1.5, -2, 0):
+                ob.data.vertices[0].co.x = -17 + delta
+                ob.data.update()
+                check(-14 + delta)
+        print('PASS', effect, 'repeated refresh, rewind, current upstream object and edits', flush=True)
+
+        # Push a real Blender undo boundary. RNA objects and evaluated data are
+        # deliberately looked up afresh after each restore.
+        assert bpy.ops.ed.undo_push(message='Variable geometry initial') == {'FINISHED'}
+        assert bpy.ops.ed.undo_push(message='Before input change') == {'FINISHED'}
+        node.inputs[1].default_value = second.inputs[1].default_value = 9
+        driver.location.x += 2
+        check(-12, 9)
+        assert bpy.ops.ed.undo_push(message='Resize and edit input') == {'FINISHED'}
+        for _ in range(3):
+            for action, x, n in ((bpy.ops.ed.undo, -14, 3), (bpy.ops.ed.redo, -12, 9)):
+                assert action() == {'FINISHED'}
+                scene = bpy.context.scene
+                ob = scene.objects['Fixture']
+                driver = scene.objects['Live driver']
+                assert scene.frame_current == 4
+                tree = ob.modifiers[0].node_group
+                nodes = [item for item in tree.nodes if item.get('qx_package') == KEY]
+                assert len(nodes) == 2 and all(k.inputs[1].default_value == n for k in nodes)
+                check(x, n)
+                ob.update_tag()
+                check(x, n)
+        print('PASS', effect, 'three undo/redo cycles at frame 4, topology and coordinates', flush=True)
+        remove(ob)
+        bpy.data.objects.remove(driver, do_unlink=True)
+
+
+class ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [('cb', ctypes.c_ulong), ('faults', ctypes.c_ulong)] + [
+        (k, ctypes.c_size_t) for k in ('peak_ws', 'ws', 'pp', 'p', 'np', 'n', 'commit', 'peak_commit')]
+
+
+def peak_mib(pid):
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel.OpenProcess(0x1000, 0, pid))
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        mem = ProcessMemoryCounters()
+        mem.cb = ctypes.sizeof(mem)
+        if not kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(mem), mem.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return mem.peak_ws / 2**20
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def stress():
+    for effect in ('mesh', 'points'):
+        ob, node, second = geometry(effect, reader=True)
+        for n in (1000, 10000, 100000, 250000, 500000, 750000, 1000000, 0, 3):
+            assert peak_mib(os.getpid()) < 760, 'stop before escalating workload'
+            node.inputs[1].default_value = n
+            second.inputs[1].default_value = n
+            start = time.perf_counter()
+            mesh = evaluated(ob)
+            ms = (time.perf_counter() - start) * 1000
+            info = api.status(KEY)
+            assert info['message'].endswith(' OK') and info['pid'], info
+            check_data(mesh, n, -12, points=effect == 'points')
+            host, worker = peak_mib(os.getpid()), peak_mib(info['pid'])
+            print(f'PASS stress {effect} {n} samples {ms:.1f} ms host={host:.1f} worker={worker:.1f} peak MiB',
+                  flush=True)
+            assert host + worker < 950  # below 1 GB, conservatively adding separate maxima
+        remove(ob)
+
+
+def components():
+    global scene
+    import runpy
+    run = runpy.run_path(str(SRC / 'native_components.py'))['run']
+    run(api, KEY, os.environ.get('QX_TEST_EXAMPLE'))
+    scene = bpy.context.scene
+
+
+def packed():
+    """One frame sequence with three independently recoverable packed outputs."""
+    global scene
+    from array import array
+    scene.frame_start, scene.frame_end = 1, 4
+    scene.frame_set(1)
+    names = ('Stateless Bake', 'Zone Bake', 'Final Bake')
+    objects = []
+    for row, label in enumerate(names):
+        # Bottom: animated stateless node. Middle: native simulation cache.
+        # Top: live zone plus a stateless reader, with only the final Bake packed.
+        ob, node, second = geometry('step' if row else 'mesh', reader=row == 2, simulate=bool(row))
+        ob.name = label
+        ob.location.y = 2 * (row - 1)
+        objects.append(ob)
+        md = ob.modifiers[0]
+        md.bake_target = 'PACKED'
+        tree = md.node_group
+        if row == 0:
+            for f in range(1, 5):
+                node.inputs[4].default_value = 4 - f
+                node.inputs[4].keyframe_insert('default_value', frame=f)
+        if row == 2:
+            second.inputs[4].default_value = 1
+        if row != 1:
+            end = next(k for k in tree.nodes if k.type == 'GROUP_OUTPUT')
+            final = tree.nodes.new('GeometryNodeBake')
+            if not final.bake_items:
+                final.bake_items.new('GEOMETRY', 'Geometry')
+            tree.links.new(end.inputs[0].links[0].from_socket, final.inputs[0])
+            tree.links.new(final.outputs[0], end.inputs[0])
+    scene.frame_set(1)
+    bpy.ops.object.select_all(action='DESELECT')
+    ctx.view_layer.objects.active = objects[1]
+    objects[1].select_set(True)
+    assert bpy.ops.object.simulation_nodes_cache_bake(selected=True) == {'FINISHED'}
+    objects[1].select_set(False)
+    for row in (0, 2):
+        scene.frame_set(1)
+        ob = objects[row]
+        ctx.view_layer.objects.active = ob
+        ob.select_set(True)
+        md = ob.modifiers[0]
+        target = next(item for item in md.bakes if item.node.type == 'BAKE')
+        target.bake_mode = 'ANIMATION'
+        assert bpy.ops.object.geometry_node_bake_single(
+            session_uid=ob.session_uid, modifier_name=md.name, bake_id=target.bake_id) == {'FINISHED'}
+        ob.select_set(False)
+
+    bpy.ops.object.camera_add(location=(-14, .5, 8))
+    cam = ctx.active_object
+    cam.data.type, cam.data.ortho_scale = 'ORTHO', 8
+    scene.camera = cam
+    scene.render.engine = 'CYCLES'
+    scene.cycles.device = 'CPU'
+    scene.cycles.samples = 4
+    scene.cycles.use_denoising = False
+    scene.cycles.max_bounces = 0
+    scene.render.resolution_percentage = 100
+    scene.render.resolution_x, scene.render.resolution_y = 128, 96
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.image_settings.color_mode = 'RGBA'
+    scene.render.film_transparent = True
+    scene.render.use_motion_blur = True
+    scene.render.motion_blur_shutter = .2
+    scene.frame_set(1)
+    path = str(Path.cwd() / 'baked.blend')
+    assert bpy.ops.wm.save_as_mainfile(filepath=path, compress=True) == {'FINISHED'}
+
+    def positions(f):
+        return (-17 + 4 - f, -17 + f - 1, -17 + f)
+
+    def raster_centers(image):
+        w, h = image.size
+        assert (w, h) == (128, 96)
+        rgba = array('f', [0]) * len(image.pixels)
+        image.pixels.foreach_get(rgba)
+        out = []
+        for row in range(3):
+            weight = weighted_x = 0
+            for y in range(32 * row, 32 * row + 32):
+                for x in range(w):
+                    alpha = rgba[4 * (y*w + x) + 3]
+                    assert 0 <= alpha <= 1
+                    weight += alpha
+                    weighted_x += (x + .5) * alpha
+            assert 95 < weight < 160, (row, weight)
+            out.append(weighted_x / weight)
+        return out
+
+    owner = 'bl_ext.user_default.qx_variable_test'
+    for offline in (False, True):
+        # Disabling terminates the existing idle worker. Cancelling an idle
+        # non-preview operation need not release the process.
+        assert bpy.ops.preferences.addon_disable(module=owner) == {'FINISHED'}
+        if offline:
+            ctx.preferences.extensions.use_node_extensions = False
+            assert not api.is_trusted() and not api.packages()
+        else:
+            assert bpy.ops.preferences.addon_enable(module=owner) == {'FINISHED'}
+        before = api.status(KEY)['requests']
+        assert before == 0 and not api.status(KEY)['pid']
+        assert bpy.ops.wm.open_mainfile(filepath=path, use_scripts=False, load_ui=False) == {'FINISHED'}
+        scene = bpy.context.scene
+        for f in (4, 1, 3, 2, 2, 1):
+            scene.frame_set(f)
+            for label, x in zip(names, positions(f)):
+                check_data(evaluated(scene.objects[label]), 3, x)
+        scene.render.filepath = str(Path.cwd() / ('offline_' if offline else 'enabled_'))
+        assert bpy.ops.render.render(animation=True) == {'FINISHED'}
+        for f in range(1, 5):
+            image = bpy.data.images.load(scene.render.frame_path(frame=f), check_existing=False)
+            try:
+                centers = raster_centers(image)
+            finally:
+                bpy.data.images.remove(image)
+            # Triangle center x is vertex 0 plus one. The orthographic width
+            # spans eight world units over 128 pixels.
+            expected = [64 + 16 * (x + 15) for x in positions(f)]
+            assert all(abs(a-b) < 1.5 for a, b in zip(centers, expected)), (f, centers, expected)
+            print('PASS packed frame', f, 'offline', offline, 'alpha centers',
+                  [round(c, 2) for c in centers], flush=True)
+        state = api.status(KEY)
+        assert state['requests'] == before and not state['pid'], state
+        print('PASS packed stateless, native zone, downstream-only bake, Cycles CPU motion blur,',
+              'worker requests 0, offline', offline, flush=True)
+
+
+for name in SUITES:
+    if suite in ('all', name):
+        print('RUN', name, flush=True)
+        globals()[name]()
+        print('PASS suite', name, flush=True)
+print('PASS variable geometry', suite, flush=True)

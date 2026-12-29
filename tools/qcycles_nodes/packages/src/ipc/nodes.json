@@ -1,0 +1,87 @@
+{
+  "id": "qx_ipc",
+  "version": "0.1.0",
+  "protocol": 1,
+  "platform": "windows-x64",
+  "worker": "worker.exe",
+  "dependencies": {
+    "pyuipc": "1.0.1"
+  },
+  "menu_label": "IPC · CUDA",
+  "budget_mb": 512,
+  "worker_memory_mb": 6144,
+  "timeout_ms": 60000,
+  "nodes": [
+    {
+      "id": "step",
+      "label": "Tetrahedral Contact",
+      "description": "Solve independent soft tetrahedra against fixed affine tetrahedra using CUDA",
+      "schema": {
+        "version": 1,
+        "tree": "GeometryNodeTree",
+        "inputs": [
+          {
+            "id": "state",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "name": "State",
+            "attributes": [
+              {
+                "name": "ipc_rest",
+                "domain": "POINT",
+                "type": "VECTOR"
+              },
+              {
+                "name": "velocity",
+                "domain": "POINT",
+                "type": "VECTOR"
+              }
+            ]
+          },
+          {
+            "id": "barrier",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "name": "Fixed Tetrahedra"
+          },
+          {
+            "id": "delta_time",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "name": "Delta Time"
+          },
+          {
+            "id": "stiffness",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "name": "Young Modulus",
+            "default": 40000,
+            "soft_min": 1000,
+            "soft_max": 1000000
+          }
+        ],
+        "outputs": [
+          {
+            "id": "next_state",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "name": "Next State",
+            "attributes": [
+              {
+                "name": "ipc_rest",
+                "domain": "POINT",
+                "type": "VECTOR"
+              },
+              {
+                "name": "velocity",
+                "domain": "POINT",
+                "type": "VECTOR"
+              }
+            ]
+          }
+        ]
+      },
+      "simulation": "step"
+    }
+  ]
+}

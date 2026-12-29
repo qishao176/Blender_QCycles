@@ -5,6 +5,7 @@
 #include "BKE_idprop.hh"
 #include "BKE_key.hh"
 #include "BKE_node_runtime.hh"
+#include "BKE_node_enum.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_memory_cache.hh"
 #include "BLI_memory_counter.hh"
@@ -259,6 +260,7 @@ struct InputSlot {};
 struct SocketUI {
   PropertySubType subtype = PROP_NONE;
   float min = -FLT_MAX, max = FLT_MAX;
+  int min_int = INT_MIN, max_int = INT_MAX;
 };
 
 struct Package {
@@ -351,6 +353,38 @@ static Module find_module(const std::string &key)
 
 /* The installed descriptor and the saved copy use the same bounded, non-recursive
  * grammar. Never load code, follow a path or trust a type name from the file. */
+bool Port::copy_text(void *dst, const std::string &value)
+{
+  if (value.size() >= text_stride || value.find('\0') != std::string::npos ||
+      BLI_str_utf8_invalid_byte(value.data(), value.size()) >= 0)
+  {
+    return false;
+  }
+  memset(dst, 0, text_stride);
+  memcpy(dst, value.data(), value.size());
+  return true;
+}
+
+bool Port::valid_menu(int value) const
+{
+  return std::ranges::any_of(menu, [&](const auto &item) { return item.first == value; });
+}
+
+static bool decode_socket_text(std::string_view hex, std::string &text, size_t limit)
+{
+  if (hex.size() % 2 != 0 || hex.size() / 2 >= limit)
+    return false;
+  for (size_t i = 0; i < hex.size(); i += 2) {
+    const char *begin = hex.data() + i;
+    unsigned byte;
+    const auto parsed = std::from_chars(begin, begin + 2, byte, 16);
+    if (parsed.ec != std::errc() || parsed.ptr != begin + 2 || !byte)
+      return false;
+    text.push_back(char(byte));
+  }
+  return BLI_str_utf8_invalid_byte(text.data(), text.size()) < 0;
+}
+
 static bool parse_schema(const std::string &code, const bool compositor, std::vector<Port> &ports)
 {
   std::istringstream lines(code);
@@ -367,13 +401,15 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     }
     pending = 3;
   }
-  else if (compositor ? (line != "1C" && line != "1B") :
+  else if (compositor ? (line != "1C" && line != "1I" && line != "1B") :
                         (line != "1G" && line != "1P" && line != "1T" && line != "1S" &&
                          line != "1F" && line != "1D"))
   {
     return false;
   }
   const bool surface = line == "1S";
+  const bool canvas = line == "1I";
+  const bool components = line == "1G" || line == "1D" || line == "1F";
   std::map<std::string, size_t> inputs;
   std::set<std::string> ids;
   bool outputs = false, mesh = false, field = false;
@@ -395,7 +431,17 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
       return false;
     }
     outputs |= p.output;
+    const bool integer = type == "NodeSocketInt" || type == "NodeSocketMenu";
+    if (integer) {
+      if (!(row >> p.integer)) {
+        return false;
+      }
+      p.value[0] = float(p.integer);
+    }
     for (float &v : p.value) {
+      if (&v == p.value && integer) {
+        continue;
+      }
       if (!(row >> v) || !std::isfinite(v)) {
         return false;
       }
@@ -411,6 +457,44 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     {
       p.type = type == "NodeSocketBool" ? EdgeBoolean : EdgeScalar;
       if (p.type == EdgeBoolean && p.value[0] != 0 && p.value[0] != 1) {
+        return false;
+      }
+    }
+    else if (!p.output && type == "NodeSocketString" && shape.starts_with("SINGLE:")) {
+      if (!decode_socket_text(std::string_view(shape).substr(7), p.text, text_stride)) {
+        return false;
+      }
+      p.type = Utf8;
+      shape = "SINGLE";
+    }
+    else if (!p.output && type == "NodeSocketMenu" && shape.starts_with("SINGLE:")) {
+      std::istringstream items(shape.substr(7));
+      std::string item;
+      std::set<std::string> labels;
+      while (std::getline(items, item, ':')) {
+        int value;
+        const char *end = item.data() + item.size();
+        const auto parsed = std::from_chars(item.data(), end, value);
+        std::string label;
+        if (parsed.ec != std::errc() || value < 0 || parsed.ptr == end || *parsed.ptr != ',' ||
+            !decode_socket_text(std::string_view(parsed.ptr + 1, end), label, 64) ||
+            label.empty() || !labels.insert(label).second || p.valid_menu(value) ||
+            p.menu.size() >= 256)
+        {
+          return false;
+        }
+        p.menu.emplace_back(value, std::move(label));
+      }
+      if (!p.valid_menu(p.integer))
+        return false;
+      p.type = MenuIndex;
+      shape = "SINGLE";
+    }
+    else if (!p.output && shape == "SINGLE" &&
+             (type == "NodeSocketInt" || type == "NodeSocketBool"))
+    {
+      p.type = type == "NodeSocketInt" ? Int32 : Boolean;
+      if (p.type == Boolean && p.value[0] != 0 && p.value[0] != 1) {
         return false;
       }
     }
@@ -444,9 +528,54 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     }
     else if (!compositor && type == "NodeSocketGeometry") {
       p.type = Positions;
+      if (components && shape != "SINGLE") {
+        std::istringstream parts(shape);
+        std::string part;
+        std::getline(parts, part, ':');
+        if (part != "POINTS" && part != "MESH") {
+          return false;
+        }
+        p.component = part == "MESH" ? NewMesh : NewPoints;
+        std::set<std::string> names;
+        while (std::getline(parts, part, ':')) {
+          std::istringstream col(part);
+          std::string name, domain, attr;
+          if (!std::getline(col, name, ',') || !std::getline(col, domain, ',') ||
+              !std::getline(col, attr) || !names.insert(name).second || name.empty() ||
+              name.size() >= 40 || name[0] < 'a' || name[0] > 'z' ||
+              name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") !=
+                  std::string::npos ||
+              names.size() > 32 || name == "position")
+          {
+            return false;
+          }
+          uint32_t d = domain == "POINT"  ? PointData :
+                       domain == "EDGE"   ? EdgeData :
+                       domain == "FACE"   ? FaceData :
+                       domain == "CORNER" ? CornerData :
+                                            0;
+          uint32_t t = attr == "FLOAT"  ? Scalar :
+                       attr == "VECTOR" ? Vec3 :
+                       attr == "INT"    ? Int32 :
+                       attr == "BOOL"   ? Boolean :
+                                          0;
+          if (!d || !t || (p.component == NewPoints && d != PointData)) {
+            return false;
+          }
+          p.columns.push_back({name, d, t});
+        }
+        shape = "SINGLE";
+      }
     }
     else {
       return false;
+    }
+    if (canvas && p.output) {
+      if (p.type != RGBA || shape != "CANVAS") {
+        return false;
+      }
+      p.component = CanvasRGBA;
+      shape = "DYNAMIC";
     }
     p.varying = shape != "SINGLE";
     if (p.varying && p.type != EdgeScalar && p.type != EdgeBoolean &&
@@ -479,10 +608,10 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
         return it != inputs.end() && ports[it->second].type == p.type &&
                ports[it->second].private_type == p.private_type;
       };
-      if (p.type == Positions ? !compatible(p.source) : p.source != "-") {
+      if (p.type == Positions && !p.component ? !compatible(p.source) : p.source != "-") {
         return false;
       }
-      if (p.type == Positions) {
+      if (p.type == Positions && !p.component) {
         p.source_index = inputs.at(p.source);
       }
       if (p.mute != "-") {
@@ -493,6 +622,15 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
       }
     }
     ports.push_back(std::move(p));
+  }
+  const bool variable = outputs && ports.back().component;
+  for (const Port &p : ports) {
+    if (variable ? ((p.output && &p != &ports.back()) || p.type == Private ||
+                    (!compositor && (p.varying || (p.type == Positions && !p.component)))) :
+                   p.component != 0)
+    {
+      return false;
+    }
   }
   return !pending && !inputs.empty() && outputs && (!field || mesh);
 }
@@ -511,7 +649,9 @@ static bool parse_registered_schema(Effect &effect, Package &package)
     hints = effect.schema.substr(split + 1);
     effect.schema.resize(split + 1);
   }
-  if (!parse_schema(effect.schema, effect.compositor, effect.ports)) {
+  if (!parse_schema(effect.schema, effect.compositor, effect.ports) ||
+      (effect.ports.back().component && effect.compute != Compute::CPU))
+  {
     return false;
   }
   static const std::map<std::string, PropertySubType> common = {
@@ -541,12 +681,24 @@ static bool parse_registered_schema(Effect &effect, Package &package)
     size_t index;
     SocketUI ui;
     if (!(row >> tag >> index >> unit >> lo >> hi) || !row.eof() || tag != "u" ||
-        index >= effect.ports.size() || !bound(lo, ui.min) || !bound(hi, ui.max) ||
-        ui.min >= ui.max)
+        index >= effect.ports.size())
     {
       return false;
     }
     const Port &port = effect.ports[index];
+    if (port.type == Int32) {
+      const auto parse_int = [](const std::string &s, int &value) {
+        const char *end = s.data() + s.size();
+        const auto parsed = std::from_chars(s.data(), end, value);
+        return parsed.ec == std::errc() && parsed.ptr == end;
+      };
+      if (unit != "NONE" || !parse_int(lo, ui.min_int) || !parse_int(hi, ui.max_int) ||
+          ui.min_int >= ui.max_int || !package.socket_ui[effect.id].emplace(index, ui).second) {
+        return false;
+      }
+      continue;
+    }
+    if (!bound(lo, ui.min) || !bound(hi, ui.max) || ui.min >= ui.max) return false;
     if (port.output || (port.type != Scalar && port.type != EdgeScalar && port.type != Vec3)) {
       return false;
     }
@@ -621,6 +773,30 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
     };
     BaseSocketDeclarationBuilder *socket = nullptr;
     switch (p.type) {
+      case Int32: {
+        auto &integer = b.add_input<decl::Int>(name, id).default_value(p.integer);
+        if (hints && hints->contains(i)) {
+          const SocketUI &ui = hints->at(i);
+          integer.min(ui.min_int).max(ui.max_int);
+        }
+        socket = &integer;
+        break;
+      }
+      case Utf8:
+        socket = &b.add_input<decl::String>(name, id).default_value(p.text);
+        break;
+      case MenuIndex: {
+        socket = &b.add_input<decl::Menu>(name, id).default_value(MenuValue(p.integer));
+        /* Dynamic labels must never enter the static enum pointer cache. */
+        auto *items = new bke::RuntimeNodeEnumItems();
+        for (const auto &[value, label] : p.menu) {
+          items->items.append(bke::RuntimeNodeEnumItem{label, {}, value, 0});
+        }
+        static_cast<decl::Menu *>(b.declaration().inputs.last())->items =
+            ImplicitSharingPtr<bke::RuntimeNodeEnumItems>(items);
+        break;
+      }
+      case Boolean:
       case EdgeBoolean:
         socket = &b.add_input<decl::Bool>(name, id).default_value(p.value[0] != 0);
         break;
@@ -658,7 +834,8 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
                             &b.add_input<decl::Bundle>(name, id);
         break;
       case Positions:
-        socket = p.output ? &b.add_output<decl::Geometry>(name, id).propagate_all_geometry() :
+        socket = p.output && p.component ? &b.add_output<decl::Geometry>(name, id) :
+                 p.output ? &b.add_output<decl::Geometry>(name, id).propagate_all_geometry() :
                             &b.add_input<decl::Geometry>(name, id);
         break;
       default:
@@ -667,6 +844,9 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
     }
     if (p.varying) {
       if (compositor) {
+        if (ports.back().component == CanvasRGBA) {
+          socket->compositor_realization_mode(CompositorInputRealizationMode::None);
+        }
         socket->structure_type(StructureType::Dynamic);
       }
       else {
@@ -696,7 +876,10 @@ bool matches(const bNode &node, const Effect &effect)
     auto *&s = port.output ? output : input;
     const auto type = port.type == Private   ? SOCK_BUNDLE :
                       port.type == Positions ? SOCK_GEOMETRY :
-                      port.type == EdgeBoolean ? SOCK_BOOLEAN :
+                      port.type == Int32 ? SOCK_INT :
+                      port.type == MenuIndex ? SOCK_MENU :
+                      port.type == Utf8 ? SOCK_STRING :
+                      (port.type == EdgeBoolean || port.type == Boolean) ? SOCK_BOOLEAN :
                       (port.type == Scalar || port.type == EdgeScalar) ? SOCK_FLOAT :
                       port.type == Vec3      ? SOCK_VECTOR :
                                                SOCK_RGBA;
@@ -782,8 +965,11 @@ bool install(std::string key,
       plane.stride = port.type == Private ?
                          sizeof(Ticket) :
                          (port.type == Positions ? 3 : port.type) * sizeof(float);
-      if (port.type == EdgeScalar || port.type == EdgeBoolean) {
+      if (port.type == EdgeScalar || port.type == EdgeBoolean || port.type == Int32 || port.type == Boolean || port.type == MenuIndex) {
         plane.stride = sizeof(float);
+      }
+      if (port.type == Utf8) {
+        plane.stride = text_stride;
       }
       effect.layout.push_back(plane);
     }
@@ -1447,6 +1633,11 @@ static bool admit(const Module &module, const uint64_t bytes, Reservation *lease
 
 Plan::Plan(const Effect &effect) : planes(effect.layout)
 {
+  if (!effect.ports.empty() && effect.ports.back().component) {
+    variable = effect.ports.back().component;
+    columns = effect.ports.back().columns;
+    output_bytes = sizeof(OutputShape);
+  }
   input_bytes = planes.size() * sizeof(SocketPlane);
   inputs.reserve(planes.size());
 }
@@ -1454,7 +1645,8 @@ Plan::Plan(const Effect &effect) : planes(effect.layout)
 bool Plan::add(uint32_t shape, uint64_t count, bool needed)
 {
   const size_t index = inputs.size();
-  const bool optional = shape == AuxiliaryVertices || shape == AuxiliaryTriangles;
+  const bool optional = shape == AuxiliaryVertices || shape == AuxiliaryTriangles ||
+                        (variable && shape >= PointData);
   if (index >= planes.size() || (!count && !optional) || count > max_points ||
       (shape == Single && count != 1))
   {
@@ -1652,7 +1844,13 @@ static std::string attempt(const Module &p,
   {
     return reject("BUDGET_EXCEEDED");
   }
-  const uint64_t bytes = b.plan ? b.plan->output_bytes : b.count * stride;
+  const uint32_t variable = b.plan ? b.plan->variable : 0;
+  if ((variable && gpu) || ((variable == NewMesh || variable == NewPoints) &&
+                            !b.validate_geometry))
+  {
+    return reject("INVALID_VARIABLE_PLAN");
+  }
+  uint64_t bytes = b.plan ? b.plan->output_bytes : b.count * stride;
   const LayersShape layout = b.layers ? layers_shape(b.count, b.layers->singles) : LayersShape{};
   const uint64_t payload = b.plan   ? b.plan->input_bytes :
                            b.layers ? layout.floats * sizeof(float) :
@@ -1724,7 +1922,7 @@ static std::string attempt(const Module &p,
         }
         memcpy(dst, &ticket, sizeof(ticket));
       }
-      else if (plane.type == TriangleIndices || plane.type == CornerIndices ||
+      else if ((plane.type >= Int32 && plane.type <= MenuIndex) || plane.type == TriangleIndices || plane.type == CornerIndices ||
                plane.type == SimulationInfo) {
         memcpy(dst, plan.inputs[i], plane.count * plane.stride);
       }
@@ -1792,7 +1990,7 @@ static std::string attempt(const Module &p,
   std::shared_ptr<GeometryResult> cached;
   const uint64_t prefix_size = sizeof(b.offset) + b.effect.size() + 1 + b.source.size();
   const uint64_t sample_size = prefix_size + input_bytes + bytes;
-  const bool cacheable = !image && !b.preview.session && !b.sample.owner.expired() &&
+  const bool cacheable = !variable && !image && !b.preview.session && !b.sample.owner.expired() &&
                          (!b.plan || (!b.plan->private_output && !b.plan->private_epoch)) &&
                          int64_t(sample_size + sizeof(SampleKey) + sizeof(GeometryResult) +
                                  sizeof(Reply::diagnostic)) <= memory_cache::approximate_size_limit();
@@ -1858,7 +2056,9 @@ static std::string attempt(const Module &p,
     p->info.output_bytes_total += bytes;
     static constexpr const char *domains[] = {
         "Mesh Point", "Mesh Point", "Mesh Face", "Mesh Corner", "Mesh Detail"};
-    p->info.shape = image ? (b.single_color ? "Single" : "Image") :
+    p->info.shape = variable == NewMesh ? "Mesh" :
+                    variable == NewPoints ? "Point Cloud" :
+                    image ? (b.single_color ? "Single" : "Image") :
                             domains[b.mesh ? b.mesh->domain : 0];
     p->info.width = b.width;
     p->info.height = b.height;
@@ -1885,7 +2085,7 @@ static std::string attempt(const Module &p,
       return fail(err.empty() ? "BAD_HELLO" : err);
     }
   }
-  task.header.opcode = b.plan   ? (gpu ? SocketBatchGPU : SocketBatch) :
+  task.header.opcode = variable ? DescribeOutput : b.plan   ? (gpu ? SocketBatchGPU : SocketBatch) :
                        b.layers ? (gpu ? LayersBatchGPU : LayersBatch) :
                        b.mesh   ? MeshBatch :
                                   (gpu ? ColorBatchGPU : ColorBatch);
@@ -1926,10 +2126,83 @@ static std::string attempt(const Module &p,
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
   memcpy(task.offset, b.offset, sizeof(task.offset));
-  const std::string err = exchange_task(p, b, task, reply, epoch, end);
+  std::string err = exchange_task(p, b, task, reply, epoch, end);
+  if (err.empty() && variable) {
+    if (reply.offset || reply.bytes != sizeof(OutputShape) || reply.count != 1 ||
+        reply.stride != sizeof(OutputShape) || reply.format != variable || reply.access != 2 ||
+        !std::all_of(static_cast<uint8_t *>(output.data) + bytes,
+                     static_cast<uint8_t *>(output.data) + bytes + guard_size,
+                     [](uint8_t v) { return v == 0xa5; }))
+    {
+      return fail("BAD_DECLARATION");
+    }
+    memcpy(&out.shape, output.data, sizeof(out.shape));
+    const OutputShape &s = out.shape;
+    const uint64_t n[] = {s.points, s.edges, s.faces, s.corners};
+    if (s.kind != variable || s.reserved) {
+      return fail("BAD_OUTPUT_TYPE");
+    }
+    if (variable == CanvasRGBA) {
+      const uint32_t limit = b.gpu_staging ? 8192 : 32768;
+      if (!s.points || !s.edges || s.points > limit || s.edges > limit ||
+          std::abs(int64_t(int32_t(s.faces))) > 16777216 ||
+          std::abs(int64_t(int32_t(s.corners))) > 16777216)
+      {
+        return fail("BAD_IMAGE_DOMAIN");
+      }
+      bytes = 16 * n[0] * n[1];
+    }
+    else {
+      if (*std::max_element(n, n + 4) >= max_points ||
+          (variable == NewPoints && (n[1] || n[2] || n[3])) || (n[1] && n[0] < 2) ||
+          (n[2] && (n[0] < 3 || n[1] < 3 || n[3] < 3 * n[2])) || (!n[2] && n[3]))
+      {
+        return fail("BAD_GEOMETRY_COUNTS");
+      }
+      /* Each count is < INT_MAX, at most 32 columns, max stride 12. */
+      bytes = n[0] * 12 + (variable == NewMesh ? 8 * (n[1] + n[3]) + 4 * (n[2] + 1) : 0);
+      for (const AttributeColumn &col : b.plan->columns) {
+        bytes += n[col.domain - PointData] * (col.type == Vec3 ? 12 : 4);
+      }
+    }
+    if (bytes > p->budget || !admit(p, lease.bytes + 6 * bytes + guard_size, &lease)) {
+      return fail("OUTPUT_BUDGET_EXCEEDED");
+    }
+    output.close();
+    out.data.reset(new (std::nothrow) float[std::max<uint64_t>(1, bytes / 4)]);
+    if (!out.data || !output.create(bytes + guard_size)) {
+      return fail("HOST_CPU_OOM");
+    }
+    memset(output.data, 0xff, bytes);
+    memset(static_cast<uint8_t *>(output.data) + bytes, 0xa5, guard_size);
+    task.input = 0;
+    task.output = p->child->grant(output, FILE_MAP_WRITE);
+    task.header.opcode = FillOutput;
+    task.count = bytes;
+    if (!task.output) {
+      return fail("MAPPING_FAILED");
+    }
+    {
+      std::lock_guard guard(p->diagnostics);
+      p->info.bytes += bytes;
+      p->info.output_maps++;
+      p->info.output_bytes_total += bytes;
+      if (variable == CanvasRGBA) {
+        p->info.width = s.points;
+        p->info.height = s.edges;
+      }
+    }
+    const std::string description = reply_diagnostic(reply);
+    if (description.starts_with("WARNING ") && description.size() > 8) {
+      out.warning = description;
+    }
+    reply = {};
+    err = exchange_task(p, b, task, reply, epoch, end);
+  }
   if (!err.empty()) {
     if (gpu && (err == "GPU_OOM" || err == "UNSUPPORTED")) {
-      if (reply.offset || reply.bytes || reply.count || reply.stride || reply.format || reply.access)
+      if (reply.offset || reply.bytes || reply.count || reply.stride || reply.format ||
+          reply.access)
       {
         return fail("BAD_GPU_ERROR_LAYOUT");
       }
@@ -1962,7 +2235,12 @@ static std::string attempt(const Module &p,
   /* Never validate mutable worker storage and then read it again. Copy tickets
    * once into the candidate. Numeric outputs retain the SIMD finite check. */
   bool finite = true;
-  if (out.resources) {
+  if (variable && variable != CanvasRGBA) {
+    /* Topology and typed attributes are validated from this immutable snapshot
+     * by the native geometry operation, before creating any output. */
+    memcpy(out.data.get(), output.data, bytes);
+  }
+  else if (out.resources) {
     uint64_t total = 0;
     for (size_t i = 0; i < b.plan->planes.size(); i++) {
       const auto &plane = b.plan->planes[i];
@@ -2013,10 +2291,26 @@ static std::string attempt(const Module &p,
     return fail("TIMEOUT");
   }
   out.epoch = epoch;
+  if (variable == NewMesh || variable == NewPoints) {
+    if (const std::string reason = b.validate_geometry(out.shape, out.data.get()); !reason.empty()) {
+      return fail(reason);
+    }
+    if (canceled(p, b, epoch)) {
+      return fail("CANCELLED");
+    }
+    if (Clock::now() >= end) {
+      return fail("TIMEOUT");
+    }
+  }
   const auto checked = Clock::now();
   const std::string detail = reply_diagnostic(reply);
   if (detail.starts_with("WARNING ") && detail.size() > 8) {
-    out.warning = detail;
+    if (out.warning.empty()) {
+      out.warning = detail;
+    }
+    else if (out.warning != detail) {
+      out.warning += " / " + detail.substr(8);
+    }
   }
   if (cacheable) {
     /* Only admit a slot after validating the reply. An allocation failure is a cache miss. */

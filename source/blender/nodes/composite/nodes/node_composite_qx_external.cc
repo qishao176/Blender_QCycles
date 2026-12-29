@@ -11,6 +11,7 @@
 #include "BKE_curve.hh"
 #include "BKE_global.hh"
 #include "BKE_report.hh"
+#include "BKE_scene.hh"
 #include "BLT_translation.hh"
 #include "COM_node_operation.hh"
 #include "DNA_key_types.h"
@@ -18,6 +19,7 @@
 #include "GPU_state.hh"
 #include "GPU_texture.hh"
 #include "NOD_qx.hh"
+#include "NOD_menu_value.hh"
 #include "QX_wire.hh"
 #include "UI_interface.hh"
 #include "UI_interface_layout.hh"
@@ -297,6 +299,39 @@ class ExternalOperation : public NodeOperation {
     if (size.x <= 0 || size.y <= 0 || size.x > limit || size.y > limit) {
       return "Image exceeds compositor allocation limits";
     }
+    if (plan.variable == qx_wire::CanvasRGBA) {
+      /* One ImageDomain per input, including constants. Do not realize all
+       * clips into a common canvas. Output allocation waits for the reply. */
+      plan.planes.back() = {"$domains",
+                            qx_wire::ImageInfo,
+                            qx_wire::ImagePlane,
+                            1,
+                            sizeof(qx_wire::ImageDomain),
+                            0,
+                            0};
+      for (const qx::Port &p : effect.ports) {
+        if (p.output) {
+          break;
+        }
+        const Result &input = get_input(p.id);
+        const bool constant = input.is_single_value();
+        const int2 extent = constant ? int2(1) : input.domain().data_size;
+        if ((!constant && !p.varying) || extent.x <= 0 || extent.y <= 0 || extent.x > limit ||
+            extent.y > limit ||
+            !plan.add(constant ? qx_wire::Single : qx_wire::ImagePlane,
+                      uint64_t(extent.x) * extent.y,
+                      true))
+        {
+          return "BAD_INPUT_DOMAIN";
+        }
+      }
+      if (!plan.add(qx_wire::ImagePlane, effect.ports.size() - 1, true) ||
+          !plan.reserve(package, lease_, context().use_gpu()))
+      {
+        return "BUDGET_EXCEEDED";
+      }
+      return nullptr;
+    }
     for (const qx::Port &p : effect.ports) {
       const bool image = p.output ? (p.varying && !single) : !get_input(p.id).is_single_value();
       if (image && !p.varying) {
@@ -314,13 +349,14 @@ class ExternalOperation : public NodeOperation {
       int splines;
       const int points = qx::bezier_point_count(node().id, effect.curve_splines, splines);
       if (!points) {
-        return effect.curve_splines ? "Select a 2D Bezier Curve with at least two points per spline" :
-                                      "Select a 2D Curve with one Bezier spline and at least two points";
+        return effect.curve_splines ?
+                   "Select a 2D Bezier Curve with at least two points per spline" :
+                   "Select a 2D Curve with one Bezier spline and at least two points";
       }
       const Curve &cu = *id_cast<const Curve *>(node().id);
       const uint32_t shape = effect.curve_splines ? uint32_t(qx_wire::BezierSplines) :
                              (cu.nurb.first()->flagu & CU_NURB_CYCLIC) ? qx_wire::BezierCyclic :
-                                                                       qx_wire::BezierOpen;
+                                                                         qx_wire::BezierOpen;
       if (!plan.add(shape, 3 * uint64_t(points), true) ||
           (effect.curve_splines && (!plan.add(qx_wire::SplineSizes, splines, true) ||
                                     !plan.add(qx_wire::BezierRadii, points, true))))
@@ -331,35 +367,53 @@ class ExternalOperation : public NodeOperation {
         scratch_bytes = uint64_t(points) * (KEYELEM_FLOAT_LEN_BEZTRIPLE - 9) * sizeof(float);
       }
     }
-    return plan.reserve(package, lease_, context().use_gpu(), scratch_bytes) ?
-               nullptr :
-               "BUDGET_EXCEEDED";
+    return plan.reserve(package, lease_, context().use_gpu(), scratch_bytes) ? nullptr :
+                                                                               "BUDGET_EXCEEDED";
   }
 
   std::string execute_schema(const qx::Module &package, const qx::Effect &effect)
   {
     const auto &ports = effect.ports;
+    const bool canvas = ports.back().component == qx_wire::CanvasRGBA;
     const Domain *domain = nullptr;
     for (const qx::Port &p : ports) {
       if (p.output) {
         continue;
       }
       const Result &input = get_input(p.id);
-      const ResultType expected = p.type == 4 ? ResultType::Color :
-                                  p.type == 3 ? ResultType::Float3 :
-                                                ResultType::Float;
+      const ResultType expected = p.type == qx_wire::Int32     ? ResultType::Int :
+                                  p.type == qx_wire::Boolean   ? ResultType::Bool :
+                                  p.type == qx_wire::Utf8      ? ResultType::String :
+                                  p.type == qx_wire::MenuIndex ? ResultType::Menu :
+                                  p.type == 4                  ? ResultType::Color :
+                                  p.type == 3                  ? ResultType::Float3 :
+                                                                 ResultType::Float;
       if (input.type() != expected) {
         return "BAD_INPUT_TYPE";
       }
       if (input.is_single_value()) {
         continue;
       }
-      if (domain && !Domain::is_equal(*domain, input.domain())) {
+      if (!canvas && domain && !Domain::is_equal(*domain, input.domain())) {
         return "BAD_INPUT_DOMAIN";
       }
-      domain = &input.domain();
+      if (!domain)
+        domain = &input.domain();
     }
-    const int2 size = domain ? domain->data_size : int2(1);
+    int2 size = domain ? domain->data_size : int2(1);
+    if (canvas && !domain) {
+      BKE_render_resolution(&context().get_render_data(), false, &size.x, &size.y);
+    }
+    Domain target(size);
+    const auto data_origin = [](const Domain &d) {
+      return d.transformation.location() + float2(d.data_offset) - float2(d.display_size) * 0.5f;
+    };
+    std::vector<qx_wire::ImageDomain> domains;
+    if (canvas) {
+      domains.resize(ports.size() - 1);
+      if (domain)
+        target = *domain;
+    }
     qx::Plan plan(effect);
     if (auto reason = plan_schema(effect, package, plan, size, !domain)) {
       return reason;
@@ -372,9 +426,9 @@ class ExternalOperation : public NodeOperation {
     batch.width = size.x;
     batch.height = size.y;
     batch.count = uint64_t(size.x) * size.y;
-    batch.single_color = !domain;
+    batch.single_color = !canvas && !domain;
     batch.compute = effect.compute;
-    batch.gpu_staging = context().use_gpu() && domain;
+    batch.gpu_staging = context().use_gpu() && (canvas || domain);
     std::vector<std::unique_ptr<float[]>> readbacks(ports.size());
     for (size_t i = 0; i < ports.size(); i++) {
       const auto &p = ports[i];
@@ -382,7 +436,44 @@ class ExternalOperation : public NodeOperation {
         continue;
       }
       const Result &input = get_input(p.id);
-      if (input.is_single_value()) {
+      const int2 extent = input.is_single_value() ? int2(1) : input.domain().data_size;
+      if (canvas && !input.is_single_value()) {
+        const auto &matrix = input.domain().transformation;
+        if (matrix[0] != float3(1, 0, 0) || matrix[1] != float3(0, 1, 0)) {
+          return "REALIZE_ROTATION_OR_SCALE_BEFORE_INPUT";
+        }
+        const float2 delta = data_origin(input.domain()) - data_origin(target);
+        if (!std::isfinite(delta.x) || !std::isfinite(delta.y) || std::abs(delta.x) > 16777216 ||
+            std::abs(delta.y) > 16777216 || delta.x != std::round(delta.x) ||
+            delta.y != std::round(delta.y))
+        {
+          return "EXPECTED_INTEGER_PIXEL_ORIGIN";
+        }
+        domains[i] = {uint32_t(extent.x), uint32_t(extent.y), int(delta.x), int(delta.y)};
+      }
+      if (input.is_single_value() && (p.type == qx_wire::Int32 || p.type == qx_wire::Boolean ||
+                                      p.type == qx_wire::MenuIndex || p.type == qx_wire::Utf8))
+      {
+        auto &value = readbacks[i];
+        value.reset(new (std::nothrow) float[plan.planes[i].stride / 4]);
+        if (!value)
+          return "HOST_CPU_OOM";
+        if (p.type == qx_wire::Utf8) {
+          if (!qx::Port::copy_text(value.get(), input.get_single_value<std::string>())) {
+            return "INVALID_TEXT";
+          }
+        }
+        else {
+          const int raw = p.type == qx_wire::Int32   ? input.get_single_value<int>() :
+                          p.type == qx_wire::Boolean ? int(input.get_single_value<bool>()) :
+                                                       input.get_single_value<MenuValue>().value;
+          if (p.type == qx_wire::MenuIndex && !p.valid_menu(raw))
+            return "INVALID_MENU";
+          memcpy(value.get(), &raw, 4);
+        }
+        plan.inputs[i] = value.get();
+      }
+      else if (input.is_single_value()) {
         plan.inputs[i] = p.type == 4 ?
                              reinterpret_cast<const float *>(&input.get_single_value<Color>()) :
                          p.type == 3 ?
@@ -390,13 +481,13 @@ class ExternalOperation : public NodeOperation {
                              &input.get_single_value<float>();
       }
       else if (context().use_gpu()) {
-        if (auto error = read_image(input.gpu_texture(), size, p.type, readbacks[i])) {
+        if (auto error = read_image(input.gpu_texture(), extent, p.type, readbacks[i])) {
           return error;
         }
         plan.inputs[i] = readbacks[i].get();
       }
       else {
-        if (uint64_t(input.cpu_data().size()) != batch.count) {
+        if (uint64_t(input.cpu_data().size()) != plan.planes[i].count) {
           return "BAD_INPUT_LAYOUT";
         }
         plan.inputs[i] = static_cast<const float *>(input.cpu_data().data());
@@ -454,6 +545,9 @@ class ExternalOperation : public NodeOperation {
       }
       plan.inputs[ports.size()] = curve.get();
     }
+    if (canvas) {
+      plan.inputs.back() = reinterpret_cast<const float *>(domains.data());
+    }
     qx::Candidate result;
     if (auto error = qx::run(package, batch, lease_, result); !error.empty()) {
       return error;
@@ -462,6 +556,20 @@ class ExternalOperation : public NodeOperation {
       add_warning(NodeWarningType::Warning, result.warning);
     }
     readbacks.clear();
+    if (canvas) {
+      const auto &s = result.shape;
+      const int2 extent(s.points, s.edges);
+      const float2 origin = data_origin(target);
+      target = Domain(extent);
+      /* Integer data origins already include odd/even center alignment. */
+      target.realization_options.interpolation = Interpolation::Nearest;
+      target.transformation.location() = origin + float2(int32_t(s.faces), int32_t(s.corners)) +
+                                         float2(extent) * 0.5f;
+      size = extent;
+      domain = &target;
+      batch.count = uint64_t(size.x) * size.y;
+      plan.planes.back() = {{}, qx_wire::RGBA, qx_wire::ImagePlane, 2, 16, 0, batch.count};
+    }
     if (!qx::current(package, result.epoch) || context().is_canceled()) {
       return "CANCELLED";
     }

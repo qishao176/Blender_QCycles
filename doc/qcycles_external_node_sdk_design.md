@@ -1,6 +1,14 @@
-# QCycles 外部节点 SDK 设计 RFC 1.19
+# QCycles 外部节点 SDK 设计 RFC 1.21
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。扩展作者从[完整双节点包](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)开始，普通接入无需构建 Blender。
+
+## 1.21 实现边界
+
+新增能力以生产包为验收入口。SPlisHSPlasH 发射和消亡留在原生节点图，splashsurf 只读点与请求的两列。QuadriFlow 与液面重建共用变拓扑传输。XPBD 和 CUDA 接触使用显式状态及原生模拟区。合成器允许输入与输出各有数据域。离散输入使用原生插槽。这些能力均按 [1.21 契约](qcycles_external_node_sdk_contract.md) 协商。
+
+SDK 管理数据取用、生命周期、预算、校验、提交与隔离。插件决定物理步进、重建、拓扑策略、参数联动、颜色协商、时间范围、边界和 GPU 算法。宿主不内置具体求解器、第三方套件、运行库或专用缓存。网格和点云只传声明的属性。曲线和实例保留原生引用，按需提取及回写控制点。直接新建曲线、拓扑可变的实例引用和 Grid 尚未进入传输协议。
+
+时间输入优先复用已经存在的原生图连接。如果要增加运行期稀疏样本，先解决求值之前的请求规划、上游依赖标记、缓存失效、明确缺帧与取消。保持渲染上下文、视图、实例路径和时间身份，不允许在 Worker 等待期间重入求值。没有请求时不增加求值。此规划能力仍待实现。
 
 ## 1. 范围和优先级
 

@@ -1,0 +1,21 @@
+QCycles XPBD
+Copyright (C) 2026 QCycles contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+The source for the package implementation is in tools/qcycles_nodes/packages/src/xpbd.
+See licenses/GPL-3.0-or-later.txt in the distribution.
+
+The CPU worker statically links unmodified portions of PositionBasedDynamics 2.2.2
+(XPBD, PositionBasedDynamics, MathFunctions and TimeIntegration, MIT).
+Copyright (c) 2015-present, PositionBasedDynamics contributors
+Source including all corresponding headers and Eigen 3.4.0 below:
+https://github.com/InteractiveComputerGraphics/PositionBasedDynamics/tree/f8bf0670f95d94cd3231fedc3777c193dc369e02
+See licenses/PBD.txt.
+
+Unmodified headers from extern/eigen in the above revision are compiled with
+EIGEN_MPL2_ONLY. See licenses/Eigen-README.txt, Eigen-MPL2.txt and the
+accompanying notices for permissively licensed portions.
+The corresponding source is also available from:
+https://github.com/InteractiveComputerGraphics/PositionBasedDynamics/tree/f8bf0670f95d94cd3231fedc3777c193dc369e02/extern/eigen
+
+The package does not include any upstream examples, proprietary models, Blender
+binaries or separately installed runtime. The C++ worker uses MSVC's static CRT.
