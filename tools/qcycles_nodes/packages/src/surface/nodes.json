@@ -1,0 +1,97 @@
+{
+  "id": "qx_surface",
+  "version": "0.1.0",
+  "protocol": 1,
+  "platform": "windows-x64",
+  "worker": "worker.exe",
+  "dependencies": {},
+  "menu_label": "Liquid Surface",
+  "budget_mb": 512,
+  "worker_memory_mb": 1536,
+  "timeout_ms": 30000,
+  "nodes": [
+    {
+      "id": "surface",
+      "label": "Liquid Surface",
+      "description": "Reconstruct particles with velocity and density outside the simulation zone",
+      "schema": {
+        "version": 1,
+        "tree": "GeometryNodeTree",
+        "inputs": [
+          {
+            "id": "particles",
+            "name": "Particles",
+            "type": "NodeSocketGeometry",
+            "structure": "POINTS",
+            "attributes": [
+              {
+                "name": "velocity",
+                "domain": "POINT",
+                "type": "VECTOR"
+              },
+              {
+                "name": "density",
+                "domain": "POINT",
+                "type": "FLOAT"
+              }
+            ]
+          },
+          {
+            "id": "radius",
+            "name": "Particle Radius",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.025,
+            "soft_min": 0.001,
+            "soft_max": 0.25
+          },
+          {
+            "id": "spacing",
+            "name": "Voxel Size ÷ Radius",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.8,
+            "soft_min": 0.35,
+            "soft_max": 2
+          },
+          {
+            "id": "threshold",
+            "name": "Iso Threshold",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.6,
+            "soft_min": 0.05,
+            "soft_max": 2
+          },
+          {
+            "id": "smooth",
+            "name": "Smooth Surface",
+            "type": "NodeSocketBool",
+            "structure": "SINGLE",
+            "default": true
+          }
+        ],
+        "outputs": [
+          {
+            "id": "mesh",
+            "name": "Surface",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "attributes": [
+              {
+                "name": "velocity",
+                "domain": "POINT",
+                "type": "VECTOR"
+              },
+              {
+                "name": "density",
+                "domain": "POINT",
+                "type": "FLOAT"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
