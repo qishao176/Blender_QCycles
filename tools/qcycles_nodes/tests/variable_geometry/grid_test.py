@@ -33,9 +33,15 @@ def _graph(tree, kind, tile):
         src = prune.outputs['Grid']
     else:
         src = field.outputs['Samples']
+    dst = _readback(tree, kind)
+    link(src, dst)
+    return src, dst
+
+
+def _readback(tree, kind):
+    create, link = tree.nodes.new, tree.links.new
     points = create('GeometryNodeGridToPoints')
     points.data_type = kind
-    link(src, points.inputs['Grid'])
     attr = create('GeometryNodeStoreNamedAttribute')
     attr.data_type = 'FLOAT_VECTOR' if kind == 'VECTOR' else kind
     attr.inputs['Name'].default_value = 'cell'
@@ -45,7 +51,7 @@ def _graph(tree, kind, tile):
     link(attr.outputs['Geometry'], mesh.inputs['Points'])
     dest = next(n for n in tree.nodes if n.type == 'GROUP_OUTPUT').inputs[0]
     link(mesh.outputs[0], dest)
-    return src, points.inputs['Grid']
+    return points.inputs['Grid']
 
 
 def _rows(mesh, kind):
@@ -66,9 +72,63 @@ def _named_grid(tree, kind, src):
     return read.outputs['Grid']
 
 
+def _check_creation(api, key, geometry, evaluated, bpy, kind, volume):
+    ob, unused, _ = geometry()
+    tree = ob.modifiers[0].node_group
+    tree.nodes.remove(unused)
+    effect = ('volume_' if volume else 'create_') + ('bool' if kind == 'BOOLEAN' else kind.lower())
+    node = api.new(tree, key, effect)
+    src = node.outputs[0]
+    if volume:
+        assert src.bl_idname == 'NodeSocketGeometry'
+        read = tree.nodes.new('GeometryNodeGetNamedGrid')
+        read.data_type = kind
+        read.inputs['Name'].default_value = 'density'
+        read.inputs['Remove'].default_value = False
+        tree.links.new(src, read.inputs['Volume'])
+        src = read.outputs['Grid']
+    tree.links.new(src, _readback(tree, kind))
+
+    def check(count):
+        node.inputs[0].default_value = count
+        node.inputs[1].default_value = 0
+        result = evaluated(ob)
+        assert api.status(key)['message'].endswith(' OK'), api.status(key)
+        assert len(result.vertices) == count, (effect, count, api.status(key))
+        if count:
+            expected = []
+            for i in range(count):
+                position = (0.5 * (1 - i), 0.5 * (i % 3), -1.0)
+                value = {'FLOAT': (i - 1.0,), 'VECTOR': (i - 1.0, i - 0.5, float(i)),
+                         'INT': (16777219 + i,), 'BOOLEAN': (bool(i % 2),)}[kind]
+                expected.append((position, value))
+            assert _rows(result, kind) == sorted(expected), (effect, count)
+
+    for count in (3, 0, 9, 2):
+        check(count)
+    errors = {1: 'DUPLICATE_GRID_INDEX', 2: 'INVALID_GRID_INDEX',
+              3: 'INVALID_GRID_INDEX', 4: 'INVALID_GRID_INDEX', 6: 'GRID_BUDGET_EXCEEDED'}
+    if kind != 'INT':
+        errors[5] = 'INVALID_GRID_BOOLEAN' if kind == 'BOOLEAN' else 'NON_FINITE_GRID_VALUE'
+    for fault, reason in errors.items():
+        node.inputs[1].default_value = fault
+        result = evaluated(ob)
+        status = api.status(key)
+        assert 'source_tag' in result.attributes, (effect, fault, status)
+        assert reason in status['message'] and not status['pid'], (effect, fault, status)
+        check(3)
+    mesh = ob.data
+    bpy.data.objects.remove(ob, do_unlink=True)
+    bpy.data.node_groups.remove(tree)
+    bpy.data.meshes.remove(mesh)
+    print('PASS native sparse creation', effect, 'empty, transform, faults and recovery', flush=True)
+
+
 def test(api, KEY, geometry, evaluated, bpy):
     assert 'sparse_grid_values_v1' in api.FEATURES
     for kind in ('FLOAT', 'VECTOR', 'INT', 'BOOLEAN'):
+        for volume in (False, True):
+            _check_creation(api, KEY, geometry, evaluated, bpy, kind, volume)
         for tile in (False, True):
             ob, unused, _ = geometry()
             tree = ob.modifiers[0].node_group

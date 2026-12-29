@@ -36,6 +36,7 @@
 
 #ifdef _WIN32
 #  include <windows.h>
+#  include "QX_capture.hh"
 #endif
 
 namespace blender::nodes::qx {
@@ -314,6 +315,18 @@ static std::atomic<uint64_t> generations{0};
 
 /* Evaluation can run off the main thread. Never read UserDef from those threads. */
 static std::atomic<bool> trust_nodes{false};
+static std::atomic<bool> capture_enabled{false};
+
+bool debug_capture()
+{
+  return capture_enabled.load();
+}
+
+void set_debug_capture(const bool enabled)
+{
+  std::lock_guard lock(registry_lock);
+  capture_enabled.store(enabled && trust_nodes.load());
+}
 
 bool trusted()
 {
@@ -329,6 +342,7 @@ void set_trusted(const bool value)
     if (value) {
       return;
     }
+    capture_enabled.store(false);
     retired.swap(registry);
     for (auto &item : retired) {
       item.second->retired = true;
@@ -452,16 +466,39 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     {
       return false;
     }
-    if (components && shape == "GRID" &&
-        (type == "NodeSocketFloat" || type == "NodeSocketVector" ||
-         type == "NodeSocketInt" || type == "NodeSocketBool"))
+    if (components && (shape == "GRID" || shape.starts_with("GRID:") ||
+                       shape.starts_with("VOLUME:")))
     {
+      std::string grid_type = type;
+      if (shape != "GRID") {
+        p.grid_volume = shape.starts_with("VOLUME:");
+        std::istringstream fields(shape.substr(shape.find(':') + 1));
+        fields.imbue(std::locale::classic());
+        if (!p.output || p.source != "-" || p.mute != "-" ||
+            (p.grid_volume && (type != "NodeSocketGeometry" ||
+                               !std::getline(fields, grid_type, ':'))) ||
+            !std::getline(fields, p.grid_name, ':') || p.grid_name.empty() ||
+            p.grid_name.size() > 40 || p.grid_name[0] < 'a' || p.grid_name[0] > 'z' ||
+            p.grid_name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") !=
+                std::string::npos ||
+            !(fields >> p.grid_voxel_size) || !fields.eof() ||
+            !std::isfinite(p.grid_voxel_size) || p.grid_voxel_size < 1.5e-5f ||
+            p.grid_voxel_size > 1e5f)
+        {
+          return false;
+        }
+      }
+      if (grid_type != "NodeSocketFloat" && grid_type != "NodeSocketVector" &&
+          grid_type != "NodeSocketInt" && grid_type != "NodeSocketBool")
+      {
+        return false;
+      }
       p.grid = true;
       p.type = Positions;
       p.component = NewPoints;
-      const uint32_t value_type = type == "NodeSocketFloat" ? Scalar :
-                                  type == "NodeSocketInt" ? Int32 :
-                                  type == "NodeSocketBool" ? Boolean : Vec3;
+      const uint32_t value_type = grid_type == "NodeSocketFloat" ? Scalar :
+                                  grid_type == "NodeSocketInt" ? Int32 :
+                                  grid_type == "NodeSocketBool" ? Boolean : Vec3;
       p.columns.push_back({"value", PointData, value_type});
       shape = "SINGLE";
     }
@@ -674,7 +711,8 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
                (!p.grid || ports[it->second].columns.front().type == p.columns.front().type) &&
                ports[it->second].private_type == p.private_type;
       };
-      const bool needs_source = p.type == Positions && (!p.component || p.component == NewInstances || p.grid);
+      const bool needs_source = p.type == Positions && (!p.component ||
+          p.component == NewInstances || (p.grid && p.grid_name.empty()));
       if (needs_source ? !compatible(p.source) : p.source != "-") {
         return false;
       }
@@ -917,7 +955,7 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
                             &b.add_input<decl::Bundle>(name, id);
         break;
       case Positions:
-        if (p.grid) {
+        if (p.grid && !p.grid_volume) {
           if (p.columns.front().type == Int32) {
             socket = p.output ? &b.add_output<decl::Int>(name, id) :
                                 &b.add_input<decl::Int>(name, id).hide_value();
@@ -982,7 +1020,7 @@ bool matches(const bNode &node, const Effect &effect)
     auto *&s = port.output ? output : input;
     const auto type = port.native_reference ? port.native_reference :
                       port.type == Private   ? SOCK_BUNDLE :
-                      port.grid ? (port.columns.front().type == Scalar ? SOCK_FLOAT :
+                      port.grid && !port.grid_volume ? (port.columns.front().type == Scalar ? SOCK_FLOAT :
                                    port.columns.front().type == Int32 ? SOCK_INT :
                                    port.columns.front().type == Boolean ? SOCK_BOOLEAN : SOCK_VECTOR) :
                       port.type == Positions ? SOCK_GEOMETRY :
@@ -1761,6 +1799,11 @@ static bool admit(const Module &module, const uint64_t bytes, Reservation *lease
   return true;
 }
 
+bool reserve_scratch(const Module &module, Reservation &lease, const uint64_t bytes)
+{
+  return bytes <= UINT64_MAX - lease.bytes && admit(module, lease.bytes + bytes, &lease);
+}
+
 Plan::Plan(const Effect &effect) : planes(effect.layout)
 {
   if (!effect.ports.empty() && effect.ports.back().component) {
@@ -1914,6 +1957,112 @@ static bool copy_finite(float *dst, const float *src, const size_t count)
 
 enum class DeviceRetry { None, CPU, NoGPU };
 
+/* Borrow the live request until attempt() returns. No input copy, file or hashing on
+ * successful requests. A private ticket or preview session needs a prior process. */
+struct FailureCapture {
+  const Task *task = nullptr;
+  const void *input = nullptr;
+  uint64_t input_bytes = 0, output_bytes = 0;
+  const void *candidate = nullptr;
+
+  bool save(const Batch &b,
+            const std::string &error,
+            const OutputShape &shape,
+            int timeout_ms) const
+  {
+    if (!task || !debug_capture() || !task->header.generation || task->release_event ||
+        task->session || (b.plan && b.plan->private_epoch))
+    {
+      return true;
+    }
+    /* Avoid unbounded accumulation on repeated redraws. Never overwrite a previous dump. */
+    static std::atomic<uint64_t> captured_bytes{0};
+    static std::atomic<uint32_t> serial{0};
+    if (input_bytes > qx_capture::limit || output_bytes > qx_capture::limit) {
+      return false;
+    }
+    wchar_t dir[1024]{}, path[1152]{};
+    DWORD len = GetEnvironmentVariableW(L"QCYCLES_NODE_CAPTURE_DIR", dir, 1024);
+    if (!len) {
+      len = GetTempPathW(1024, dir);
+      if (!len || len >= 980 || wcscat_s(dir, L"QCycles Node Captures")) {
+        return false;
+      }
+    }
+    if (len >= 1024 || dir[1] != ':' || (dir[2] != L'\\' && dir[2] != L'/')) {
+      return false;
+    }
+    wchar_t root[] = {dir[0], L':', L'\\', 0};
+    if (GetDriveTypeW(root) != DRIVE_FIXED ||
+        (!CreateDirectoryW(dir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS))
+    {
+      return false;
+    }
+    ULARGE_INTEGER free{};
+    if (!GetDiskFreeSpaceExW(dir, &free, nullptr, nullptr) ||
+        free.QuadPart < input_bytes + (512ull << 20))
+    {
+      return false;
+    }
+    const uint64_t bytes = input_bytes + sizeof(Task) + sizeof(qx_capture::Record);
+    const uint32_t n = ++serial;
+    if (n > 128 || captured_bytes.fetch_add(bytes) + bytes > (2ull << 30)) {
+      return false;
+    }
+    FILETIME stamp;
+    GetSystemTimeAsFileTime(&stamp);
+    if (swprintf_s(path, L"%ls\\qx-%08x%08x-%lu-%u.qxcapture", dir,
+                   unsigned(stamp.dwHighDateTime), unsigned(stamp.dwLowDateTime),
+                   GetCurrentProcessId(), n) < 0)
+    {
+      return false;
+    }
+    std::unique_ptr<Task> request(new (std::nothrow) Task(*task));
+    if (!request) {
+      return false;
+    }
+    request->input = request->output = request->release_event = 0;
+    if (request->header.opcode == FillOutput) {
+      request->header.opcode = DescribeOutput;
+      request->count = b.count;
+    }
+    qx_capture::Record record{};
+    record.magic = qx_capture::signature;
+    record.input_bytes = input_bytes;
+    record.output_bytes = output_bytes;
+    record.input_digest = qx_capture::fingerprint(input, input_bytes);
+    record.frame = b.capture_frame;
+    record.timeout_ms = uint32_t(timeout_ms);
+    if (task->header.opcode == FillOutput) {
+      record.shape = shape;
+    }
+    if (candidate) {
+      record.has_candidate = 1;
+      record.digest = qx_capture::fingerprint(candidate, output_bytes);
+    }
+    memcpy(record.error, error.data(), std::min(error.size(), sizeof(record.error) - 1));
+    Handle file;
+    file.reset(CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.h == INVALID_HANDLE_VALUE) {
+      file.h = nullptr;
+      return false;
+    }
+    auto write = [&](const void *src, DWORD count) {
+      DWORD written;
+      return WriteFile(file.h, src, count, &written, nullptr) && written == count;
+    };
+    if (!write(&record, sizeof(record)) || !write(request.get(), sizeof(Task)) ||
+        !write(input, DWORD(input_bytes)))
+    {
+      file.reset();
+      DeleteFileW(path);
+      return false;
+    }
+    fprintf(stderr, "QCycles debug capture: %ls\n", path);
+    return true;
+  }
+};
+
 /* Caller owns the package lane. A failed attempt retires its process and both mappings
  * before the next one may start. Only an explicit error from the GPU batch is retryable. */
 static std::string attempt(const Module &p,
@@ -1926,8 +2075,12 @@ static std::string attempt(const Module &p,
                            const std::string &fallback,
                            DeviceRetry &retry)
 {
+  FailureCapture capture;
   auto fail = [&](std::string reason) {
     p->child.reset();
+    if (retry == DeviceRetry::None && !capture.save(b, reason, out.shape, p->timeout)) {
+      fprintf(stderr, "QCycles debug capture skipped (path, storage or session limit)\n");
+    }
     {
       std::lock_guard lock(registry_lock);
       if (b.preview.session && b.preview.session == p->preview.session) {
@@ -2259,6 +2412,9 @@ static std::string attempt(const Module &p,
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
   memcpy(task.offset, b.offset, sizeof(task.offset));
+  if (debug_capture()) {
+    capture = {&task, input.data, input_bytes, bytes};
+  }
   std::string err = exchange_task(p, b, task, reply, epoch, end);
   if (err.empty() && variable) {
     if (reply.offset || reply.bytes != sizeof(OutputShape) || reply.count != 1 ||
@@ -2344,6 +2500,7 @@ static std::string attempt(const Module &p,
       out.warning = description;
     }
     reply = {};
+    capture.output_bytes = bytes;
     err = exchange_task(p, b, task, reply, epoch, end);
   }
   if (!err.empty()) {
@@ -2447,6 +2604,7 @@ static std::string attempt(const Module &p,
   }
   out.epoch = epoch;
   if (variable && variable != CanvasRGBA) {
+    capture.candidate = out.data.get();
     if (const std::string reason = b.validate_geometry(out.shape, out.data.get()); !reason.empty()) {
       return fail(reason);
     }

@@ -2477,6 +2477,14 @@ class USERPREF_PT_qcycles_nodes(AddOnPanel, Panel):
         self.layout.prop(prefs, "use_node_extensions")
         if not prefs.use_node_extensions:
             self.layout.label(text="Selected packages are paused until node extensions are trusted", icon='LOCKED')
+        debug = self.layout.column(align=True)
+        debug.enabled = prefs.use_node_extensions
+        debug.prop(prefs, "use_node_debug_capture")
+        if prefs.use_node_debug_capture:
+            import os
+            debug.label(text="Failed requests may save private project data to disk", icon='ERROR')
+            destination = os.environ.get("QCYCLES_NODE_CAPTURE_DIR") or r"%TEMP%\QCycles Node Captures"
+            debug.label(text=destination, icon='FILE_FOLDER', translate=False)
         row = self.layout.row()
         row.operator("extensions.package_install_files", text="Install from Disk", icon='IMPORT')
         op = row.operator("wm.context_set_enum", text="Manage Add-ons", icon='PREFERENCES')

@@ -505,7 +505,8 @@ static std::string execute_component(GeoNodeExecParams &params,
     const UString id(p.id);
     if (p.grid) {
       grids[i] = std::make_unique<GridSnapshot>();
-      const bool output_source = ports.back().grid && ports.back().source_index == i;
+      const bool output_source = ports.back().grid && ports.back().source != "-" &&
+                                 ports.back().source_index == i;
       if (auto error = grids[i]->prepare(params, p, output_source, plan, append, scratch);
           !error.empty())
       {
@@ -802,6 +803,10 @@ static std::string execute_component(GeoNodeExecParams &params,
       return true;
     };
     if (ports.back().grid) {
+      if (ports.back().source == "-") {
+        grids.back() = std::make_unique<GridSnapshot>();
+        return grids.back()->create(ports.back(), s, data, package, lease, candidate, cancelled);
+      }
       const size_t index = ports.back().source_index;
       if (index >= grids.size() || !grids[index] || plan.columns.size() != 1 ||
           ports[index].columns[0].type != plan.columns[0].type)
@@ -1034,8 +1039,9 @@ static std::string execute_component(GeoNodeExecParams &params,
   if (!result.warning.empty()) {
     params.error_message_add(NodeWarningType::Warning, result.warning);
   }
-  if (ports.back().grid) {
-    grids[ports.back().source_index]->publish(params, UString(ports.back().id));
+  if (ports.back().grid && !ports.back().grid_volume) {
+    const size_t index = ports.back().source == "-" ? grids.size() - 1 : ports.back().source_index;
+    grids[index]->publish(params, UString(ports.back().id));
   }
   else {
     params.set_output(UString(ports.back().id), std::move(candidate));
@@ -1552,6 +1558,7 @@ static void execute(GeoNodeExecParams params)
     return fail("Render evaluation requires a guarded dependency graph");
   }
   qx::Batch batch{};
+  batch.capture_frame = graph ? DEG_get_ctime(graph) : 0.0;
   batch.protected_output = render || qx::Evaluation::get(graph);
   if (graph && !scope->geometry_owner.expired()) {
     const ComputeContextHash &hash = params.user_data()->compute_context->hash();
@@ -1560,7 +1567,7 @@ static void execute(GeoNodeExecParams params)
     batch.sample.context[1] = hash.v2;
     batch.sample.node = node.identifier;
     batch.sample.scene = DEG_get_input_scene(graph)->id.session_uid;
-    batch.sample.time = DEG_get_ctime(graph);
+    batch.sample.time = float(batch.capture_frame);
     batch.sample.render = render;
   }
   batch.effect = qx::binding(node, "qx_effect");

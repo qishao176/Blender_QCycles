@@ -59,7 +59,8 @@ static void native_describe(Input &in, Pending &saved)
   auto &v = saved.native;
   auto integer = [&](size_t index, int value) { memcpy(&v.at(index), &value, 4); };
   if (n > 32) throw InvalidProgram;
-  if (same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
+  if (strncmp(task.effect, "create_", 7) == 0 || strncmp(task.effect, "volume_", 7) == 0 ||
+      same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
       same(task.effect, "grid_float") || same(task.effect, "grid_vector")) {
     grid_describe(in, saved);
   }
@@ -190,7 +191,8 @@ static uint32_t describe(const Task &task, Reply &r, Pending &saved)
     return MappingFailed;
   auto *table = static_cast<const SocketPlane *>(in.data);
   Input input{task, table, mem.RegionSize};
-  if (same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
+  if (strncmp(task.effect, "create_", 7) == 0 || strncmp(task.effect, "volume_", 7) == 0 ||
+      same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
       same(task.effect, "grid_float") || same(task.effect, "grid_vector") ||
       same(task.effect, "mixed_controls") || same(task.effect, "copy_controls") ||
       same(task.effect, "write_curves") || same(task.effect, "read_curves") ||
@@ -324,7 +326,8 @@ static uint32_t describe(const Task &task, Reply &r, Pending &saved)
 static uint32_t fill(const Task &task, Reply &r, const Pending &saved)
 {
   const auto &s = saved.shape;
-  if (same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
+  if (strncmp(task.effect, "create_", 7) == 0 || strncmp(task.effect, "volume_", 7) == 0 ||
+      same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
       same(task.effect, "grid_float") || same(task.effect, "grid_vector") ||
       same(task.effect, "mixed_controls") || same(task.effect, "copy_controls") ||
       same(task.effect, "write_curves") || same(task.effect, "read_curves") ||

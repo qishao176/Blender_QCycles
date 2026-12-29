@@ -1,7 +1,45 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+static void grid_create(Input &in, Pending &saved)
+{
+  const auto &id = in.task.effect;
+  const bool vector = same(id, "create_vector") || same(id, "volume_vector");
+  const bool integer = same(id, "create_int") || same(id, "volume_int");
+  const bool boolean = same(id, "create_bool") || same(id, "volume_bool");
+  const int count = *in.get<int>("count", Int32, Single, 1, 1);
+  const int fault = *in.get<int>("fault", Int32, Single, 1, 1);
+  if (count < 0 || count > 1000000) throw InvalidProgram;
+  const size_t n = fault == 6 ? 1200 : size_t(count);
+  const size_t width = vector ? 3 : 1;
+  auto &v = saved.native;
+  v.resize(n * (3 + width));
+  saved.shape = {NewPoints, uint32_t(n), 0, 0, 0, 0};
+  for (size_t i = 0; i < n; ++i) {
+    v[3*i] = fault == 6 ? float(i * 4096) : 1.0f - float(i);
+    v[3*i + 1] = float(i % 3);
+    v[3*i + 2] = -2.0f;
+    if (integer || boolean) {
+      const int x = boolean ? int(i % 2) : 16777219 + int(i);
+      memcpy(v.data() + 3*n + i, &x, 4);
+    }
+    else {
+      for (size_t j = 0; j < width; j++) v[3*n + i*width + j] = float(i) + 0.5f * float(j) - 1.0f;
+    }
+  }
+  if (!n) return;
+  if (fault == 1 && n >= 2) memcpy(v.data() + 3, v.data(), 12);
+  if (fault == 2) v[0] = 0.25f;
+  if (fault == 3) v[0] = 16777216.0f;
+  if (fault == 4) v[0] = std::numeric_limits<float>::infinity();
+  if (fault == 5) v.back() = std::numeric_limits<float>::quiet_NaN();
+}
+
 // Preserve every position bit. The worker can change the associated sparse cell value only.
 static void grid_describe(Input &in, Pending &saved)
 {
+  if (in.task.column == 2) {
+    grid_create(in, saved);
+    return;
+  }
   const bool vector = same(in.task.effect, "grid_vector");
   const bool integer = same(in.task.effect, "grid_int");
   const bool boolean = same(in.task.effect, "grid_bool");

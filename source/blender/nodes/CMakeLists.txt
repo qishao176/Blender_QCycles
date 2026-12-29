@@ -78,6 +78,7 @@ set(SRC
   intern/dependencies.cc
   intern/qx_worker.cc
   NOD_qx.hh
+  QX_capture.hh
   QX_wire.hh
   intern/eval_log.cc
   intern/geometry_nodes_bundle.cc

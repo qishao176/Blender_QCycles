@@ -23,6 +23,8 @@ assert next(iter(CASES)) == 'Good'
 EFFECTS = ('mesh', 'points', 'read', 'point_read', 'step', 'point_move',
            'grid_int', 'grid_bool', 'grid_float', 'grid_vector', 'mixed_controls', 'copy_controls', 'route_refs', 'private_refs',
            'write_curves', 'read_curves', 'write_instances', 'remap_instances')
+EFFECTS += tuple(f'{prefix}_{kind}' for prefix in ('create', 'volume')
+                 for kind in ('float', 'vector', 'int', 'bool'))
 SUITES = ('valid', 'invalid', 'inputs', 'transaction', 'stress', 'lifecycle',
           'native_io', 'controls', 'grids', 'references', 'components', 'packed')
 MANIFEST = """schema_version = "1.0.0"
@@ -98,6 +100,15 @@ def descriptor():
         if effect == 'private_refs':
             inputs = [reference('resource', private_type='opaque', version=1)]
             outputs = [reference('result', private_type='opaque', version=1)]
+        if effect.startswith(('create_', 'volume_')):
+            prefix, kind = effect.split('_')
+            inputs = [scalar('count', 'Int', 3), scalar('fault', 'Int', 0)]
+            out = dict(id='result', name='Result', grid_name='density', voxel_size=0.5)
+            if prefix == 'volume':
+                out.update(type='NodeSocketGeometry', structure='VOLUME', grid_type=kind.upper())
+            else:
+                out.update(type='NodeSocket' + kind.title(), structure='GRID')
+            outputs = [out]
         if effect.startswith('grid_'):
             typ = 'NodeSocket' + effect[5:].title()
             inputs = [dict(id='source', name='Source', type=typ, structure='GRID'),
@@ -132,10 +143,12 @@ def descriptor():
                 timeout_ms=2000, nodes=nodes)
 
 
-def build(folder, vsdevcmd, env):
+def build(folder, vsdevcmd, env, *, replay=False):
     cmd = ['cl', '/nologo', '/std:c++17', '/utf-8', '/O2', '/MT', '/EHsc', '/W3',
            '/I' + str(ROOT / 'tools/qcycles_nodes'), '/I' + str(ROOT / 'source/blender/nodes'),
            str(SRC / 'worker.cc'), '/Fe:worker.exe']
+    if replay:
+        cmd[-2:] = [str(ROOT / 'tools/qcycles_nodes/replay/replay.cc'), '/Fe:qx_replay.exe']
     if vsdevcmd:
         # Batch files live in the disposable build directory, including all object files.
         batch = folder / 'build.cmd'
@@ -144,6 +157,8 @@ def build(folder, vsdevcmd, env):
         env['QX_TEST_VSDEV'] = str(vsdevcmd.resolve(strict=True))
         cmd = ['cmd.exe', '/d', '/c', 'build.cmd']
     subprocess.run(cmd, cwd=folder, env=env, check=True, timeout=120)
+    if replay:
+        return
     archive = folder / 'qx_variable_test.zip'
     with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED) as z:
         z.writestr('blender_manifest.toml', MANIFEST)
@@ -158,7 +173,7 @@ def launch():
     parser.add_argument('blender', type=Path)
     parser.add_argument('workdir', type=Path)
     parser.add_argument('--vsdevcmd', type=Path, help='VsDevCmd.bat, optional if x64 cl.exe is on PATH')
-    parser.add_argument('--suite', choices=(*SUITES, 'all'), default='all')
+    parser.add_argument('--suite', choices=(*SUITES, 'all', 'capture'), default='all')
     parser.add_argument('--example', type=Path, help='Save the components example in a new directory')
     args = parser.parse_args()
     blender = args.blender.resolve(strict=True)
@@ -178,6 +193,9 @@ def launch():
         for name in ('QCYCLES_NODE_DEPS', 'BLENDER_USER_EXTENSIONS_REPOS'):
             env.pop(name, None)
         archive = build(wd, args.vsdevcmd, env)
+        if args.suite == 'capture':
+            build(wd, args.vsdevcmd, env, replay=True)
+            env['QCYCLES_NODE_CAPTURE_DIR'] = str(wd / 'capture')
         if args.example:
             env['QX_TEST_EXAMPLE'] = str(args.example)
         else:
@@ -308,6 +326,24 @@ def check_original(mesh):
 
 
 def valid():
+    # A mode switch changes the panel without removing links, socket identity or values.
+    ob, node, _ = geometry()
+    node.inputs[1].default_value = 7
+    original = [(s.identifier, s.as_pointer()) for s in (*node.inputs, *node.outputs)]
+    api.refresh_panel(node, inputs={'enabled'}, outputs=set())
+    assert node.inputs[0].is_linked and not node.inputs[0].hide
+    assert node.outputs[0].is_linked and not node.outputs[0].hide
+    assert node.inputs[1].hide and not node.inputs[3].hide
+    try:
+        api.refresh_panel(node, inputs={'count'}, outputs={'unknown'})
+    except ValueError:
+        assert node.inputs[1].hide
+    else:
+        raise AssertionError('unknown panel socket accepted')
+    api.refresh_panel(node, inputs={s.identifier for s in node.inputs})
+    assert original == [(s.identifier, s.as_pointer()) for s in (*node.inputs, *node.outputs)]
+    assert not node.inputs[1].hide and node.inputs[1].default_value == 7
+    remove(ob)
     for effect in ('mesh', 'points'):
         for reader in (False, True):
             ob, node, second = geometry(effect, reader=reader)
@@ -613,6 +649,55 @@ def stress():
                   flush=True)
             assert host + worker < 950  # below 1 GB, conservatively adding separate maxima
         remove(ob)
+
+
+def capture():
+    """Opt-in, separate from the default suites so automated runs never enable capture."""
+    folder = Path(os.environ['QCYCLES_NODE_CAPTURE_DIR'])
+    assert folder == Path.cwd() / 'capture'
+    runner = Path.cwd() / 'qx_replay.exe'
+    worker = Path.cwd() / 'worker.exe'
+    prefs = ctx.preferences.extensions
+    assert not prefs.use_node_debug_capture
+    ob, node, _ = geometry()
+    scene.frame_set(5, subframe=.25)
+
+    def fault(name):
+        node.inputs[2].default_value = list(CASES).index(name)
+        evaluated(ob)
+        assert CASES[name] in api.status(KEY)['message'], api.status(KEY)
+
+    def files():
+        return set(folder.glob('*.qxcapture'))
+
+    fault('DescribeOom')
+    assert not files()
+    prefs.use_node_debug_capture = True
+    try:
+        fault('Good')
+        assert not files()
+        for case in ('DescribeOom', 'FillExit', 'FillGuard', 'EdgeOutside'):
+            previous = files()
+            fault(case)
+            new, = files() - previous
+            info = subprocess.check_output([runner, new], text=True, timeout=10)
+            assert 'effect=mesh frame=5.25 ' in info and 'error=' + CASES[case] in info, info
+            check = subprocess.run([runner, new, worker], capture_output=True, text=True, timeout=10)
+            if case == 'EdgeOutside':
+                assert check.returncode == 3 and 'replay=SAME_CANDIDATE' in check.stdout, check
+            else:
+                assert check.returncode == 0 and 'replay=' + CASES[case] in check.stdout, check
+            damaged = folder / 'truncated.bin'
+            damaged.write_bytes(new.read_bytes()[:-1])
+            assert subprocess.run([runner, damaged], capture_output=True, timeout=10).returncode == 2
+            fault('Good')
+            assert files() == previous | {new}
+    finally:
+        prefs.use_node_debug_capture = False
+    previous = files()
+    fault('FillOom')
+    assert files() == previous
+    remove(ob)
 
 
 def references():
@@ -1031,7 +1116,7 @@ def packed():
               'worker requests 0, offline', offline, flush=True)
 
 
-for name in SUITES:
+for name in (('capture',) if suite == 'capture' else SUITES):
     if suite in ('all', name):
         print('RUN', name, flush=True)
         globals()[name]()

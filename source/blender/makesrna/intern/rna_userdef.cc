@@ -730,6 +730,16 @@ static void rna_userdef_node_extension_trust_update(Main *bmain,
   }
 }
 
+static bool rna_userdef_node_debug_capture_get(PointerRNA * /*ptr*/)
+{
+  return nodes::qx::debug_capture();
+}
+
+static void rna_userdef_node_debug_capture_set(PointerRNA * /*ptr*/, bool value)
+{
+  nodes::qx::set_debug_capture(value && nodes::qx::trusted());
+}
+
 static void rna_userdef_script_autoexec_update(Main * /*bmain*/,
                                                Scene * /*scene*/,
                                                PointerRNA *ptr)
@@ -7968,6 +7978,20 @@ static void rna_def_userdef_extensions(BlenderRNA *brna)
       "Allow enabled node packages to run their registration code and process "
       "node inputs from any project, independently of Python auto-execution");
   RNA_def_property_update(prop, 0, "rna_userdef_node_extension_trust_update");
+
+  /* A diagnostic snapshot can contain project data. Keep this out of the
+   * serialized preferences and do not tag preferences dirty when toggled. */
+  prop = RNA_def_boolean(srna,
+                         "use_node_debug_capture",
+                         false,
+                         "Debug Capture (This Session)",
+                         "Save failed node requests locally for replay. Files can include "
+                         "private geometry, images, parameters and source code");
+  RNA_def_property_boolean_funcs(
+      prop, "rna_userdef_node_debug_capture_get", "rna_userdef_node_debug_capture_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  RNA_def_property_update(prop, 0, "rna_userdef_ui_update");
 
   rna_def_userdef_filepaths_extension_repo(brna);
 

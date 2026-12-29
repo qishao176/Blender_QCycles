@@ -3,6 +3,8 @@
 #pragma once
 
 #include "BKE_global.hh"
+#include "BKE_lib_id.hh"
+#include "BKE_volume.hh"
 #include "BKE_volume_grid.hh"
 #include "NOD_qx.hh"
 #include "node_geometry_util.hh"
@@ -15,8 +17,8 @@ namespace blender::nodes::node_geo_qx_external_cc {
 
 /* A sparse stream has one row per active voxel OR active tile. The first plane is the
  * object-space location of each voxel (tile minimum, as in Grid to Points).
- * For grid outputs only the second (value) plane may
- * change. Keep the VDB tree on the host: background, inactive values, topology, metadata,
+ * For edits only the second (value) plane may change. Keep the VDB tree on the host:
+ * background, inactive values, topology, metadata,
  * transform and tile sizes survive without expanding a single tile. */
 class GridSnapshot {
 #ifdef WITH_OPENVDB
@@ -83,6 +85,29 @@ class GridSnapshot {
     return i == count_ ? "" : "GRID_TOPOLOGY_CHANGED";
   }
 
+  template<typename T> static const char *decode_value(const float *data, T &value)
+  {
+    if constexpr (std::is_same_v<T, bool>) {
+      uint32_t bits;
+      memcpy(&bits, data, 4);
+      if (bits > 1) {
+        return "INVALID_GRID_BOOLEAN";
+      }
+      value = bool(bits);
+    }
+    else {
+      if constexpr (!std::is_same_v<T, int>) {
+        for (size_t j = 0; j < sizeof(T) / sizeof(float); j++) {
+          if (!std::isfinite(data[j])) {
+            return "NON_FINITE_GRID_VALUE";
+          }
+        }
+      }
+      memcpy(&value, data, sizeof(T));
+    }
+    return nullptr;
+  }
+
   template<typename T, typename Cancel>
   std::string write_values(const float *values, const Cancel &cancelled)
   {
@@ -97,31 +122,150 @@ class GridSnapshot {
         return "CANCELLED";
       }
       T value;
-      if constexpr (std::is_same_v<T, bool>) {
-        uint32_t bits;
-        memcpy(&bits, values + i, 4);
-        if (bits > 1) {
-          return "INVALID_GRID_BOOLEAN";
-        }
-        value = bool(bits);
-      }
-      else {
-        if constexpr (!std::is_same_v<T, int>) {
-          for (size_t j = 0; j < width(); j++) {
-            if (!std::isfinite(values[i * width() + j])) {
-              return "NON_FINITE_GRID_VALUE";
-            }
-          }
-        }
-        memcpy(&value, values + i * width(), sizeof(T));
+      if (const char *error = decode_value(values + i * width(), value)) {
+        return error;
       }
       it.setValue(bke::VolumeGridTraits<T>::to_openvdb(value));
     }
     return i == count_ ? "" : "GRID_TOPOLOGY_CHANGED";
   }
+
+  /* New grids use integer index coordinates and a host-owned uniform transform. A few
+   * widely separated voxels may cost orders of magnitude more than the wire buffer.
+   * Group by exact OpenVDB branches and budget every touched node before insertion. */
+  template<typename T, typename Cancel>
+  std::string create_values(const qx::Port &port,
+                            const float *data,
+                            const qx::Module &module,
+                            qx::Reservation &lease,
+                            const Cancel &cancelled)
+  {
+    using Grid = bke::OpenvdbGridType<T>;
+    using Upper = typename Grid::TreeType::RootNodeType::ChildNodeType;
+    using Lower = typename Upper::ChildNodeType;
+    using Leaf = typename Lower::ChildNodeType;
+    static_assert(Leaf::LEVEL == 0);
+    struct Voxel {
+      openvdb::Coord coord;
+      T value;
+    };
+    if (!qx::reserve_scratch(module, lease, sizeof(Voxel) * count_)) {
+      return "GRID_BUDGET_EXCEEDED";
+    }
+    auto voxels = std::make_unique<Voxel[]>(count_);
+    const float *values = data + count_ * 3;
+    for (size_t i = 0; i < count_; i++) {
+      if (i % 16384 == 0 && cancelled()) {
+        return "CANCELLED";
+      }
+      for (int axis = 0; axis < 3; axis++) {
+        const float v = data[i * 3 + axis];
+        if (!std::isfinite(v) || std::abs(v) > 16777215.0f || std::trunc(v) != v) {
+          return "INVALID_GRID_INDEX";
+        }
+        voxels[i].coord[axis] = int(v);
+      }
+      if (const char *error = decode_value(values + i * width(), voxels[i].value)) {
+        return error;
+      }
+    }
+    std::sort(voxels.get(), voxels.get() + count_, [](const Voxel &a, const Voxel &b) {
+      constexpr unsigned levels[] = {Upper::TOTAL, Lower::TOTAL, Leaf::TOTAL};
+      for (const unsigned shift : levels) {
+        const auto x = a.coord >> shift, y = b.coord >> shift;
+        if (x != y) {
+          return x < y;
+        }
+      }
+      return a.coord < b.coord;
+    });
+    /* Root map entry and allocator overhead per branch, plus grid/transform metadata.
+     * Internal tables are inline. Leaf values may require a separate allocation. */
+    constexpr uint64_t per_leaf = sizeof(Leaf) + sizeof(T) * Leaf::NUM_VALUES + 128;
+    constexpr uint64_t per_lower = sizeof(Lower) + 128;
+    constexpr uint64_t per_upper = sizeof(Upper) + 512;
+    static_assert((per_leaf + per_lower + per_upper) < (1ULL << 31));
+    uint64_t bytes = 65536;
+    for (size_t i = 0; i < count_; i++) {
+      if (i % 16384 == 0 && cancelled()) {
+        return "CANCELLED";
+      }
+      const auto &c = voxels[i].coord;
+      if (i && c == voxels[i - 1].coord) {
+        return "DUPLICATE_GRID_INDEX";
+      }
+      const auto changed = [&](const unsigned shift) {
+        return !i || (c >> shift) != (voxels[i - 1].coord >> shift);
+      };
+      bytes += changed(Leaf::TOTAL) ? per_leaf : 0;
+      bytes += changed(Lower::TOTAL) ? per_lower : 0;
+      bytes += changed(Upper::TOTAL) ? per_upper : 0;
+    }
+    if (!qx::reserve_scratch(module, lease, bytes)) {
+      return "GRID_BUDGET_EXCEEDED";
+    }
+    auto grid = Grid::create();
+    grid->setName(port.grid_name);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(port.grid_voxel_size));
+    {
+      auto accessor = grid->getUnsafeAccessor();
+      for (size_t i = 0; i < count_; i++) {
+        if (i % 16384 == 0 && cancelled()) {
+          return "CANCELLED";
+        }
+        accessor.setValue(voxels[i].coord, bke::VolumeGridTraits<T>::to_openvdb(voxels[i].value));
+      }
+    }
+    candidate_ = bke::GVolumeGrid(std::move(grid));
+    return {};
+  }
 #endif
 
  public:
+  template<typename Cancel>
+  std::string create(const qx::Port &port,
+                     const qx_wire::OutputShape &shape,
+                     const float *data,
+                     const qx::Module &module,
+                     qx::Reservation &lease,
+                     GeometrySet &geometry,
+                     const Cancel &cancelled)
+  {
+#ifdef WITH_OPENVDB
+    if (shape.kind != qx_wire::NewPoints || port.columns.size() != 1 ||
+        !std::isfinite(port.grid_voxel_size) || port.grid_voxel_size <= 0.0f ||
+        !BKE_volume_voxel_size_valid(float3(port.grid_voxel_size)))
+    {
+      return "INVALID_GRID_LAYOUT";
+    }
+    type_ = port.columns.front().type;
+    count_ = shape.points;
+    try {
+      const std::string error = dispatch([&]<typename T>() {
+        return this->create_values<T>(port, data, module, lease, cancelled);
+      });
+      if (!error.empty()) {
+        return error;
+      }
+      if (port.grid_volume) {
+        Volume *volume = BKE_id_new_nomain<Volume>("External Grid");
+        geometry = GeometrySet::from_volume(volume);
+        candidate_->add_user();
+        BKE_volume_grid_add(volume, candidate_.get());
+      }
+      return {};
+    }
+    catch (const std::bad_alloc &) {
+      return "HOST_CPU_OOM";
+    }
+    catch (const openvdb::Exception &) {
+      return "GRID_CREATION_FAILED";
+    }
+#else
+    return "OPENVDB_UNAVAILABLE";
+#endif
+  }
+
   template<typename Append>
   std::string prepare(GeoNodeExecParams &params,
                       const qx::Port &port,

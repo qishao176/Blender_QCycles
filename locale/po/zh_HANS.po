@@ -167951,6 +167951,15 @@ msgstr "节点扩展"
 msgid "Trust Node Extensions"
 msgstr "信任节点扩展"
 
+msgid "Debug Capture (This Session)"
+msgstr "调试捕获（仅本次会话）"
+
+msgid "Save failed node requests locally for replay. Files can include private geometry, images, parameters and source code"
+msgstr "将失败的节点请求保存到本机以供回放。文件可能包含私有几何、图像、参数和源代码"
+
+msgid "Failed requests may save private project data to disk"
+msgstr "请求失败时可能将私有工程数据写入磁盘"
+
 msgid "Allow enabled node packages to run their registration code and process node inputs from any project, independently of Python auto-execution"
 msgstr "允许已启用的节点扩展运行注册代码并处理任意工程的节点输入，与 Python 自动运行设置相互独立"
 

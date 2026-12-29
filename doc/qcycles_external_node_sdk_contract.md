@@ -108,6 +108,18 @@
 - 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何可用原生连线和 pin_gizmo，也可使用独立的 dynamic_gizmos。Worker 只接收参数值。
 - `qx_schema` 是宿主保存的声明快照，脚本不应改写。匹配时核对精确包版本、效果、快照、实际 ID、顺序和类型。缺包时只重建原生端口。更新不自动迁移动画索引或链接，不能把旧 ID 改作新用途。
 
+### 模式切换与面板刷新
+
+检查 refresh_panel_v1。插件可在主线程操作器或属性更新回调中调用 `bpy.qcycles_nodes.refresh_panel(node, inputs={"mode", "gain"})`。可选 outputs 同样接收端口 ID 集合。未指定的一侧不变，空集合隐藏该侧全部未连接端口。已连接端口保持可见，隐藏只影响绘制，不能用来跳过输入求值。先校验两侧 ID 再更新，保留输入值、连线与动画路径。不传集合时仅请求节点编辑器重绘。自定义按钮、标签和分组由插件的原生 Panel 根据模式绘制。接口不会轮询模式，也不会在 Worker 中调用 UI。
+
+### 骨骼数据
+
+当前可用原生 Bone Info 指定骨架和骨骼名，将 Exists、Rest Length、Envelope 等值接入支持的参数输入。姿态矩阵可经原生节点拆成向量后传递，若需保留剪切则拆成矩阵列。插件应记录约定的空间和列顺序。当前没有整套骨架、父子索引、约束或写回姿态的 Worker 接口。
+
+### 开发者调试
+
+节点扩展设置中的 Debug Capture 仅在信任扩展后可启用，本次会话有效，撤销信任会关闭。默认关闭，不复制调试输入、不写捕获文件。启用后失败请求可能包含私人图像、几何、文本程序与参数。请在复现后关闭并妥善保管本地文件。独立工具的构建、回放方式、限制及退出码见 [Replay 手册](../tools/qcycles_nodes/replay/README.md)。原生校验失败只能离线比较候选摘要，最终需要 Blender 确认。
+
 ### 1.22 按需数据与所有权
 
 以下能力按 FEATURES 分别协商。协议主版本不变。未声明采样口不启动时间求值。插件不能从 Worker 回调 bpy、改变场景时间、提交任意地址或把私有资源写入历史。继续使用只读输入映射、宿主预算检查、独立候选、校验后发布。没有新增 CPU 或 GPU 零拷贝通道。仅回收没有活跃使用者的临时结果，实例、模拟历史和烘焙仍由原生系统持有。
@@ -130,7 +142,21 @@
 
 写出 NURBS 须声明 POINT/FLOAT 的 nurbs_weight 和 CURVE/INT 的 nurbs_order、knots_mode。模式 0 至 3 由 Blender 生成结点。模式 4 另需声明 `{"name":"nurbs_knots","domain":"KNOT","type":"FLOAT"}`，按样条顺序只拼接自定义结点，每条为控制点数加阶数，周期延伸由宿主计算。宿主在发布前检查列、偏移、原生求值条件、结点有效区间与派生缓存预算。仅适用几何曲线，不包含二维参数曲面。
 
-**sparse_grid_values_v1** 用原生 GRID 传递活动值。输入不设 default 或 attributes。每个输入按顺序提供端口同名的 Positions 和名为 value 的值列，两者均为 PointData。一行代表一个活动体素或一个活动瓦片，坐标与 Grid to Points 一致，瓦片使用最小索引位置。值为 Scalar、Vec3、Int32 或 Boolean，整数按位传输。输出用 from 指定源，返回 NewPoints、原行数、原顺序的原始 XYZ 位和修改后的值。宿主保留源树、变换、非活动值、背景与元数据，校验后写入独立候选。不能改变稀疏拓扑或新建任意 VDB 树。新拓扑可由原生节点建立。MaskGrid 不等同于 BoolGrid。
+**sparse_grid_values_v1** 用原生 GRID 传递活动值。输入不设 default 或 attributes。每个输入按顺序提供端口同名的 Positions 和名为 value 的值列，两者均为 PointData。一行代表一个活动体素或一个活动瓦片，坐标与 Grid to Points 一致，瓦片使用最小索引位置。值为 Scalar、Vec3、Int32 或 Boolean，整数按位传输。输出用 from 指定源，返回 NewPoints、原行数、原顺序的原始 XYZ 位和修改后的值。宿主保留源树、变换、非活动值、背景与元数据，校验后写入独立候选。编辑模式保持拓扑。需要改变拓扑可选择下述创建模式。MaskGrid 不等同于 BoolGrid。
+
+**create_grid_v1** 在几何树内直接创建稀疏 Grid 或带一个具名 Grid 的 Volume。输入可只含参数，无需源体积。以下每一行都是单独的输出声明。
+
+```json
+{"id":"fog","name":"Fog","type":"NodeSocketFloat","structure":"GRID","grid_name":"density","voxel_size":0.05}
+```
+
+```json
+{"id":"smoke","name":"Smoke","type":"NodeSocketGeometry","structure":"VOLUME","grid_name":"density","grid_type":"FLOAT","voxel_size":0.05}
+```
+
+GRID 使用原生 Float、Vector、Int 或 Bool 插槽。VOLUME 使用 Geometry 插槽，grid_type 为 FLOAT、VECTOR、INT 或 BOOL。创建时不指定 from 或 mute。grid_name 遵守端口标识符规则，最长 40 字节。voxel_size 为包声明的统一体素边长，范围 0.000015 至 100000，宿主还会验证变换行列式。零背景、原点为零，每个索引乘边长得到物体空间位置。当前不提供任意仿射变换、任意背景或单次多栅格输出。可用原生 Store Named Grid 组合多个栅格。
+
+先返回 OutputShape(NewPoints, n, 0, 0, 0, 0)。随后写 n 个 float3 整数索引，再写 n 个对应值。每轴绝对值上限 16777215。允许空结果、负索引及显式活动零值，拒绝重复索引、分数、非有限数和非法布尔值。Int 和 Bool 分别使用 i32 与 0/1 的四字节表示。宿主按实际涉及的稀疏树分支估算内存，校验并创建独立候选。只有成功才发布。此布局中的位置是索引，区别于编辑模式的物体空间采样位置。
 
 **native_references_v1** 在固定布局中声明 NodeSocketBundle 或 NodeSocketClosure 的 SINGLE，省略 private_type、version 和 default。宿主持有实际数据。Worker 收到 Int32，0 表示空值，否则是从 1 开始的输入端口序号，包含其他类型输入。输出仅可返回 0 或本次存在的同类输入编号。编号不可跨请求保存。用原生 Combine / Separate Bundle 组装或拆分成员，用 Evaluate Closure 调用闭包。Worker 不能读取闭包环境或直接调用求值器。带 private_type 和 version 的 Bundle 仍按同包票据规则校验，不能与公开引用互接。
 

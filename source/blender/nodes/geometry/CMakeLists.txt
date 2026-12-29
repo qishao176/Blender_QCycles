@@ -340,6 +340,7 @@ set(SRC
   node_geometry_util.cc
 
   node_geometry_util.hh
+  nodes/qx_grid.hh
 )
 
 set(LIB

@@ -30,7 +30,9 @@ struct AttributeColumn {
 struct Port {
   std::vector<AttributeColumn> columns;
   uint32_t component = 0;
-  bool grid = false;
+  bool grid = false, grid_volume = false;
+  float grid_voxel_size = 0;
+  std::string grid_name;
   int integer = 0;
   std::string text;
   std::vector<std::pair<int, std::string>> menu;
@@ -77,6 +79,9 @@ struct Package;
 using Module = std::shared_ptr<Package>;
 bool trusted();
 void set_trusted(bool value);
+/* Only for this process, opt-in after enabling trust. Never serialized. */
+bool debug_capture();
+void set_debug_capture(bool enabled);
 bool install(std::string key,
              std::string executable,
              std::string dependency,
@@ -124,6 +129,7 @@ struct Reservation {
   void release();
   ~Reservation();
 };
+bool reserve_scratch(const Module &module, Reservation &lease, uint64_t bytes);
 struct Plan {
   std::vector<qx_wire::SocketPlane> planes;
   std::vector<const float *> inputs;
@@ -159,6 +165,7 @@ struct GeometrySample {
 };
 struct Batch {
   /* Host-only, valid until the synchronous request returns. */
+  double capture_frame = 0.0;
   bool protected_output = false;
   std::function<bool()> is_canceled;
   /* Synchronous host validation on the private snapshot, before releasing the package lane.
