@@ -14,6 +14,7 @@ if "--" not in sys.argv:
         )
         for k in ("CONFIG", "SCRIPTS", "DATAFILES", "EXTENSIONS"):
             env["BLENDER_USER_" + k] = str(wd / k.lower())
+        env.pop("BLENDER_USER_EXTENSIONS_REPOS", None)
         subprocess.run(
             [
                 "cl",
@@ -182,6 +183,7 @@ for n in (c, m):
     for s in n.inputs[:4]:
         animated = s.bl_rna.properties["default_value"].is_animatable
         print("keyframes", s.bl_idname, animated, flush=True)
+        assert animated == (s.bl_idname in {"NodeSocketInt", "NodeSocketBool"})
         if animated:
             assert s.keyframe_insert(data_path="default_value", frame=1)
 check(27)
@@ -238,6 +240,7 @@ def sample(mode, error=None):
         assert not ok and not destfile.exists() and error in info["message"] and not info["pid"]
         return
     assert ok and info["pid"]
+    assert info["gpu_staging"] == (device == "GPU"), info
     pic = bpy.data.images.load(str(destfile), check_existing=False)
     np.testing.assert_allclose(
         pic.pixels[(16 * 32 + 16) * 4 : (16 * 32 + 16) * 4 + 4], [2.5, -0.125, mode, 0.5]
