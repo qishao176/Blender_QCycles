@@ -1,0 +1,296 @@
+{
+  "id": "qx_xpbd",
+  "version": "0.1.0",
+  "protocol": 1,
+  "platform": "windows-x64",
+  "worker": "worker.exe",
+  "dependencies": {},
+  "menu_label": "XPBD · 布料与绳索",
+  "budget_mb": 256,
+  "worker_memory_mb": 768,
+  "timeout_ms": 15000,
+  "translations": {
+    "zh_HANS": {
+      "Cloth and rope with triangle contacts in native simulation zones": "在原生模拟区中解算布料、绳索和碰撞",
+      "diagnostic:WARNING Collider topology changed. Treating the current surface as static for this step.": "碰撞拓扑已变化，本步使用当前静态碰撞表面。",
+      "diagnostic:ROPE_BRANCH: split the chain at junctions": "绳索存在分叉，请在交点拆成独立边链。",
+      "diagnostic:TOPOLOGY_CHANGED: reset simulation at start frame": "输入拓扑改变，请从起始帧重置模拟。",
+      "diagnostic:SOLVER_BUDGET: reduce mesh resolution, iterations or substeps": "超出解算预算，请降低网格分辨率、迭代或子步。",
+      "diagnostic:COLLISION_BUDGET: simplify collider or reduce substeps": "超出碰撞预算，请简化碰撞体或减少子步。",
+      "diagnostic:TRIANGULATE_NGONS: cloth supports triangles and quads": "布料支持三角面和四边面，请先三角化其他面。",
+      "diagnostic:ZERO_REST_EDGE: merge coincident vertices": "初始边长接近零，请合并重合的顶点。"
+    }
+  },
+  "nodes": [
+    {
+      "id": "cloth",
+      "label": "布料模拟",
+      "description": "三角面或四边面布料，支持逐点固定、动态碰撞和原生模拟区烘焙",
+      "simulation": "step",
+      "schema": {
+        "version": 1,
+        "tree": "GeometryNodeTree",
+        "inputs": [
+          {
+            "id": "state",
+            "name": "上次状态",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "attributes": [
+              {"name": "qxp_rest", "domain": "POINT", "type": "VECTOR"},
+              {"name": "velocity", "domain": "POINT", "type": "VECTOR"}
+            ]
+          },
+          {
+            "id": "controls",
+            "name": "当前输入",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "attributes": [
+              {"name": "qxp_pin", "domain": "POINT", "type": "BOOL"},
+              {"name": "qxp_mass", "domain": "POINT", "type": "FLOAT"},
+              {"name": "qxp_accel", "domain": "POINT", "type": "VECTOR"},
+              {"name": "qxp_gain", "domain": "EDGE", "type": "FLOAT"}
+            ]
+          },
+          {
+            "id": "collider",
+            "name": "碰撞网格",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH"
+          },
+          {
+            "id": "previous",
+            "name": "上次碰撞网格",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH"
+          },
+          {
+            "id": "delta_time",
+            "name": "Delta Time",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0,
+            "soft_min": 0,
+            "soft_max": 0.1
+          },
+          {
+            "id": "substeps",
+            "name": "子步",
+            "type": "NodeSocketInt",
+            "structure": "SINGLE",
+            "default": 5
+          },
+          {
+            "id": "iterations",
+            "name": "迭代",
+            "type": "NodeSocketInt",
+            "structure": "SINGLE",
+            "default": 4
+          },
+          {
+            "id": "stretch",
+            "name": "拉伸刚度",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 15000,
+            "soft_min": 0,
+            "soft_max": 50000
+          },
+          {
+            "id": "bend",
+            "name": "弯曲刚度",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.025,
+            "soft_min": 0,
+            "soft_max": 1
+          },
+          {
+            "id": "damping",
+            "name": "阻尼",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 1.25,
+            "soft_min": 0,
+            "soft_max": 5
+          },
+          {
+            "id": "gap",
+            "name": "碰撞间距",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.015,
+            "soft_min": 0,
+            "soft_max": 0.1
+          },
+          {
+            "id": "friction",
+            "name": "摩擦",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.36,
+            "soft_min": 0,
+            "soft_max": 1
+          },
+          {
+            "id": "contacts",
+            "name": "启用碰撞",
+            "type": "NodeSocketBool",
+            "structure": "SINGLE",
+            "default": true
+          }
+        ],
+        "outputs": [
+          {
+            "id": "result",
+            "name": "解算结果",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "attributes": [
+              {"name": "velocity", "domain": "POINT", "type": "VECTOR"},
+              {"name": "xpbd_contact", "domain": "POINT", "type": "BOOL"},
+              {"name": "xpbd_strain", "domain": "EDGE", "type": "FLOAT"}
+            ],
+            "mute": "state"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rope",
+      "label": "绳索模拟",
+      "description": "无面网格边链，支持逐点固定、动态碰撞和原生模拟区烘焙",
+      "simulation": "step",
+      "schema": {
+        "version": 1,
+        "tree": "GeometryNodeTree",
+        "inputs": [
+          {
+            "id": "state",
+            "name": "上次状态",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "attributes": [
+              {"name": "qxp_rest", "domain": "POINT", "type": "VECTOR"},
+              {"name": "velocity", "domain": "POINT", "type": "VECTOR"}
+            ]
+          },
+          {
+            "id": "controls",
+            "name": "当前输入",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "attributes": [
+              {"name": "qxp_pin", "domain": "POINT", "type": "BOOL"},
+              {"name": "qxp_mass", "domain": "POINT", "type": "FLOAT"},
+              {"name": "qxp_accel", "domain": "POINT", "type": "VECTOR"},
+              {"name": "qxp_gain", "domain": "EDGE", "type": "FLOAT"}
+            ]
+          },
+          {
+            "id": "collider",
+            "name": "碰撞网格",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH"
+          },
+          {
+            "id": "previous",
+            "name": "上次碰撞网格",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH"
+          },
+          {
+            "id": "delta_time",
+            "name": "Delta Time",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0,
+            "soft_min": 0,
+            "soft_max": 0.1
+          },
+          {
+            "id": "substeps",
+            "name": "子步",
+            "type": "NodeSocketInt",
+            "structure": "SINGLE",
+            "default": 5
+          },
+          {
+            "id": "iterations",
+            "name": "迭代",
+            "type": "NodeSocketInt",
+            "structure": "SINGLE",
+            "default": 4
+          },
+          {
+            "id": "stretch",
+            "name": "拉伸刚度",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 15000,
+            "soft_min": 0,
+            "soft_max": 50000
+          },
+          {
+            "id": "bend",
+            "name": "弯曲刚度",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 80,
+            "soft_min": 0,
+            "soft_max": 500
+          },
+          {
+            "id": "damping",
+            "name": "阻尼",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 1.25,
+            "soft_min": 0,
+            "soft_max": 5
+          },
+          {
+            "id": "gap",
+            "name": "碰撞间距",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.015,
+            "soft_min": 0,
+            "soft_max": 0.1
+          },
+          {
+            "id": "friction",
+            "name": "摩擦",
+            "type": "NodeSocketFloat",
+            "structure": "SINGLE",
+            "default": 0.36,
+            "soft_min": 0,
+            "soft_max": 1
+          },
+          {
+            "id": "contacts",
+            "name": "启用碰撞",
+            "type": "NodeSocketBool",
+            "structure": "SINGLE",
+            "default": true
+          }
+        ],
+        "outputs": [
+          {
+            "id": "result",
+            "name": "解算结果",
+            "type": "NodeSocketGeometry",
+            "structure": "MESH",
+            "attributes": [
+              {"name": "velocity", "domain": "POINT", "type": "VECTOR"},
+              {"name": "xpbd_contact", "domain": "POINT", "type": "BOOL"},
+              {"name": "xpbd_strain", "domain": "EDGE", "type": "FLOAT"}
+            ],
+            "mute": "state"
+          }
+        ]
+      }
+    }
+  ]
+}
