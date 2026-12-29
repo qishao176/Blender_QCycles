@@ -30,6 +30,7 @@ struct AttributeColumn {
 struct Port {
   std::vector<AttributeColumn> columns;
   uint32_t component = 0;
+  bool grid = false;
   int integer = 0;
   std::string text;
   std::vector<std::pair<int, std::string>> menu;
@@ -37,6 +38,8 @@ struct Port {
   static bool copy_text(void *dst, const std::string &value);
 
   std::string id, name, source, mute, private_type;
+  /* Public references stay in Blender. Only an input ordinal reaches the worker. */
+  int native_reference = 0;
   uint32_t type = 0;
   std::string sample_from, offset_port;
   double offset = 0;
@@ -85,6 +88,7 @@ bool install(std::string key,
 void remove(const std::string &key);
 void cancel(const std::string &key);
 Status status(const std::string &key);
+uint64_t budget_bytes(const Module &module);
 void host_error(const Module &module, const std::string &effect, const char *reason);
 std::string binding(const bNode &node, const char *key);
 Module lookup(const std::string &key,
@@ -126,6 +130,7 @@ struct Plan {
   uint64_t input_bytes = 0, output_bytes = 0;
   uint64_t private_epoch = 0;
   bool private_output = false;
+  bool native_output = false;
   uint32_t variable = 0;
   std::vector<AttributeColumn> columns;
   explicit Plan(const Effect &effect);

@@ -21,9 +21,10 @@ KEY = 'qx_variable_test@0.1.0'
 CASES = dict(re.findall(r'^QX_CASE\((\w+), "([^"]+)"\)$', (SRC / 'faults.inc').read_text('utf8'), re.M))
 assert next(iter(CASES)) == 'Good'
 EFFECTS = ('mesh', 'points', 'read', 'point_read', 'step', 'point_move',
+           'grid_int', 'grid_bool', 'grid_float', 'grid_vector', 'mixed_controls', 'copy_controls', 'route_refs', 'private_refs',
            'write_curves', 'read_curves', 'write_instances', 'remap_instances')
 SUITES = ('valid', 'invalid', 'inputs', 'transaction', 'stress', 'lifecycle',
-          'native_io', 'components', 'packed')
+          'native_io', 'controls', 'grids', 'references', 'components', 'packed')
 MANIFEST = """schema_version = "1.0.0"
 id = "qx_variable_test"
 version = "0.1.0"
@@ -72,6 +73,9 @@ def descriptor():
                 socket['from'] = 'source'
         return socket
 
+    def reference(name, kind='Bundle', **options):
+        return dict(id=name, name=name.title(), type='NodeSocket' + kind, structure='SINGLE', **options)
+
     nodes = []
     for effect in EFFECTS:
         inputs = [geom('source', effect == 'point_read', effect in ('read', 'point_read')),
@@ -88,6 +92,28 @@ def descriptor():
         if effect in ('write_curves', 'write_instances'):
             inputs = [geom('source', True, False), scalar('fault', 'Int', 0)]
             outputs = [native('result', 'CURVES' if effect == 'write_curves' else 'INSTANCES')]
+        if effect == 'route_refs':
+            inputs = [reference('a'), reference('b'), reference('fn', 'Closure'), scalar('pick', 'Int', 0)]
+            outputs = [reference('chosen', mute='a'), reference('call', 'Closure')]
+        if effect == 'private_refs':
+            inputs = [reference('resource', private_type='opaque', version=1)]
+            outputs = [reference('result', private_type='opaque', version=1)]
+        if effect.startswith('grid_'):
+            typ = 'NodeSocket' + effect[5:].title()
+            inputs = [dict(id='source', name='Source', type=typ, structure='GRID'),
+                      scalar('gain', 'Float', 2.0)]
+            outputs = [dict(id='result', name='Result', type=typ, structure='GRID', **{'from': 'source'})]
+        if effect in ('mixed_controls', 'copy_controls'):
+            cols = [dict(name=k, domain=d, type=t) for d, t, names in (
+                ('POINT', 'VECTOR', ('handle_left', 'handle_right')),
+                ('POINT', 'INT', ('handle_type_left', 'handle_type_right')),
+                ('POINT', 'FLOAT', ('nurbs_weight', 'radius', 'tilt')),
+                ('CURVE', 'INT', ('nurbs_order', 'knots_mode', 'resolution')),
+                ('CURVE', 'BOOL', ('cyclic',)), ('KNOT', 'FLOAT', ('nurbs_knots',)))
+                for k in names]
+            outputs = [dict(native('result', 'CURVES'), attributes=cols)]
+            inputs = ([dict(native('source', 'CURVES'), attributes=cols)] if effect == 'copy_controls'
+                      else [geom('source', True, False), scalar('fault', 'Int', 0)])
         if effect == 'read_curves':
             inputs = [native('source', 'CURVES')]
             outputs = [geom('result', True, False)]
@@ -156,9 +182,13 @@ def launch():
             env['QX_TEST_EXAMPLE'] = str(args.example)
         else:
             env.pop('QX_TEST_EXAMPLE', None)
-        subprocess.run([blender, '-b', '--factory-startup', '--offline-mode', '--disable-autoexec',
+        try:
+            subprocess.run([blender, '-b', '--factory-startup', '--offline-mode', '--disable-autoexec',
                         '-t', '2', '--python-exit-code', '2', '-P', Path(__file__).resolve(),
                         '--', args.suite, archive], cwd=wd, env=env, check=True, timeout=180)
+        finally:
+            for crash in wd.glob('*.crash.txt'):
+                print(crash.read_text('utf8', errors='replace')[:3500], flush=True)
 
 
 if '--' not in sys.argv:
@@ -583,6 +613,149 @@ def stress():
                   flush=True)
             assert host + worker < 950  # below 1 GB, conservatively adding separate maxima
         remove(ob)
+
+
+def references():
+    """Route complete host-owned bundles and closures, then evaluate them on the native graph."""
+    global scene
+    assert 'native_references_v1' in api.FEATURES
+    ob, old, _ = geometry()
+    tree = ob.modifiers[0].node_group
+    tree.nodes.remove(old)
+    source = next(n for n in tree.nodes if n.type == 'GROUP_INPUT').outputs[0]
+    dest = next(n for n in tree.nodes if n.type == 'GROUP_OUTPUT').inputs[0]
+    new, link = tree.nodes.new, tree.links.new
+    route = api.new(tree, KEY, 'route_refs')
+    route.name = 'Route'
+    assert [s.bl_idname for s in route.outputs] == ['NodeSocketBundle', 'NodeSocketClosure']
+    for i, x in enumerate((3, 7)):
+        combine = new('NodeCombineBundle')
+        combine.bundle_items.new('FLOAT', 'Value')
+        combine.inputs['Value'].default_value = x
+        link(combine.outputs['Bundle'], route.inputs[i])
+    separate = new('NodeSeparateBundle')
+    separate.bundle_items.new('FLOAT', 'Value')
+    link(route.outputs[0], separate.inputs['Bundle'])
+    begin, end = new('NodeClosureInput'), new('NodeClosureOutput')
+    assert begin.pair_with_output(end)
+    evaluate = new('NodeEvaluateClosure')
+    for node in (end, evaluate):
+        node.input_items.new('FLOAT', 'X')
+        node.output_items.new('FLOAT', 'Y')
+    mul = new('ShaderNodeMath')
+    mul.operation = 'MULTIPLY'
+    link(begin.outputs['X'], mul.inputs[0])
+    mul.inputs[1].default_value = 2
+    link(mul.outputs[0], end.inputs['Y'])
+    link(end.outputs['Closure'], route.inputs[2])
+    link(route.outputs[1], evaluate.inputs['Closure'])
+    link(separate.outputs['Value'], evaluate.inputs['X'])
+    xyz = new('ShaderNodeCombineXYZ')
+    link(evaluate.outputs['Y'], xyz.inputs[0])
+    transform = new('GeometryNodeTransform')
+    link(xyz.outputs[0], transform.inputs['Translation'])
+    link(source, transform.inputs['Geometry'])
+    link(transform.outputs['Geometry'], dest)
+
+    def check(pick, expected):
+        route.inputs[3].default_value = pick
+        result = evaluated(ob)
+        status = api.status(KEY)
+        if expected is None:
+            assert 'INVALID_NATIVE_REFERENCE' in status['message'], status
+            assert result.vertices[0].co.x == -17
+        else:
+            assert status['message'].endswith(' OK'), status
+            assert result.vertices[0].co.x == expected, (result.vertices[0].co.x, expected, status)
+
+    check(0, -11)
+    assert all(l.is_valid for l in tree.links)
+    check(1, -3)
+    for fault in (3, 4, 5, 6, 99, -1):
+        check(fault, None)
+        check(0, -11)
+    private = api.new(tree, KEY, 'private_refs')
+    other = api.new(tree, KEY, 'private_refs')
+    good = link(private.outputs[0], other.inputs[0])
+    evaluated(ob)
+    assert good.is_valid
+    tree.nodes.remove(other)
+    bad = link(route.outputs[0], private.inputs[0])
+    evaluated(ob)
+    assert not bad.is_valid
+    tree.links.remove(bad)
+    requests = api.status(KEY)['requests']
+    bad = link(private.outputs[0], route.inputs[1])
+    evaluated(ob)
+    assert not bad.is_valid
+    assert api.status(KEY)['requests'] == requests
+    tree.nodes.remove(private)
+    check(1, -17)  # Absent input maps to a null reference.
+    check(2, None)  # The ordinal of a null input cannot be forged.
+    check(0, -11)
+    path = str(Path.cwd() / 'native_refs.blend')
+    name = ob.name
+    assert bpy.ops.wm.save_as_mainfile(filepath=path) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=path, use_scripts=False, load_ui=False) == {'FINISHED'}
+    scene = bpy.context.scene
+    ob = scene.objects[name]
+    route = ob.modifiers[0].node_group.nodes['Route']
+    check(0, -11)
+    route.inputs[0].links[0].from_node.inputs['Value'].default_value = 11
+    check(0, 5)
+    remove(ob)
+
+
+def grids():
+    import runpy
+    runpy.run_path(str(SRC / 'grid_test.py'))['test'](api, KEY, geometry, evaluated, bpy)
+
+
+def controls():
+    import runpy
+    geo = runpy.run_path(str(SRC / 'native_components.py'))['geometry']
+    ob, old, _ = geometry()
+    tree = ob.modifiers[0].node_group
+    tree.nodes.remove(old)
+    source = next(n for n in tree.nodes if n.type == 'GROUP_INPUT').outputs[0]
+    dest = next(n for n in tree.nodes if n.type == 'GROUP_OUTPUT').inputs[0]
+    make = api.new(tree, KEY, 'mixed_controls')
+    copy = api.new(tree, KEY, 'copy_controls')
+    link = tree.links.new
+    link(source, make.inputs[0])
+    link(make.outputs[0], copy.inputs[0])
+    link(copy.outputs[0], dest)
+    result = geo(ob)
+    assert result.curves and api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+    attrs = result.curves.attributes
+    for name, expected in {'curve_type': (2, 3), 'nurbs_order': (3, 3), 'knots_mode': (0, 4),
+                           'resolution': (8, 12), 'cyclic': (True, False),
+                           'nurbs_weight': (1, 1, 1, 1, 2, 1),
+                           'handle_type_left': (0, 1, 2, 0, 0, 0)}.items():
+        assert tuple(c.value for c in attrs[name].data) == expected, name
+    assert attrs['handle_left'].data[0].vector.x == -17.25
+    assert attrs['handle_right'].data[0].vector.x == -16.75
+    # Force evaluation of the custom basis and handles by a native consumer.
+    sample = tree.nodes.new('GeometryNodeCurveToPoints')
+    sample.mode = 'EVALUATED'
+    link(copy.outputs[0], sample.inputs[0])
+    link(sample.outputs[0], dest)
+    result = geo(ob)
+    points = result.pointcloud
+    assert points and len(points.points) > 12, api.status(KEY)
+    assert any(abs(p.co.y - 2) < .001 and abs(p.co.x + 16.75) < .001 for p in points.points)
+    # Rational quadratic midpoint with weights (1, 2, 1).
+    assert any(abs(p.co.y - 10/3) < .001 and abs(p.co.x + 15.75) < .001 for p in points.points)
+    link(make.outputs[0], dest)
+    for fault in range(1, 7):
+        make.inputs[1].default_value = fault
+        check_original(evaluated(ob))
+        status = api.status(KEY)
+        assert not status['pid'] and ' OK' not in status['message'], (fault, status)
+        print('PASS rejected', fault, status['message'])
+        make.inputs[1].default_value = 0
+        assert geo(ob).curves and api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+    remove(ob)
 
 
 def native_io():

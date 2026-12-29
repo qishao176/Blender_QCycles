@@ -6,7 +6,7 @@ Run from this folder on Windows x64 with a matching QCycles Blender and an x64 V
 python -B run.py ..\..\..\..\build\prod\install\blender.exe %TEMP%\qx-variable
 ```
 
-Outside a developer prompt, add `--vsdevcmd "%ProgramFiles%\Microsoft Visual Studio\2022\Professional\Common7\Tools\VsDevCmd.bat"`. To run one suite, add `--suite valid`, `--suite invalid`, `--suite inputs`, `--suite transaction`, `--suite stress`, `--suite lifecycle`, `--suite native_io`, `--suite components` or `--suite packed`. Use Python 3.10 or later with assertions enabled.
+Outside a developer prompt, add `--vsdevcmd "%ProgramFiles%\Microsoft Visual Studio\2022\Professional\Common7\Tools\VsDevCmd.bat"`. To run one suite, add `--suite valid`, `--suite invalid`, `--suite inputs`, `--suite transaction`, `--suite stress`, `--suite lifecycle`, `--suite native_io`, `--suite controls`, `--suite grids`, `--suite references`, `--suite components` or `--suite packed`. Use Python 3.10 or later with assertions enabled.
 
 The harness builds a dedicated worker from this checkout, creates a temporary ZIP, installs it through Blender's Extension operator, runs a native geometry modifier, and removes the profile and ZIP on exit. The process starts offline with factory preferences and file scripts disabled. Do not distribute the fault fixture as a production package. Expected failures print Blender warnings. A complete run ends with `PASS variable geometry all`.
 
@@ -21,9 +21,15 @@ The harness builds a dedicated worker from this checkout, creates a temporary ZI
 
 The package budget is 248 MiB including host estimates. The staging pool is 256 MiB and the worker job limit is 128 MiB. Windows reports separate lifetime peak working sets for Blender and its live worker. The suite adds those peaks conservatively, checks for a total below 950 MiB, and stops scaling if the host peak reaches 760 MiB. These checks measure resident memory. Device memory and system commit are outside this test.
 
+## Native reference routing
+
+Run `--suite references` to pass two Combine Bundle values and a Closure Zone through an external selector. A native Separate Bundle supplies the chosen value to Evaluate Closure. The evaluated result translates a mesh. Checks cover selection, edit invalidation, save/reopen, null inputs, invalid references, recovery and rejection of private ticket links in both directions.
+
+The fixture uses `native_references_v1`. Public `NodeSocketBundle` and `NodeSocketClosure` sockets use `SINGLE` without a default. A `NodeSocketBundle` with both `private_type` and `version` remains a separate private resource. The worker receives one signed Int32 per reference, containing the 1-based input ordinal among all declared ports or zero for null. It may return zero or an ordinal it received for the same public type in this evaluation. Bundle members, captured values and closure execution stay in Blender. No persistent identity or lazy evaluation of the selector's inputs is implied.
+
 ## Native curve and instance I/O
 
-Run `--suite native_io` for the variable-size `CURVES` and `INSTANCES` protocol. The temporary ZIP installs four test nodes. A mesh vertex input produces a cyclic Poly spline and an open Catmull-Rom spline. A second worker operation reads the curves from a mixed geometry set and returns a point cloud with the radius added to Z. The test checks the offsets, spline types, radii, cyclic flags and resulting coordinates. Creating Bezier or NURBS curves with handles or knot data is outside this layout.
+Run `--suite native_io` for the variable-size `CURVES` and `INSTANCES` protocol. The temporary ZIP installs four test nodes. A mesh vertex input produces a cyclic Poly spline and an open Catmull-Rom spline. A second worker operation reads the curves from a mixed geometry set and returns a point cloud with the radius added to Z. The test checks the offsets, spline types, radii, cyclic flags and resulting coordinates. Run `--suite controls` for mixed Bézier/NURBS creation, custom knots, a second worker read/write, evaluated Curve to Points and malformed candidates. Run `--suite grids` for native Grid to Points comparisons on voxels and compressed tiles. Run `--suite references` for native bundle selection and downstream closure evaluation.
 
 The instance writer creates two transforms referencing the input geometry. Another operation reads the instance component and reverses the order while changing Z. The test checks matrix shear, signed 32-bit IDs, reference indices and native Realize Instances as a separate downstream node. A second graph uses two Object Info references. It compares each reordered instance with the native input before and after saving and reopening the scene.
 

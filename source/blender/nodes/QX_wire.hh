@@ -167,7 +167,7 @@ enum : uint32_t { Int32 = 12, Boolean = 13, EdgePairs = 14, FaceStarts = 15,
                   VertexIndices = 16, EdgeIndices = 17, ImageInfo = 18, Utf8 = 19, MenuIndex = 20,
                   CurveStarts = 21, CurveTypes = 22, ReferenceIndices = 23, InstanceTransforms = 24 };
 enum : uint32_t { PointData = 15, EdgeData = 16, FaceData = 17, CornerData = 18,
-                  CurveData = 19, InstanceData = 20 };
+                  CurveData = 19, InstanceData = 20, KnotData = 21 };
 /* Single parameters. Int32 is signed, Boolean is 0/1, MenuIndex is a
  * declared stable item ID. Utf8 is a zero-padded native socket snapshot. */
 constexpr uint32_t text_stride = 1024;

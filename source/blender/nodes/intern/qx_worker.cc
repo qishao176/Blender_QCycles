@@ -452,7 +452,20 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     {
       return false;
     }
-    if (surface && !p.output && shape == "EDGE_FIELD" &&
+    if (components && shape == "GRID" &&
+        (type == "NodeSocketFloat" || type == "NodeSocketVector" ||
+         type == "NodeSocketInt" || type == "NodeSocketBool"))
+    {
+      p.grid = true;
+      p.type = Positions;
+      p.component = NewPoints;
+      const uint32_t value_type = type == "NodeSocketFloat" ? Scalar :
+                                  type == "NodeSocketInt" ? Int32 :
+                                  type == "NodeSocketBool" ? Boolean : Vec3;
+      p.columns.push_back({"value", PointData, value_type});
+      shape = "SINGLE";
+    }
+    else if (surface && !p.output && shape == "EDGE_FIELD" &&
         (type == "NodeSocketFloat" || type == "NodeSocketBool"))
     {
       p.type = type == "NodeSocketBool" ? EdgeBoolean : EdgeScalar;
@@ -507,6 +520,18 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     else if (compositor && type == "NodeSocketColor") {
       p.type = RGBA;
     }
+    else if (components && shape == "SINGLE" &&
+             (type == "NodeSocketBundle" || type == "NodeSocketClosure"))
+    {
+      p.native_reference = type == "NodeSocketBundle" ? SOCK_BUNDLE : SOCK_CLOSURE;
+      p.type = Int32;
+      if (p.output && std::ranges::none_of(ports, [&](const Port &input) {
+            return !input.output && input.native_reference == p.native_reference;
+          }))
+      {
+        return false;
+      }
+    }
     else if (!compositor && type.starts_with("NodeSocketBundle#")) {
       p.private_type = type.substr(sizeof("NodeSocketBundle#") - 1);
       const size_t at = p.private_type.find('@');
@@ -550,7 +575,8 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
           {
             return false;
           }
-          uint32_t d = domain == "CURVE" ? CurveData :
+          uint32_t d = domain == "KNOT" ? KnotData :
+                       domain == "CURVE" ? CurveData :
                        domain == "INSTANCE" ? InstanceData :
                        domain == "POINT"  ? PointData :
                        domain == "EDGE"   ? EdgeData :
@@ -564,7 +590,10 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
                                           0;
           if (!d || !t || (p.component == NewPoints && d != PointData) ||
               (p.component == NewMesh && d > CornerData) ||
-              (p.component == NewCurves && d != PointData && d != CurveData) ||
+              (p.component == NewCurves && d != PointData && d != CurveData &&
+               d != KnotData) ||
+              (d == KnotData && (name != "nurbs_knots" || t != Scalar)) ||
+              (p.component == NewCurves && name == "nurbs_knots" && d != KnotData) ||
               (p.component == NewInstances && (d != InstanceData || (name == "id" && t != Int32)))) {
             return false;
           }
@@ -640,9 +669,12 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
       const auto compatible = [&](const std::string &id) {
         auto it = inputs.find(id);
         return it != inputs.end() && ports[it->second].type == p.type &&
+               ports[it->second].native_reference == p.native_reference &&
+               ports[it->second].grid == p.grid &&
+               (!p.grid || ports[it->second].columns.front().type == p.columns.front().type) &&
                ports[it->second].private_type == p.private_type;
       };
-      const bool needs_source = p.type == Positions && (!p.component || p.component == NewInstances);
+      const bool needs_source = p.type == Positions && (!p.component || p.component == NewInstances || p.grid);
       if (needs_source ? !compatible(p.source) : p.source != "-") {
         return false;
       }
@@ -660,7 +692,7 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
   }
   const bool variable = outputs && ports.back().component;
   for (const Port &p : ports) {
-    if (variable ? ((p.output && &p != &ports.back()) || p.type == Private ||
+    if (variable ? ((p.output && &p != &ports.back()) || p.type == Private || p.native_reference ||
                     (!compositor && (p.varying || (p.type == Positions && !p.component)))) :
                    p.component != 0)
     {
@@ -721,6 +753,9 @@ static bool parse_registered_schema(Effect &effect, Package &package)
       return false;
     }
     const Port &port = effect.ports[index];
+    if (port.native_reference) {
+      return false;
+    }
     if (port.type == Int32) {
       const auto parse_int = [](const std::string &s, int &value) {
         const char *end = s.data() + s.size();
@@ -812,6 +847,16 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
     BaseSocketDeclarationBuilder *socket = nullptr;
     switch (p.type) {
       case Int32: {
+        if (p.native_reference == SOCK_BUNDLE) {
+          socket = p.output ? &b.add_output<decl::Bundle>(name, id).propagate_all() :
+                              &b.add_input<decl::Bundle>(name, id);
+          break;
+        }
+        if (p.native_reference == SOCK_CLOSURE) {
+          socket = p.output ? &b.add_output<decl::Closure>(name, id).propagate_all() :
+                              &b.add_input<decl::Closure>(name, id);
+          break;
+        }
         auto &integer = b.add_input<decl::Int>(name, id).default_value(p.integer);
         if (hints && hints->contains(i)) {
           const SocketUI &ui = hints->at(i);
@@ -872,6 +917,26 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
                             &b.add_input<decl::Bundle>(name, id);
         break;
       case Positions:
+        if (p.grid) {
+          if (p.columns.front().type == Int32) {
+            socket = p.output ? &b.add_output<decl::Int>(name, id) :
+                                &b.add_input<decl::Int>(name, id).hide_value();
+          }
+          else if (p.columns.front().type == Boolean) {
+            socket = p.output ? &b.add_output<decl::Bool>(name, id) :
+                                &b.add_input<decl::Bool>(name, id).hide_value();
+          }
+          else if (p.columns.front().type == Scalar) {
+            socket = p.output ? &b.add_output<decl::Float>(name, id) :
+                                &b.add_input<decl::Float>(name, id).hide_value();
+          }
+          else {
+            socket = p.output ? &b.add_output<decl::Vector>(name, id) :
+                                &b.add_input<decl::Vector>(name, id).hide_value();
+          }
+          socket->structure_type(StructureType::Grid);
+          break;
+        }
         socket = p.output && p.component ? &b.add_output<decl::Geometry>(name, id) :
                  p.output ? &b.add_output<decl::Geometry>(name, id).propagate_all_geometry() :
                             &b.add_input<decl::Geometry>(name, id);
@@ -915,7 +980,11 @@ bool matches(const bNode &node, const Effect &effect)
       continue;
     }
     auto *&s = port.output ? output : input;
-    const auto type = port.type == Private   ? SOCK_BUNDLE :
+    const auto type = port.native_reference ? port.native_reference :
+                      port.type == Private   ? SOCK_BUNDLE :
+                      port.grid ? (port.columns.front().type == Scalar ? SOCK_FLOAT :
+                                   port.columns.front().type == Int32 ? SOCK_INT :
+                                   port.columns.front().type == Boolean ? SOCK_BOOLEAN : SOCK_VECTOR) :
                       port.type == Positions ? SOCK_GEOMETRY :
                       port.type == Int32 ? SOCK_INT :
                       port.type == MenuIndex ? SOCK_MENU :
@@ -1174,6 +1243,11 @@ Status status(const std::string &key)
   }
   return {};
 }
+uint64_t budget_bytes(const Module &module)
+{
+  return module->budget;
+}
+
 void host_error(const Module &module, const std::string &effect, const char *reason)
 {
   std::lock_guard lock(module->diagnostics);
@@ -1217,7 +1291,22 @@ Module lookup(const std::string &key,
 bool valid_private_link(const bNodeLink &link)
 {
   const auto endpoint = [](const bNode &node, const bNodeSocket &socket) {
-    return socket.type == SOCK_BUNDLE && node.is_type("GeometryNodeQXExternal"_ustr);
+    if (socket.type != SOCK_BUNDLE || !node.is_type("GeometryNodeQXExternal"_ustr)) {
+      return false;
+    }
+    /* Only a matching registered public socket can opt out of the ticket check. */
+    const Effect *effect = nullptr;
+    bool program;
+    const auto module = lookup(
+        binding(node, "qx_package"), binding(node, "qx_effect"), program, false, &effect);
+    if (module && matches(node, *effect)) {
+      for (const Port &port : effect->ports) {
+        if (port.id == socket.identifier && port.native_reference == SOCK_BUNDLE) {
+          return false;
+        }
+      }
+    }
+    return true;
   };
   const bool from = endpoint(*link.fromnode, *link.fromsock);
   const bool to = endpoint(*link.tonode, *link.tosock);
@@ -1701,6 +1790,7 @@ bool Plan::add(uint32_t shape, uint64_t count, bool needed)
     return true;
   }
   private_output |= plane.type == Private && plane.access == 2;
+  native_output |= plane.type == Int32 && plane.access == 2;
   plane.count = count;
   uint64_t &size = plane.access == 2 ? output_bytes : input_bytes;
   plane.offset = size;
@@ -2198,7 +2288,10 @@ static std::string attempt(const Module &p,
     else {
       if (*std::max_element(n, n + 4) >= max_points ||
           ((variable == NewPoints || variable == NewInstances) && (n[1] || n[2] || n[3])) ||
-          (variable == NewCurves && (n[2] || n[3] || n[1] > n[0] || (!n[1] && n[0]))) ||
+          (variable == NewCurves &&
+           (n[3] || n[1] > n[0] || (!n[1] && n[0]) ||
+            (n[2] && std::none_of(b.plan->columns.begin(), b.plan->columns.end(),
+                                 [](const AttributeColumn &col) { return col.domain == KnotData; })))) ||
           (variable == NewMesh && ((n[1] && n[0] < 2) ||
            (n[2] && (n[0] < 3 || n[1] < 3 || n[3] < 3 * n[2])) || (!n[2] && n[3]))))
       {
@@ -2213,7 +2306,10 @@ static std::string attempt(const Module &p,
         bytes = 68 * n[0];
       }
       for (const AttributeColumn &col : b.plan->columns) {
-        bytes += n[col.domain == CurveData ? 1 : col.domain == InstanceData ? 0 : col.domain - PointData] * (col.type == Vec3 ? 12 : 4);
+        const uint32_t index = col.domain == KnotData ? 2 :
+                               col.domain == CurveData ? 1 :
+                               col.domain == InstanceData ? 0 : col.domain - PointData;
+        bytes += n[index] * (col.type == Vec3 ? 12 : 4);
       }
     }
     if (bytes > p->budget || !admit(p, lease.bytes + 6 * bytes + guard_size, &lease)) {
@@ -2291,7 +2387,7 @@ static std::string attempt(const Module &p,
      * by the native geometry operation, before creating any output. */
     memcpy(out.data.get(), output.data, bytes);
   }
-  else if (out.resources) {
+  else if (out.resources || (b.plan && b.plan->native_output)) {
     uint64_t total = 0;
     for (size_t i = 0; i < b.plan->planes.size(); i++) {
       const auto &plane = b.plan->planes[i];
@@ -2300,6 +2396,12 @@ static std::string attempt(const Module &p,
       }
       const auto *src = static_cast<const float *>(output.data) + plane.offset / 4;
       auto *dst = out.data.get() + plane.offset / 4;
+      if (plane.type == Int32) {
+        /* Ordinals are checked against the host's input table before publication.
+         * Their bit patterns are not floating-point samples. */
+        memcpy(dst, src, plane.count * plane.stride);
+        continue;
+      }
       if (plane.type != Private) {
         finite &= copy_finite(dst, src, plane.count * plane.stride / 4);
         continue;
@@ -2318,11 +2420,13 @@ static std::string attempt(const Module &p,
       memcpy(dst, &ticket, sizeof(ticket));
     }
     /* Package lane serializes additions. Retiring evaluations only subtract. */
-    if (p->live_bytes.load() > p->worker_memory - total) {
-      return fail("RESOURCE_BUDGET_EXCEEDED");
+    if (out.resources) {
+      if (p->live_bytes.load() > p->worker_memory - total) {
+        return fail("RESOURCE_BUDGET_EXCEEDED");
+      }
+      p->live_bytes.fetch_add(total);
+      out.resources->bytes = total;
     }
-    p->live_bytes.fetch_add(total);
-    out.resources->bytes = total;
   }
   else {
     finite = copy_finite(out.data.get(), static_cast<const float *>(output.data), bytes / 4);
