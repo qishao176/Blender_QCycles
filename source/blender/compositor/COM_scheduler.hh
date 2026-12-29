@@ -36,6 +36,9 @@ struct Schedule {
   /* Holds the set of all inputs sockets that needn't be computed because the node does not need
    * them, for instance, the unneeded inputs of a Switch node. */
   Set<const bNodeSocket *> unneeded_inputs;
+  /* Optional sole output of an upstream sample. This holds one external reference instead
+   * of scheduling the destination node, viewers or side effects. */
+  const bNodeSocket *sample_output = nullptr;
 };
 
 /* A function that returns the result associated with the given socket if it is known statically
@@ -58,7 +61,8 @@ Schedule compute_schedule(const Context &context,
                           const bNodeTree &node_group,
                           const ComputeContext &compute_context,
                           SocketResultFn socket_result_fn,
-                          const bke::bNodeTreeZone *zone = nullptr);
+                          const bke::bNodeTreeZone *zone = nullptr,
+                          const bNodeSocket *sample_output = nullptr);
 
 /* Computes how many times the given output is referenced in the given schedule, ignoring outgoing
  * links to the given ignored nodes if not nullptr. */

@@ -532,10 +532,11 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
         std::istringstream parts(shape);
         std::string part;
         std::getline(parts, part, ':');
-        if (part != "POINTS" && part != "MESH") {
+        if (part != "POINTS" && part != "MESH" && part != "CURVES" && part != "INSTANCES") {
           return false;
         }
-        p.component = part == "MESH" ? NewMesh : NewPoints;
+        p.component = part == "CURVES" ? NewCurves : part == "INSTANCES" ? NewInstances :
+                      part == "MESH" ? NewMesh : NewPoints;
         std::set<std::string> names;
         while (std::getline(parts, part, ':')) {
           std::istringstream col(part);
@@ -549,7 +550,9 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
           {
             return false;
           }
-          uint32_t d = domain == "POINT"  ? PointData :
+          uint32_t d = domain == "CURVE" ? CurveData :
+                       domain == "INSTANCE" ? InstanceData :
+                       domain == "POINT"  ? PointData :
                        domain == "EDGE"   ? EdgeData :
                        domain == "FACE"   ? FaceData :
                        domain == "CORNER" ? CornerData :
@@ -559,7 +562,10 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
                        attr == "INT"    ? Int32 :
                        attr == "BOOL"   ? Boolean :
                                           0;
-          if (!d || !t || (p.component == NewPoints && d != PointData)) {
+          if (!d || !t || (p.component == NewPoints && d != PointData) ||
+              (p.component == NewMesh && d > CornerData) ||
+              (p.component == NewCurves && d != PointData && d != CurveData) ||
+              (p.component == NewInstances && (d != InstanceData || (name == "id" && t != Int32)))) {
             return false;
           }
           p.columns.push_back({name, d, t});
@@ -569,6 +575,34 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     }
     else {
       return false;
+    }
+    if (canvas && !p.output && p.type == RGBA && shape.starts_with("SAMPLE:")) {
+      std::istringstream fields(shape.substr(7));
+      fields.imbue(std::locale::classic());
+      std::string value;
+      if (!std::getline(fields, p.sample_from, ':') ||
+          !std::getline(fields, p.offset_port, ':') || !(fields >> p.offset) || !fields.eof() ||
+          !std::isfinite(p.offset) || std::abs(p.offset) > 2147483648.0 ||
+          !inputs.contains(p.sample_from)) {
+        return false;
+      }
+      const Port &base = ports[inputs.at(p.sample_from)];
+      if (!base.sample_from.empty() || !base.varying || base.type != RGBA) {
+        return false;
+      }
+      if (p.offset_port == "-") {
+        p.offset_port.clear();
+      }
+      else {
+        if (!inputs.contains(p.offset_port)) {
+          return false;
+        }
+        const Port &control = ports[inputs.at(p.offset_port)];
+        if (control.varying || (control.type != Scalar && control.type != Int32)) {
+          return false;
+        }
+      }
+      shape = "DYNAMIC";
     }
     if (canvas && p.output) {
       if (p.type != RGBA || shape != "CANVAS") {
@@ -608,14 +642,15 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
         return it != inputs.end() && ports[it->second].type == p.type &&
                ports[it->second].private_type == p.private_type;
       };
-      if (p.type == Positions && !p.component ? !compatible(p.source) : p.source != "-") {
+      const bool needs_source = p.type == Positions && (!p.component || p.component == NewInstances);
+      if (needs_source ? !compatible(p.source) : p.source != "-") {
         return false;
       }
-      if (p.type == Positions && !p.component) {
+      if (needs_source) {
         p.source_index = inputs.at(p.source);
       }
       if (p.mute != "-") {
-        if (!compatible(p.mute) || (!bypass.empty() && bypass != p.mute)) {
+        if (!compatible(p.mute) || !ports[inputs.at(p.mute)].sample_from.empty() || (!bypass.empty() && bypass != p.mute)) {
           return false;
         }
         bypass = p.mute;
@@ -754,6 +789,9 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
   }
   for (size_t i = 0; i < ports.size(); i++) {
     const Port &p = ports[i];
+    if (!p.sample_from.empty()) {
+      continue;
+    }
     const UString name(p.name), id(p.id);
     const auto apply_ui = [&](auto &input) {
       if (!hints) {
@@ -873,6 +911,9 @@ bool matches(const bNode &node, const Effect &effect)
   auto *input = node.inputs.first();
   auto *output = node.outputs.first();
   for (const auto &port : effect.ports) {
+    if (!port.sample_from.empty()) {
+      continue;
+    }
     auto *&s = port.output ? output : input;
     const auto type = port.type == Private   ? SOCK_BUNDLE :
                       port.type == Positions ? SOCK_GEOMETRY :
@@ -1845,7 +1886,7 @@ static std::string attempt(const Module &p,
     return reject("BUDGET_EXCEEDED");
   }
   const uint32_t variable = b.plan ? b.plan->variable : 0;
-  if ((variable && gpu) || ((variable == NewMesh || variable == NewPoints) &&
+  if ((variable && gpu) || ((variable && variable != CanvasRGBA) &&
                             !b.validate_geometry))
   {
     return reject("INVALID_VARIABLE_PLAN");
@@ -1922,7 +1963,7 @@ static std::string attempt(const Module &p,
         }
         memcpy(dst, &ticket, sizeof(ticket));
       }
-      else if ((plane.type >= Int32 && plane.type <= MenuIndex) || plane.type == TriangleIndices || plane.type == CornerIndices ||
+      else if ((plane.type >= Int32 && plane.type <= ReferenceIndices) || plane.type == TriangleIndices || plane.type == CornerIndices ||
                plane.type == SimulationInfo) {
         memcpy(dst, plan.inputs[i], plane.count * plane.stride);
       }
@@ -2058,6 +2099,8 @@ static std::string attempt(const Module &p,
         "Mesh Point", "Mesh Point", "Mesh Face", "Mesh Corner", "Mesh Detail"};
     p->info.shape = variable == NewMesh ? "Mesh" :
                     variable == NewPoints ? "Point Cloud" :
+                    variable == NewCurves ? "Curves" :
+                    variable == NewInstances ? "Instances" :
                     image ? (b.single_color ? "Single" : "Image") :
                             domains[b.mesh ? b.mesh->domain : 0];
     p->info.width = b.width;
@@ -2154,15 +2197,23 @@ static std::string attempt(const Module &p,
     }
     else {
       if (*std::max_element(n, n + 4) >= max_points ||
-          (variable == NewPoints && (n[1] || n[2] || n[3])) || (n[1] && n[0] < 2) ||
-          (n[2] && (n[0] < 3 || n[1] < 3 || n[3] < 3 * n[2])) || (!n[2] && n[3]))
+          ((variable == NewPoints || variable == NewInstances) && (n[1] || n[2] || n[3])) ||
+          (variable == NewCurves && (n[2] || n[3] || n[1] > n[0] || (!n[1] && n[0]))) ||
+          (variable == NewMesh && ((n[1] && n[0] < 2) ||
+           (n[2] && (n[0] < 3 || n[1] < 3 || n[3] < 3 * n[2])) || (!n[2] && n[3]))))
       {
         return fail("BAD_GEOMETRY_COUNTS");
       }
       /* Each count is < INT_MAX, at most 32 columns, max stride 12. */
       bytes = n[0] * 12 + (variable == NewMesh ? 8 * (n[1] + n[3]) + 4 * (n[2] + 1) : 0);
+      if (variable == NewCurves) {
+        bytes += 4 * (2 * n[1] + 1);
+      }
+      if (variable == NewInstances) {
+        bytes = 68 * n[0];
+      }
       for (const AttributeColumn &col : b.plan->columns) {
-        bytes += n[col.domain - PointData] * (col.type == Vec3 ? 12 : 4);
+        bytes += n[col.domain == CurveData ? 1 : col.domain == InstanceData ? 0 : col.domain - PointData] * (col.type == Vec3 ? 12 : 4);
       }
     }
     if (bytes > p->budget || !admit(p, lease.bytes + 6 * bytes + guard_size, &lease)) {
@@ -2291,7 +2342,7 @@ static std::string attempt(const Module &p,
     return fail("TIMEOUT");
   }
   out.epoch = epoch;
-  if (variable == NewMesh || variable == NewPoints) {
+  if (variable && variable != CanvasRGBA) {
     if (const std::string reason = b.validate_geometry(out.shape, out.data.get()); !reason.empty()) {
       return fail(reason);
     }

@@ -24,6 +24,11 @@ import tempfile
 BLENDER = "6dba84d904e6d8ed72ba6c96396bd0417bf821b5"
 EXPORTER = "tools/qcycles_nodes/export_sdk.py"
 SDK_FILES = set("""
+source/blender/compositor/COM_scheduler.hh
+source/blender/compositor/intern/node_tree_evaluator.cc
+source/blender/compositor/intern/scheduler.cc
+tools/qcycles_nodes/tests/temporal_inputs/verify.py
+tools/qcycles_nodes/tests/temporal_inputs/worker.cc
 doc/qcycles_external_node_sdk_contract.md
 doc/qcycles_external_node_sdk_design.md
 doc/qcycles_external_node_sdk_showcase.md

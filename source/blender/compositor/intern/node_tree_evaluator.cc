@@ -57,7 +57,7 @@ void NodeTreeEvaluator::evaluate()
   for (const bNode *node : this->schedule().nodes) {
     if (this->context().is_canceled()) {
       this->cancel_evaluation();
-      break;
+      return;
     }
 
     if (this->should_compile_pixel_compile_unit(*node)) {
@@ -78,6 +78,17 @@ void NodeTreeEvaluator::evaluate()
     }
 
     this->evaluate_node(*node);
+  }
+
+  /* A socket-only schedule can end on a pixel node, with no ordinary output node to flush
+   * the final compile unit. Cancellation must release the held sample reference too. */
+  if (this->schedule().sample_output) {
+    if (!this->context().is_canceled() && !pixel_compile_unit_.is_empty()) {
+      this->evaluate_pixel_compile_unit();
+    }
+    if (this->context().is_canceled()) {
+      this->cancel_evaluation();
+    }
   }
 }
 

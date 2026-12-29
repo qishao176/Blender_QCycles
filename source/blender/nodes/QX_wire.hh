@@ -158,11 +158,16 @@ static_assert(sizeof(SimulationSample) == 40);
  * uses the same generation/request, no input handle, Task.count = exact bytes.
  * Mesh layout: float3 positions, int2 edges, i32 offsets (faces+1), i32 corner
  * vertices, i32 corner edges, then declared attributes in manifest order.
- * Points use positions + columns. Canvas uses float RGBA. */
-enum : uint32_t { NewMesh = 12, NewPoints = 13, CanvasRGBA = 14 };
+ * Points use positions + columns. Canvas uses float RGBA.
+ * Curves: points positions, edges+1 signed offsets, edges signed spline types,
+ * then point/curve columns. Instances: points column-major 4x4 transforms,
+ * points signed host reference indices, then instance columns. No addresses. */
+enum : uint32_t { NewMesh = 12, NewPoints = 13, CanvasRGBA = 14, NewCurves = 15, NewInstances = 16 };
 enum : uint32_t { Int32 = 12, Boolean = 13, EdgePairs = 14, FaceStarts = 15,
-                  VertexIndices = 16, EdgeIndices = 17, ImageInfo = 18, Utf8 = 19, MenuIndex = 20 };
-enum : uint32_t { PointData = 15, EdgeData = 16, FaceData = 17, CornerData = 18 };
+                  VertexIndices = 16, EdgeIndices = 17, ImageInfo = 18, Utf8 = 19, MenuIndex = 20,
+                  CurveStarts = 21, CurveTypes = 22, ReferenceIndices = 23, InstanceTransforms = 24 };
+enum : uint32_t { PointData = 15, EdgeData = 16, FaceData = 17, CornerData = 18,
+                  CurveData = 19, InstanceData = 20 };
 /* Single parameters. Int32 is signed, Boolean is 0/1, MenuIndex is a
  * declared stable item ID. Utf8 is a zero-padded native socket snapshot. */
 constexpr uint32_t text_stride = 1024;

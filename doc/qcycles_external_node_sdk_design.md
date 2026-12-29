@@ -1,8 +1,14 @@
-# QCycles 外部节点 SDK 设计 RFC 1.21
+# QCycles 外部节点 SDK 设计 RFC 1.22
 
 发布分支为 QCycles-nodes，基于公开 QCycles 427c8b50e1f，Blender 5.3.1。本版替代此前草案。本文定义要求，交付状态以[验收记录](qcycles_external_node_sdk_showcase.md)为准。[开发契约](qcycles_external_node_sdk_contract.md)单独演进。扩展作者从[完整双节点包](qcycles_external_node_sdk_showcase.md#从空目录做出可拖入的-zip)开始，普通接入无需构建 Blender。
 
-## 1.21 实现边界
+## 1.22 求值边界
+
+采样声明由宿主在调用 Worker 前处理。仅请求可验证的真实序列上游，经原生调度器求源输出，不执行无关 Viewer、写文件或外层输出。不同源和时间独立，同次调用的重复请求共享临时结果。禁止跨依赖更新保留加工后的结果。不能安全证明时间、视图或数据域正确时返回错误。缓存、取消、依赖和资源所有权遵循原生生命周期。协议细节见[开发契约](qcycles_external_node_sdk_contract.md)。
+
+几何按组件及属性列选择。宿主控制拓扑、实例表索引和候选的生命周期。显式实现化由原生节点完成。输入输出不必同型或等长。没有共享场景内存、设备指针或额外调度器。任意 Worker 反向请求、体积块输出和运行中改变请求数量仍无安全实现。
+
+## 1.21 历史实现边界
 
 新增能力以生产包为验收入口。SPlisHSPlasH 发射和消亡留在原生节点图，splashsurf 只读点与请求的两列。QuadriFlow 与液面重建共用变拓扑传输。XPBD 和 CUDA 接触使用显式状态及原生模拟区。合成器允许输入与输出各有数据域。离散输入使用原生插槽。这些能力均按 [1.21 契约](qcycles_external_node_sdk_contract.md) 协商。
 

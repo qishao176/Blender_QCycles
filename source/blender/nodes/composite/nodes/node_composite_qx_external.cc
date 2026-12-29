@@ -1,19 +1,34 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 
+#include "BLI_fileops.hh"
 #include "BLI_implicit_sharing.hh"
 #include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_math_half.hh"
+#include "BLI_memory_utils.hh"
+#include "BLI_path_utils.hh"
+#include "BLI_string.hh"
 
+#include "BKE_anim_data.hh"
 #include "BKE_curve.hh"
 #include "BKE_global.hh"
+#include "BKE_image.hh"
+#include "BKE_node_runtime.hh"
+#include "BKE_node_tree_zones.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 #include "BLT_translation.hh"
 #include "COM_node_operation.hh"
+#include "COM_node_tree_evaluator.hh"
+#include "COM_scheduler.hh"
+#include "COM_utilities.hh"
+#include "DNA_anim_types.h"
+#include "DNA_image_types.h"
 #include "DNA_key_types.h"
 #include "GPU_capabilities.hh"
 #include "GPU_state.hh"
@@ -264,11 +279,317 @@ static const char *upload_image(const gpu::TextureFormat format,
   return memcmp(scratch, data, bytes) == 0 ? nullptr : "HOST_GPU_UPLOAD_VERIFY_FAILED";
 }
 
+/* Sample only an explicit socket closure. Keep the caller's scene, view, device and
+ * cancellation state, but never change scene time, publish previews or run a second output.
+ * A sample has no access to current render passes or the outer group's mapped inputs. */
+class SequenceContext final : public Context {
+  Context &parent_;
+
+ public:
+  RenderData settings;
+
+  SequenceContext(Context &parent, StaticCacheManager &cache)
+      : Context(cache, parent.compute_context_cache()),
+        parent_(parent),
+        settings(dna::shallow_copy(parent.get_render_data()))
+  {
+  }
+
+  const Main &get_main() const override
+  {
+    return parent_.get_main();
+  }
+  const Scene &get_scene() const override
+  {
+    return parent_.get_scene();
+  }
+  const RenderData &get_render_data() const override
+  {
+    return settings;
+  }
+  Domain get_compositing_domain() const override
+  {
+    return parent_.get_compositing_domain();
+  }
+  void write_viewer(Result & /*viewer*/) override
+  {
+    fail_evaluation();
+  }
+  bool use_gpu() const override
+  {
+    return parent_.use_gpu();
+  }
+  SideEffectOutputTypes needed_side_effect_output_types() const override
+  {
+    return SideEffectOutputTypes::None;
+  }
+  const ComputeContext *viewer_compute_context() const override
+  {
+    return nullptr;
+  }
+  ResultPrecision get_precision() const override
+  {
+    return parent_.get_precision();
+  }
+  StringRef get_view_name() const override
+  {
+    return parent_.get_view_name();
+  }
+  bool is_viewport() const override
+  {
+    return parent_.is_viewport();
+  }
+  RenderContext *render_context() const override
+  {
+    return parent_.render_context();
+  }
+  bool is_canceled() const override
+  {
+    return Context::is_canceled() || parent_.is_canceled();
+  }
+};
+
+/* Retain CPU snapshots only for this invocation. Never reuse a processed image across
+ * edits, dependency graph updates, views or retries. */
+struct SequenceSamples {
+  StaticCacheManager cache;
+  SequenceContext context;
+  std::map<std::pair<const bNodeSocket *, int>, Result> images;
+  std::map<std::string, const Result *> ports;
+
+  explicit SequenceSamples(Context &parent) : context(parent, cache) {}
+  ~SequenceSamples()
+  {
+    for (auto &entry : images) {
+      entry.second.release();
+    }
+    cache.free();
+  }
+};
+
+/* Sequence ImageUser normally holds or cycles beyond the selected range. A time request
+ * instead requires a real file in the range, even when an older decoded frame is cached. */
+static const char *validate_image(Context &context, const bNode &node, const Schedule &schedule)
+{
+  auto *image = reinterpret_cast<Image *>(node.id);
+  const auto *user = static_cast<const ImageUser *>(node.storage);
+  if (!image || !user || image->source != IMA_SRC_SEQUENCE) {
+    return "SEQUENCE_REQUIRED";
+  }
+  if (BKE_image_is_multiview(image) || BKE_image_is_multilayer(image)) {
+    return "SEQUENCE_UNSUPPORTED_VIEW_OR_LAYER";
+  }
+  ushort digits;
+  BLI_path_sequence_decode(image->filepath, nullptr, 0, nullptr, 0, &digits);
+  if (!digits) {
+    return "SEQUENCE_REQUIRED";
+  }
+  const int frame = context.get_frame_number();
+  const int64_t index = int64_t(frame) - user->sfra + 1;
+  if (index < 1 || index > user->frames || index + user->offset > INT_MAX ||
+      index + user->offset <= INT_MIN)
+  {
+    return "SEQUENCE_OUT_OF_RANGE";
+  }
+  ImageUser current = *user;
+  BKE_image_user_frame_calc(image, &current, frame);
+  if (current.framenr != index + user->offset) {
+    return "SEQUENCE_OUT_OF_RANGE";
+  }
+  char filepath[FILE_MAX];
+  BKE_image_user_file_path_ex(&context.get_main(), &current, image, filepath, true, true);
+  if (!BLI_is_file(filepath)) {
+    return "SEQUENCE_MISSING_FRAME";
+  }
+  /* A missing or undecodable buffer normally becomes a single invalid color, which would
+   * otherwise be indistinguishable from a successful upstream operation. */
+  for (const bNodeSocket *output : node.output_sockets()) {
+    if (is_socket_available(output) && compute_output_reference_count(*output, schedule) &&
+        !context.cache_manager().cached_images.get(context, *image, *user, output->identifier)
+             .is_allocated())
+    {
+      return "SEQUENCE_MISSING_FRAME";
+    }
+  }
+  return nullptr;
+}
+
+static const char *validate_sequence(Context &context, const Schedule &schedule)
+{
+  if (schedule.nodes.is_empty()) {
+    return "SEQUENCE_REQUIRED";
+  }
+  bool has_image = false;
+  for (const bNode *node : schedule.nodes) {
+    if (context.is_canceled()) {
+      return "CANCELLED";
+    }
+    if (node->is_type("CompositorNodeImage"_ustr)) {
+      if (const char *error = validate_image(context, *node, schedule)) {
+        return error;
+      }
+      has_image = true;
+    }
+    else if (node->id || node->is_group() || node->is_group_input() ||
+             node->is_group_output() || node->is_type("CompositorNodeRLayers"_ustr) ||
+             node->is_type("CompositorNodeOutputFile"_ustr) ||
+             schedule.node_group.zones()->get_zone_by_node(node->identifier))
+    {
+      return "SEQUENCE_UNSUPPORTED_DEPENDENCY";
+    }
+    if (node->is_type("CompositorNodeQXExternal"_ustr)) {
+      const qx::Effect *effect = nullptr;
+      const auto package = module(*node, &effect);
+      if (!package || std::ranges::any_of(effect->ports, [](const qx::Port &port) {
+            return !port.sample_from.empty();
+          }))
+      {
+        return "SEQUENCE_NESTED_REQUEST";
+      }
+    }
+  }
+  if (!has_image) {
+    return "SEQUENCE_REQUIRED";
+  }
+  /* Socket defaults on the evaluated tree are already evaluated at the current dependency
+   * graph time. Never substitute those for animated values at another time. */
+  bool animated = false;
+  BKE_fcurves_id_cb(const_cast<ID *>(&schedule.node_group.id), [&](ID *, FCurve *curve) {
+    if (animated || curve->rna_path().is_empty()) {
+      return;
+    }
+    for (const bNode *node : schedule.nodes) {
+      if (curve->rna_path().startswith("nodes[\"" + BLI_str_escape(node->name) + "\"]")) {
+        animated = true;
+        break;
+      }
+    }
+  });
+  return animated ? "SEQUENCE_ANIMATED_DEPENDENCY" : nullptr;
+}
+
 class ExternalOperation : public NodeOperation {
   static constexpr const char *plane_names[qx_wire::layer_count] = {
       "Image", "Overlay", "Mask", "Value", "Vector", "Depth"};
   const char *preflight_error_ = nullptr;
   mutable qx::Reservation lease_;
+  std::unique_ptr<SequenceSamples> samples_;
+
+  const Result &schema_input(const qx::Port &port) const
+  {
+    if (port.sample_from.empty()) {
+      return get_input(port.id);
+    }
+    /* Reserve from the source extent before sampling. Re-check using exact sampled
+     * domains before staging, since dimensions may vary within one sequence. */
+    if (samples_ && samples_->ports.contains(port.id)) {
+      return *samples_->ports.at(port.id);
+    }
+    return get_input(port.sample_from);
+  }
+
+  const char *sample_input(const qx::Port &port,
+                           const qx::Effect &effect,
+                           const qx::Module &package)
+  {
+    const bNodeSocket *socket = node().input_by_identifier(UString(port.sample_from));
+    const bNodeSocket *output = socket ? get_output_linked_to_input(*socket) : nullptr;
+    if (!output || output->type != SOCK_RGBA) {
+      return "SEQUENCE_REQUIRED";
+    }
+    const RenderData &render = context().get_render_data();
+    double time = double(render.cfra) + render.subframe + port.offset;
+    if (!port.offset_port.empty()) {
+      const Result &offset = get_input(port.offset_port);
+      if (!offset.is_single_value() || !ELEM(offset.type(), ResultType::Float, ResultType::Int)) {
+        return "SEQUENCE_BAD_OFFSET";
+      }
+      time += offset.type() == ResultType::Float ? double(offset.get_single_value<float>()) :
+                                                  double(offset.get_single_value<int>());
+    }
+    if (!std::isfinite(time) || time < MINAFRAME || time > MAXFRAME) {
+      return "SEQUENCE_OUT_OF_RANGE";
+    }
+    if (time != std::trunc(time) || render.subframe != 0.0f) {
+      return "SEQUENCE_SUBFRAME_UNAVAILABLE";
+    }
+    if (!samples_) {
+      samples_ = std::make_unique<SequenceSamples>(context());
+    }
+    auto &images = samples_->images;
+    const auto key = std::make_pair(output, int(time));
+    if (!images.contains(key)) {
+      SequenceContext &sample = samples_->context;
+      sample.settings.cfra = int(time);
+      const Schedule schedule = compute_schedule(
+          sample, node().owner_tree(), get_compute_context(),
+          [](const bNodeSocket &) -> Result * { return nullptr; }, nullptr, output);
+      const bool current = int(time) == render.cfra;
+      if (const char *error = validate_sequence(current ? context() : sample, schedule)) {
+        return error;
+      }
+      /* The visible input is also sent to the worker. Validate its current frame even for
+       * offset-only nodes, so a held or invalid source never enters a request. */
+      if (!current) {
+        for (const bNode *source : schedule.nodes) {
+          if (source->is_type("CompositorNodeImage"_ustr)) {
+            if (const char *error = validate_image(context(), *source, schedule)) {
+              return error;
+            }
+          }
+        }
+      }
+      /* The private image cache must not pin one GPU texture per source per time.
+       * Reset only this sample's cache after staging, never the parent compositor cache. */
+      BLI_SCOPED_DEFER([&]() {
+        samples_->cache.cached_images.reset();
+        samples_->cache.cached_images.reset();
+      });
+      NodeTreeEvaluator evaluator(sample, schedule, *this, get_compute_context());
+      if (!current) {
+        evaluator.evaluate();
+        if (sample.is_canceled()) {
+          return "SEQUENCE_EVALUATION_FAILED";
+        }
+      }
+      Result &result = current ? get_input(port.sample_from) :
+                                 evaluator.get_result_from_output_socket(*output);
+      BLI_SCOPED_DEFER([&]() {
+        if (!current) {
+          result.release();
+        }
+      });
+      if (!result.is_allocated() || result.is_single_value() || result.type() != ResultType::Color) {
+        return "SEQUENCE_UNAVAILABLE_RESULT";
+      }
+      samples_->ports.emplace(port.id, &result);
+      qx::Plan exact(effect);
+      if (const char *error = plan_schema(effect, package, exact, int2(1), false)) {
+        return error;
+      }
+      auto &stored = images.try_emplace(key, sample, ResultType::Color, result.precision())
+                         .first->second;
+      if (sample.use_gpu()) {
+        auto *owner = new (std::nothrow) SharedImage();
+        if (!owner) {
+          return "HOST_CPU_OWNER_OOM";
+        }
+        ImplicitSharingPtr<> lifetime(owner);
+        if (const char *error = read_image(
+                result.gpu_texture(), result.domain().data_size, 4, owner->pixels))
+        {
+          return error;
+        }
+        stored.share_data(owner->pixels.get(), result.domain().data_size, std::move(lifetime));
+        stored.domain() = result.domain();
+      }
+      else {
+        stored.share_data(result);
+      }
+    }
+    samples_->ports.insert_or_assign(port.id, &images.at(key));
+    return nullptr;
+  }
 
   const char *check_size(const qx::Module &package,
                          const int2 size,
@@ -308,11 +629,12 @@ class ExternalOperation : public NodeOperation {
                             sizeof(qx_wire::ImageDomain),
                             0,
                             0};
+      uint64_t sample_bytes = 0;
       for (const qx::Port &p : effect.ports) {
         if (p.output) {
           break;
         }
-        const Result &input = get_input(p.id);
+        const Result &input = schema_input(p);
         const bool constant = input.is_single_value();
         const int2 extent = constant ? int2(1) : input.domain().data_size;
         if ((!constant && !p.varying) || extent.x <= 0 || extent.y <= 0 || extent.x > limit ||
@@ -323,16 +645,20 @@ class ExternalOperation : public NodeOperation {
         {
           return "BAD_INPUT_DOMAIN";
         }
+        if (!p.sample_from.empty()) {
+          /* Budget held snapshots separately from the mapped input and staging. */
+          sample_bytes += uint64_t(extent.x) * extent.y * sizeof(Color);
+        }
       }
       if (!plan.add(qx_wire::ImagePlane, effect.ports.size() - 1, true) ||
-          !plan.reserve(package, lease_, context().use_gpu()))
+          !plan.reserve(package, lease_, context().use_gpu(), sample_bytes))
       {
         return "BUDGET_EXCEEDED";
       }
       return nullptr;
     }
     for (const qx::Port &p : effect.ports) {
-      const bool image = p.output ? (p.varying && !single) : !get_input(p.id).is_single_value();
+      const bool image = p.output ? (p.varying && !single) : !schema_input(p).is_single_value();
       if (image && !p.varying) {
         return "EXPECTED_SINGLE";
       }
@@ -379,7 +705,12 @@ class ExternalOperation : public NodeOperation {
       if (p.output) {
         continue;
       }
-      const Result &input = get_input(p.id);
+      if (!p.sample_from.empty()) {
+        if (const char *error = sample_input(p, effect, package)) {
+          return std::string(error) + " (" + p.id + ")";
+        }
+      }
+      const Result &input = schema_input(p);
       const ResultType expected = p.type == qx_wire::Int32     ? ResultType::Int :
                                   p.type == qx_wire::Boolean   ? ResultType::Bool :
                                   p.type == qx_wire::Utf8      ? ResultType::String :
@@ -434,7 +765,7 @@ class ExternalOperation : public NodeOperation {
       if (p.output) {
         continue;
       }
-      const Result &input = get_input(p.id);
+      const Result &input = schema_input(p);
       const int2 extent = input.is_single_value() ? int2(1) : input.domain().data_size;
       if (canvas && !input.is_single_value()) {
         const auto &matrix = input.domain().transformation;
@@ -479,7 +810,7 @@ class ExternalOperation : public NodeOperation {
                              reinterpret_cast<const float *>(&input.get_single_value<float3>()) :
                              &input.get_single_value<float>();
       }
-      else if (context().use_gpu()) {
+      else if (context().use_gpu() && p.sample_from.empty()) {
         if (auto error = read_image(input.gpu_texture(), extent, p.type, readbacks[i])) {
           return error;
         }
@@ -683,10 +1014,10 @@ class ExternalOperation : public NodeOperation {
       bool single = true;
       const int limit = context().use_gpu() ? 8192 : 32768;
       for (const auto &p : effect->ports) {
-        if (p.output || get_input(p.id).is_single_value()) {
+        if (p.output || schema_input(p).is_single_value()) {
           continue;
         }
-        const auto size = get_input(p.id).domain().data_size;
+        const auto size = schema_input(p).domain().data_size;
         if (size.x <= 0 || size.y <= 0 || size.x > limit || size.y > limit) {
           preflight_error_ = "Image exceeds compositor allocation limits";
           return;
@@ -747,6 +1078,7 @@ class ExternalOperation : public NodeOperation {
   void execute() override
   {
     execute_batch();
+    samples_.reset();
     lease_.release();
   }
 
