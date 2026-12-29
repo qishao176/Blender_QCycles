@@ -11,12 +11,13 @@ import sys
 
 PROTOCOL = 1
 FEATURES = frozenset({"color_device_v1", "translate_v1", "label_translations_v1",
-                      "worker_children_v1", "worker_memory_v1", "optional_timeout_v1",
+                      "worker_children_v1", "worker_memory_v1", "optional_timeout_v1", "native_references_v1",
                       "socket_schema_v1", "resource_policy_v1", "private_bundle_v1", "mesh_preview_v1",
                       "node_trust_v1", "worker_warning_v1", "node_description_v1", "curve_2d_v1",
                       "curve_shape_keys_v1", "socket_ui_v1", "preview_mesh_inputs_v1", "initially_hidden_inputs_v1",
                       "surface_preview_v1", "simulation_zone_v1", "dynamic_gizmo_v1", "gizmo_interaction_v1",
                       "menu_group_v1", "curve_defaults_v1", "curve_splines_v1", "variable_mesh_v1", "image_domain_v1", "typed_inputs_v1",
+                      "curve_controls_v1", "sparse_grid_values_v1", "create_grid_v1", "refresh_panel_v1",
                       "variable_curves_v1", "variable_instances_v1", "sequence_samples_v1"})
 _COMPUTE = {"cpu": 0, "gpu": 1, "prefer_gpu": 2}
 _modules = {}
@@ -155,11 +156,12 @@ def _translations(data, key, tagline):
 _TYPED_INPUTS = {name: ("SINGLE",) for name in
                  ("NodeSocketInt", "NodeSocketBool", "NodeSocketString", "NodeSocketMenu")}
 SOCKET_SCHEMA = {
-    "GeometryNodeTree": {**_TYPED_INPUTS, "NodeSocketBundle": ("SINGLE",),
-                         "NodeSocketGeometry": ("SINGLE", "MESH", "POINTS", "CURVES", "INSTANCES"),
-                         "NodeSocketFloat": ("SINGLE", "FIELD", "EDGE_FIELD"),
-                         "NodeSocketBool": ("EDGE_FIELD", "SINGLE"),
-                         "NodeSocketVector": ("SINGLE", "FIELD")},
+    "GeometryNodeTree": {**_TYPED_INPUTS, "NodeSocketBundle": ("SINGLE",), "NodeSocketClosure": ("SINGLE",),
+                         "NodeSocketGeometry": ("SINGLE", "MESH", "POINTS", "CURVES", "INSTANCES", "VOLUME"),
+                         "NodeSocketFloat": ("SINGLE", "FIELD", "EDGE_FIELD", "GRID"),
+                         "NodeSocketBool": ("EDGE_FIELD", "SINGLE", "GRID"),
+                         "NodeSocketInt": ("SINGLE", "GRID"),
+                         "NodeSocketVector": ("SINGLE", "FIELD", "GRID")},
     "CompositorNodeTree": _TYPED_INPUTS | {name: ("SINGLE", "DYNAMIC")
                            for name in ("NodeSocketFloat", "NodeSocketVector", "NodeSocketColor")},
 }
@@ -218,7 +220,7 @@ def _schema(node, *, registration=False):
     _check(isinstance(tree, str) and tree in SOCKET_SCHEMA, "UNSUPPORTED_TREE")
     comp = tree == "CompositorNodeTree"
     _check(isinstance(s["outputs"], list), "outputs must be a list")
-    variable = any(isinstance(port, dict) and port.get("structure") in {"MESH", "POINTS", "CURVES", "INSTANCES", "CANVAS"}
+    variable = any(isinstance(port, dict) and port.get("structure") in {"MESH", "POINTS", "CURVES", "INSTANCES", "GRID", "VOLUME", "CANVAS"}
                    for port in s["outputs"])
     if variable:
         _check(len(s["outputs"]) == 1 and "preview" not in node and node.get("gizmo", "none") == "none",
@@ -226,18 +228,25 @@ def _schema(node, *, registration=False):
     lines = ["1I" if comp and variable else "1C" if comp else "1G"]
     ui = []
     dynamic_images, controls, sampled = set(), set(), set()
+    grid_inputs = set()
     inputs, seen, bypass = {}, set(), set()
     for side in ("inputs", "outputs"):
         output = side == "outputs"
         _check(isinstance(s[side], list) and s[side], "schema requires inputs and outputs")
         for port in s[side]:
             required = {"id", "name", "type", "structure"}
-            private = isinstance(port, dict) and port.get("type") == "NodeSocketBundle"
+            private = (isinstance(port, dict) and port.get("type") == "NodeSocketBundle"
+                       and bool({"private_type", "version"} & port.keys()))
             if isinstance(port, dict) and port.get("type") == "NodeSocketMenu":
                 required.add("items")
             if private:
                 required |= {"private_type", "version"}
             optional = {"from", "mute"} if output else {"default", "soft_min", "soft_max", "subtype", "hide"}
+            if output and isinstance(port, dict) and port.get("structure") in {"GRID", "VOLUME"}:
+                if port["structure"] == "VOLUME":
+                    required.add("grid_type")
+                if "from" not in port:
+                    required |= {"grid_name", "voxel_size"}
             if not output and comp and variable and isinstance(port, dict) and "sample_from" in port:
                 optional = {"sample_from", "offset", "offset_port"}
             if isinstance(port, dict) and port.get("structure") in {"MESH", "POINTS", "CURVES", "INSTANCES"}:
@@ -249,15 +258,19 @@ def _schema(node, *, registration=False):
             _check(_identifier(ident) and len(ident) < 40 and ident not in seen and _label(name), "port ID or name")
             _check(type(port.get("hide", False)) is bool, "hide requires a boolean")
             seen.add(ident)
+            if not private and typ in {"NodeSocketBundle", "NodeSocketClosure"}:
+                _check(not variable and "preview" not in node and "default" not in port
+                       and (not output or typ in inputs.values()), "invalid native reference")
             if variable:
                 _check(typ != "NodeSocketBundle" and shape not in {"FIELD", "EDGE_FIELD"} and
-                       (typ != "NodeSocketGeometry" or shape in {"MESH", "POINTS", "CURVES", "INSTANCES"}), "variable port")
+                       (typ != "NodeSocketGeometry" or shape in {"MESH", "POINTS", "CURVES", "INSTANCES", "VOLUME"}), "variable port")
             else:
                 _check(shape not in {"MESH", "POINTS", "CURVES", "INSTANCES"}, "variable output required")
-            _check(not output or typ not in _TYPED_INPUTS, "parameter types are input-only")
+            _check(not output or shape == "GRID" or typ not in _TYPED_INPUTS, "parameter types are input-only")
             if typ == "NodeSocketInt":
                 _check(type(port.get("default", 0)) is int and -2**31 <= port.get("default", 0) < 2**31, "integer default")
             _check(isinstance(typ, str) and (shape in SOCKET_SCHEMA[tree].get(typ, ())
+                   and (shape != "VOLUME" or output)
                    or (comp and output and shape == "CANVAS" and typ == "NodeSocketColor"))
                    and not (output and shape in {"FIELD", "EDGE_FIELD"})
                    and (shape != "EDGE_FIELD" or node.get("preview") == "surface"), "UNSUPPORTED_SOCKET or structure")
@@ -272,11 +285,29 @@ def _schema(node, *, registration=False):
                 typ += "#" + port["private_type"] + "@" + str(port["version"])
             geometry = typ == "NodeSocketGeometry"
             source, mute = port.get("from", "-"), port.get("mute", "-")
+            if shape == "GRID":
+                _check(variable and not port.keys() & {"default", "soft_min", "soft_max", "subtype", "hide"},
+                       "grid requires variable output and no value defaults")
+                if not output:
+                    grid_inputs.add(ident)
+            if output and shape in {"GRID", "VOLUME"} and "from" not in port:
+                name_id, size = port["grid_name"], port["voxel_size"]
+                _check(_identifier(name_id) and type(size) in (float, int) and 1.5e-5 <= size <= 1e5
+                       and "mute" not in port, "invalid new grid")
+                if shape == "VOLUME":
+                    _check(port["grid_type"] in ("FLOAT", "VECTOR", "BOOL", "INT"), "invalid grid type")
+                    shape += ":NodeSocket" + port["grid_type"].title()
+                shape += f":{name_id}:{size:.9g}"
             if output:
-                _check((isinstance(source, str) and inputs.get(source) == typ) if geometry and (not variable or shape == "INSTANCES") else "from" not in port,
-                       "geometry output requires a source")
+                needs_source = (geometry and (not variable or shape == "INSTANCES")) or shape == "GRID"
+                if needs_source:
+                    _check(isinstance(source, str) and inputs.get(source) == typ and
+                           (shape != "GRID" or source in grid_inputs), "output requires a matching source")
+                else:
+                    _check("from" not in port, "unexpected output source")
                 if "mute" in port:
-                    _check(isinstance(mute, str) and inputs.get(mute) == typ and mute not in sampled, "invalid mute path")
+                    _check(isinstance(mute, str) and inputs.get(mute) == typ and mute not in sampled and
+                           (mute in grid_inputs) == (shape == "GRID"), "invalid mute path")
                     bypass.add(mute)
                     _check(len(bypass) == 1, "UNSUPPORTED multiple mute sources")
             else:
@@ -318,7 +349,8 @@ def _schema(node, *, registration=False):
                 lines.append(f"i {ident} {typ} SINGLE{encoded} - - {value} 0 0 0 {name}")
                 continue
             width = 0 if private else {"NodeSocketFloat": 1, "NodeSocketVector": 3, "NodeSocketColor": 4,
-                     "NodeSocketGeometry": 0, "NodeSocketInt": 1, "NodeSocketBool": 1}[typ]
+                     "NodeSocketGeometry": 0, "NodeSocketBundle": 0, "NodeSocketClosure": 0,
+                     "NodeSocketInt": 1, "NodeSocketBool": 1}[typ]
             _check(not geometry or "default" not in port, "geometry has no default")
             values = port.get("default", 0 if width == 1 else [0] * width)
             if typ == "NodeSocketBool":
@@ -339,9 +371,12 @@ def _schema(node, *, registration=False):
                     _check(isinstance(col, dict) and set(col) == {"name", "domain", "type"}
                            and _identifier(col["name"]) and len(col["name"]) < 40
                            and col["name"] != "position" and col["name"] not in names
-                           and col["domain"] in {"POINTS": ("POINT",), "CURVES": ("POINT", "CURVE"),
+                           and col["domain"] in {"POINTS": ("POINT",), "CURVES": ("POINT", "CURVE", "KNOT"),
                                                 "INSTANCES": ("INSTANCE",),
                                                 "MESH": ("POINT", "EDGE", "FACE", "CORNER")}[port["structure"]]
+                           and (port["structure"] != "CURVES" or
+                                ((col["name"] == "nurbs_knots") == (col["domain"] == "KNOT") and
+                                 (col["domain"] != "KNOT" or col["type"] == "FLOAT")))
                            and (port["structure"] != "INSTANCES" or col["name"] != "id" or col["type"] == "INT")
                            and col["type"] in ("FLOAT", "VECTOR", "INT", "BOOL"), "attribute column")
                     names.add(col["name"])
@@ -367,7 +402,7 @@ def _schema(node, *, registration=False):
     if "simulation" in node:
         mode = node["simulation"]
         _check(not comp and "preview" not in node and mode in ("full", "step")
-               and all(p["type"] != "NodeSocketBundle" for side in ("inputs", "outputs") for p in s[side]),
+               and all("private_type" not in p for side in ("inputs", "outputs") for p in s[side]),
                "UNSUPPORTED_SIMULATION")
         if mode == "step":
             _check(any(p["id"] == "delta_time" and p["type"] == "NodeSocketFloat"
@@ -791,6 +826,35 @@ def new_curve(node, scene=None):
             bpy.data.curves.remove(curve)
         raise
     return curve
+
+
+def refresh_panel(node, *, inputs=None, outputs=None):
+    """Update visible sockets by stable identifier from a main-thread UI operator.
+
+    Omitted sides stay unchanged. Connected sockets remain visible. No schema,
+    value, link or animation path is recreated. Call without arguments to redraw.
+    """
+    import bpy
+    _check(node.bl_idname in {"GeometryNodeQXExternal", "CompositorNodeQXExternal"}
+           and node.get("qx_package"), "expected an external node")
+    changes = []
+    for sockets, visible in ((node.inputs, inputs), (node.outputs, outputs)):
+        if visible is None:
+            continue
+        _check(not isinstance(visible, str), "expected a collection of socket IDs")
+        ids = set(visible)
+        _check(ids <= {s.identifier for s in sockets}, "unknown socket ID")
+        for socket in sockets:
+            hidden = socket.identifier not in ids and not socket.is_linked
+            if socket.hide != hidden:
+                changes.append((socket, hidden))
+    for socket, hidden in changes:
+        socket.hide = hidden
+    for wm in bpy.data.window_managers:
+        for window in wm.windows:
+            for area in window.screen.areas:
+                if area.type == "NODE_EDITOR":
+                    area.tag_redraw()
 
 
 def new(tree, key, effect, *, scene=None, initialize_curve=True):

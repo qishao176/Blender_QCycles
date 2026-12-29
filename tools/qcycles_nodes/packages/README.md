@@ -2,6 +2,8 @@
 
 适用于带 [External Node SDK 1.21](../../../doc/qcycles_external_node_sdk_contract.md) 的 QCycles 5.3.1。每项只保留一个当前版本。下载表中的 ZIP，在偏好设置的「节点扩展」中手动开启「信任节点扩展」，通过「从磁盘安装」或拖入 QCycles 安装并启用。此开关与自动运行 Python 脚本独立。包内有可执行文件，请先核对来源和 [SHA-256](SHA256SUMS.txt)。
 
+[节点自定义属性与几何命名属性](src/ATTRIBUTES.md)列出可编辑的控制项、模拟状态、保留名称及其域和类型。
+
 | 安装包 | 版本 | 功能与运行条件 | 源码 |
 | --- | --- | --- | --- |
 | [NeDO+](win64/qx_nedo_plus.zip) · [示例](win64/qx_nedo_plus.blend) | 0.4.1 | 布料、碰撞、风场、抓取、撕裂预览。需要自行准备下述 CUDA 运行环境和权重 | [nedo](src/nedo) |

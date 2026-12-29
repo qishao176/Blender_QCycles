@@ -95,16 +95,30 @@
 | GeometryNodeTree | NodeSocketGeometry | SINGLE | SINGLE，必填 from 指向一个几何输入 ID |
 | GeometryNodeTree | NodeSocketFloat、NodeSocketVector | SINGLE 或 FIELD | SINGLE |
 | GeometryNodeTree | NodeSocketFloat、NodeSocketBool | EDGE_FIELD，仅 surface 预览 | 无 |
-| GeometryNodeTree | NodeSocketBundle | SINGLE，私有引用 | SINGLE，私有引用 |
+| GeometryNodeTree | NodeSocketBundle | SINGLE，原生或包内私有 | SINGLE，原生或包内私有 |
+| GeometryNodeTree | NodeSocketClosure | SINGLE，原生引用 | SINGLE，选择同类输入 |
+| GeometryNodeTree | NodeSocketFloat、NodeSocketVector、NodeSocketInt、NodeSocketBool | GRID | GRID，from 指定同类型 GRID 输入 |
 | CompositorNodeTree | NodeSocketFloat、NodeSocketVector、NodeSocketColor | SINGLE 或 DYNAMIC | SINGLE 或 DYNAMIC |
 
 - 输出可用 mute 指向同类型输入。当前仅支持一个共同来源，多个输出可共用。没有声明的连接不参与旁路。几何的 from 和 mute 分别指定组件继承与静音来源。
 - 输入可选布尔字段 `hide`，需检查 `initially_hidden_inputs_v1`。只在 api.new 创建节点时设置原生插槽的初始可见性。隐藏不会禁用求值、连线或动画，插件应校验交互工具占用的输入。
 - 普通几何适配只处理非空直接 Mesh 的位置，多个输入按点索引等长。辅助网格与边域预览的例外见[求解与工具](#求解与工具)。FIELD 只按第一份 Mesh 的 Point 域求值，要求至少一份几何输入。位置更新不隐式 realize，不改其他组件、命名属性、材质或 UV。需要多域命名列或 Text 的 Wrangle 继续使用 MeshBatch。几何 SINGLE 描述的是一个 GeometrySet，线上只取位置视图。
 - 合成要求 compute 和 gpu_compositor，设备规则与下文相同。DYNAMIC 输入是原生单值或经过操作域对齐的二维平面。DYNAMIC 输出在全单值时返回单值，有图像时与操作域一致。SINGLE 只收发单值。Mask 使用 Float，向量保留三分量，Color 为场景线性预乘 RGBA。禁止将数值平面按颜色管理处理。
-- 目前不支持 List、Grid、其他原生类型、外部 Field 输出或任意绘制。可先查 `api.SOCKET_SCHEMA`，不匹配在注册阶段报 UNSUPPORTED，整包不启用。单值与数组、1×1 图像和单值严格区分。
+- 目前不支持 List、表外 Grid 类型、其他原生类型、外部 Field 输出或任意绘制。可先查 `api.SOCKET_SCHEMA`，不匹配在注册阶段报 UNSUPPORTED，整包不启用。单值与数组、1×1 图像和单值严格区分。
 - 可选合成 `"gizmo":{"type":"translate","image":"foreground","x":"horizontal","y":"vertical"}` 用实际输入 ID 绑定一个 Color 和两个不同的 SINGLE Float。沿用原生活动节点开关。几何可用原生连线和 pin_gizmo，也可使用独立的 dynamic_gizmos。Worker 只接收参数值。
 - `qx_schema` 是宿主保存的声明快照，脚本不应改写。匹配时核对精确包版本、效果、快照、实际 ID、顺序和类型。缺包时只重建原生端口。更新不自动迁移动画索引或链接，不能把旧 ID 改作新用途。
+
+### 模式切换与面板刷新
+
+检查 refresh_panel_v1。插件可在主线程操作器或属性更新回调中调用 `bpy.qcycles_nodes.refresh_panel(node, inputs={"mode", "gain"})`。可选 outputs 同样接收端口 ID 集合。未指定的一侧不变，空集合隐藏该侧全部未连接端口。已连接端口保持可见，隐藏只影响绘制，不能用来跳过输入求值。先校验两侧 ID 再更新，保留输入值、连线与动画路径。不传集合时仅请求节点编辑器重绘。自定义按钮、标签和分组由插件的原生 Panel 根据模式绘制。接口不会轮询模式，也不会在 Worker 中调用 UI。
+
+### 骨骼数据
+
+当前可用原生 Bone Info 指定骨架和骨骼名，将 Exists、Rest Length、Envelope 等值接入支持的参数输入。姿态矩阵可经原生节点拆成向量后传递，若需保留剪切则拆成矩阵列。插件应记录约定的空间和列顺序。当前没有整套骨架、父子索引、约束或写回姿态的 Worker 接口。
+
+### 开发者调试
+
+节点扩展设置中的 Debug Capture 仅在信任扩展后可启用，本次会话有效，撤销信任会关闭。默认关闭，不复制调试输入、不写捕获文件。启用后失败请求可能包含私人图像、几何、文本程序与参数。请在复现后关闭并妥善保管本地文件。独立工具的构建、回放方式、限制及退出码见 [Replay 手册](../tools/qcycles_nodes/replay/README.md)。原生校验失败只能离线比较候选摘要，最终需要 Blender 确认。
 
 ### 1.22 按需数据与所有权
 
@@ -116,9 +130,35 @@
 
 **variable_curves_v1** 和 **variable_instances_v1** 沿用两阶段输出，几何端口可独立选用 MESH、POINTS、CURVES、INSTANCES，允许输入输出组件、计数和拓扑不同。各端口按 attributes 取用或创建列，不自动继承未声明属性。仅支持一个可变结果，使用原生 Join Geometry 组合。非空输入缺少组件时拒绝，POINTS 仍可读网格顶点。几何输入按端口需要读取组件，未隐式实现化。
 
-- CURVES 的 OutputShape.kind 为 15，points 为控制点数，edges 为样条数，余项为零。依次为 float3 位置、样条数加一的 i32 偏移、每条一个 i32 原生样条类型及声明列。偏移从零严格递增至点数。空结果仍写一个零。新建限 Poly、Catmull Rom。POINT/FLOAT radius 非负，CURVE/BOOL cyclic 使用原生语义。仅控制点快照不足以重建贝塞尔手柄或 NURBS 权重。
+- CURVES 的 OutputShape.kind 为 15，points 为控制点数，edges 为样条数，faces 为自定义结点总数，无自定义结点时为零，余项为零。依次为 float3 位置、样条数加一的 i32 偏移、每条一个 i32 原生样条类型及声明列。偏移从零严格递增至点数。空结果仍写一个零。基础布局支持 Poly、Catmull Rom。POINT/FLOAT radius 非负，CURVE/BOOL cyclic 使用原生语义。仅控制点快照不足以重建贝塞尔手柄或 NURBS 权重。
 - INSTANCES 的 kind 为 16，points 为实例数，余项为零。依次为所有实例的列主序 float4x4 有限仿射矩阵、i32 引用索引及 INSTANCE 列。保留 id 时显式声明 INT 并按实例关系传递。输出必须用 from 指定宿主输入。若为 INSTANCES 则索引指向该输入的引用表，否则只有索引 0 表示该输入的原生几何集合。宿主校验并持有引用，Worker 不能创建任意数据块引用。需要展开时显式连接 Realize Instances。
-- 输入拓扑平面类型 21 至 24 依次为 CurveStarts、CurveTypes、ReferenceIndices、InstanceTransforms。曲线域为 19，实例域为 20。接收方按类型和域识别。Grid 暂无可校验的稀疏块布局、变换和所有权协议，不能作为已支持的可变输出。
+- 输入拓扑平面类型 21 至 24 依次为 CurveStarts、CurveTypes、ReferenceIndices、InstanceTransforms。曲线域为 19，实例域为 20。接收方按类型和域识别。自定义结点域 KnotData 为 21，和拓扑平面类型是独立字段。
+
+### 原生曲线、稀疏体积与引用
+
+按需检查下列 FEATURES。几何树使用原有 Wire 1，不把原生对象地址交给 Worker。
+
+**curve_controls_v1** 在 CURVES 上按 attributes 声明。混合样条中 POINT 列覆盖全部控制点，CURVE 列覆盖全部样条。写出 Bézier 时须同时声明 POINT/VECTOR 的 handle_left、handle_right 和 POINT/INT 的 handle_type_left、handle_type_right。位置为绝对坐标，左右模式分别使用原生枚举 0 至 3。移动控制点时，插件负责同步移动相应手柄。可选 POINT/FLOAT 的 radius、tilt，POINT/VECTOR 的 custom_normal，CURVE/BOOL 的 cyclic 和 CURVE/INT 的 resolution、normal_mode。
+
+写出 NURBS 须声明 POINT/FLOAT 的 nurbs_weight 和 CURVE/INT 的 nurbs_order、knots_mode。模式 0 至 3 由 Blender 生成结点。模式 4 另需声明 `{"name":"nurbs_knots","domain":"KNOT","type":"FLOAT"}`，按样条顺序只拼接自定义结点，每条为控制点数加阶数，周期延伸由宿主计算。宿主在发布前检查列、偏移、原生求值条件、结点有效区间与派生缓存预算。仅适用几何曲线，不包含二维参数曲面。
+
+**sparse_grid_values_v1** 用原生 GRID 传递活动值。输入不设 default 或 attributes。每个输入按顺序提供端口同名的 Positions 和名为 value 的值列，两者均为 PointData。一行代表一个活动体素或一个活动瓦片，坐标与 Grid to Points 一致，瓦片使用最小索引位置。值为 Scalar、Vec3、Int32 或 Boolean，整数按位传输。输出用 from 指定源，返回 NewPoints、原行数、原顺序的原始 XYZ 位和修改后的值。宿主保留源树、变换、非活动值、背景与元数据，校验后写入独立候选。编辑模式保持拓扑。需要改变拓扑可选择下述创建模式。MaskGrid 不等同于 BoolGrid。
+
+**create_grid_v1** 在几何树内直接创建稀疏 Grid 或带一个具名 Grid 的 Volume。输入可只含参数，无需源体积。以下每一行都是单独的输出声明。
+
+```json
+{"id":"fog","name":"Fog","type":"NodeSocketFloat","structure":"GRID","grid_name":"density","voxel_size":0.05}
+```
+
+```json
+{"id":"smoke","name":"Smoke","type":"NodeSocketGeometry","structure":"VOLUME","grid_name":"density","grid_type":"FLOAT","voxel_size":0.05}
+```
+
+GRID 使用原生 Float、Vector、Int 或 Bool 插槽。VOLUME 使用 Geometry 插槽，grid_type 为 FLOAT、VECTOR、INT 或 BOOL。创建时不指定 from 或 mute。grid_name 遵守端口标识符规则，最长 40 字节。voxel_size 为包声明的统一体素边长，范围 0.000015 至 100000，宿主还会验证变换行列式。零背景、原点为零，每个索引乘边长得到物体空间位置。当前不提供任意仿射变换、任意背景或单次多栅格输出。可用原生 Store Named Grid 组合多个栅格。
+
+先返回 OutputShape(NewPoints, n, 0, 0, 0, 0)。随后写 n 个 float3 整数索引，再写 n 个对应值。每轴绝对值上限 16777215。允许空结果、负索引及显式活动零值，拒绝重复索引、分数、非有限数和非法布尔值。Int 和 Bool 分别使用 i32 与 0/1 的四字节表示。宿主按实际涉及的稀疏树分支估算内存，校验并创建独立候选。只有成功才发布。此布局中的位置是索引，区别于编辑模式的物体空间采样位置。
+
+**native_references_v1** 在固定布局中声明 NodeSocketBundle 或 NodeSocketClosure 的 SINGLE，省略 private_type、version 和 default。宿主持有实际数据。Worker 收到 Int32，0 表示空值，否则是从 1 开始的输入端口序号，包含其他类型输入。输出仅可返回 0 或本次存在的同类输入编号。编号不可跨请求保存。用原生 Combine / Separate Bundle 组装或拆分成员，用 Evaluate Closure 调用闭包。Worker 不能读取闭包环境或直接调用求值器。带 private_type 和 version 的 Bundle 仍按同包票据规则校验，不能与公开引用互接。
 
 ### 1.21 可选端口与可变结果
 
@@ -212,7 +252,7 @@ Private 平面只传一个 Ticket，依次为四个小端 uint64，分别是生�
 | color | CompositorNodeTree | Image 颜色 Dynamic、Factor 浮点 Single、可选 X/Y 像素浮点 Single | Image 颜色 Dynamic，保持输入实际形状 |
 | layers | CompositorNodeTree | Image 和 Overlay 颜色、Mask 和 Value 浮点、Vector 三维向量、Depth 浮点，六路均为 Dynamic。Factor 为浮点 Single | Image 颜色 Dynamic，仅六路全为单值时输出单值 |
 
-宿主决定有效链接和隐式类型转换。Field 由宿主按域求值。传输中的连续列不是 Blender List。当前模板不接受任意数组、Grid、自定义 socket 或用户指定的结构覆盖。不得把 1×1 纹理降为单值，或把浮点数组误解为多通道图像。
+宿主决定有效链接和隐式类型转换。Field 由宿主按域求值。传输中的连续列不是 Blender List。当前模板不接受任意数组、未声明的 Grid、自定义 socket 或用户指定的结构覆盖。不得把 1×1 纹理降为单值，或把浮点数组误解为多通道图像。
 
 ## 显示文字与翻译
 

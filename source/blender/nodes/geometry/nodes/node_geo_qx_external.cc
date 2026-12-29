@@ -24,6 +24,7 @@
 #include "DNA_text_types.h"
 #include "GEO_mesh_split_edges.hh"
 #include "NOD_geometry_nodes_bundle.hh"
+#include "NOD_geometry_nodes_closure.hh"
 #include "NOD_qx.hh"
 #include "NOD_menu_value.hh"
 #include "QX_wire.hh"
@@ -32,6 +33,7 @@
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 #include "node_geometry_util.hh"
+#include "qx_grid.hh"
 
 namespace blender::nodes::node_geo_qx_external_cc {
 
@@ -274,6 +276,143 @@ static bke::AttrDomain attribute_domain(const uint32_t domain)
   return bke::AttrDomain::Point;
 }
 
+/* Public control attributes use the regular column layout. Narrow Blender enums
+ * only after checking the complete signed wire value, never by truncation. */
+struct CurveControl {
+  const char *name;
+  uint32_t domain, type;
+  int byte_max = 0;
+};
+
+static const CurveControl *curve_control(const qx::AttributeColumn &col)
+{
+  using namespace qx_wire;
+  static constexpr CurveControl controls[] = {
+      {"radius", PointData, Scalar},
+      {"tilt", PointData, Scalar},
+      {"handle_left", PointData, Vec3},
+      {"handle_right", PointData, Vec3},
+      {"handle_type_left", PointData, Int32, BEZIER_HANDLE_ALIGN},
+      {"handle_type_right", PointData, Int32, BEZIER_HANDLE_ALIGN},
+      {"nurbs_weight", PointData, Scalar},
+      {"custom_normal", PointData, Vec3},
+      {"cyclic", CurveData, Boolean},
+      {"resolution", CurveData, Int32},
+      {"normal_mode", CurveData, Int32, NORMAL_MODE_FREE},
+      {"nurbs_order", CurveData, Int32, INT8_MAX},
+      {"knots_mode", CurveData, Int32, NURBS_KNOT_MODE_CUSTOM},
+  };
+  for (const CurveControl &control : controls) {
+    if (col.name == control.name && col.domain == control.domain && col.type == control.type) {
+      return &control;
+    }
+  }
+  return nullptr;
+}
+
+/* Knot vectors are not point attributes. Blender stores n + order values per
+ * custom spline, including cyclic splines, and computes the cyclic tail itself.
+ * Validate all slices and derived cache sizes before invoking native evaluation. */
+template<typename Cancelled>
+static std::string finish_curves(bke::CurvesGeometry &curves,
+                                 const Span<float> knots,
+                                 const uint64_t budget,
+                                 const Cancelled &cancelled)
+{
+  namespace nurbs = bke::curves::nurbs;
+  const auto attrs = curves.attributes();
+  if ((curves.has_curve_with_type(CURVE_TYPE_BEZIER) &&
+       !(attrs.contains("handle_left") && attrs.contains("handle_right") &&
+         attrs.contains("handle_type_left") && attrs.contains("handle_type_right"))) ||
+      (curves.has_curve_with_type(CURVE_TYPE_NURBS) &&
+       !(attrs.contains("nurbs_order") && attrs.contains("knots_mode") &&
+         attrs.contains("nurbs_weight"))))
+  {
+    return "UNSUPPORTED_CURVE_TYPE";
+  }
+  const auto by_curve = curves.points_by_curve();
+  const auto types = curves.curve_types();
+  const auto orders = curves.nurbs_orders();
+  const auto modes = curves.nurbs_knots_modes();
+  const auto cyclic = curves.cyclic();
+  const auto resolution = curves.resolution();
+  int64_t start = 0;
+  uint64_t evaluated = 0, cache_bytes = 0;
+  for (const int i : curves.curves_range()) {
+    if (i % 16384 == 0 && cancelled()) {
+      return "CANCELLED";
+    }
+    const int n = by_curve[i].size();
+    const int res = resolution[i];
+    if (res < 1) {
+      return "BAD_CURVE_RESOLUTION";
+    }
+    /* At most one span per point, plus the open endpoint. Vector handles
+     * and repeated knots may reduce this conservative upper bound. */
+    const uint64_t samples = types[i] == CURVE_TYPE_POLY ? uint64_t(n) : uint64_t(n) * res + 1;
+    if (samples >= qx_wire::max_points - evaluated) {
+      return "CURVE_EVALUATION_BUDGET";
+    }
+    evaluated += samples;
+    cache_bytes += samples * sizeof(float3);
+    if (types[i] == CURVE_TYPE_NURBS) {
+      const int8_t order = orders[i];
+      const KnotsMode mode = KnotsMode(modes[i]);
+      if (!nurbs::check_valid_eval_params(n, order, cyclic[i], mode, res)) {
+        return "BAD_NURBS_PARAMETERS";
+      }
+      /* Automatic knots use unit float increments. Beyond 2^24 distinct
+       * knots these may collapse and disagree with the native span count. */
+      if (mode != NURBS_KNOT_MODE_CUSTOM && int64_t(n) + 2 * order > (1 << 24)) {
+        return "CURVE_EVALUATION_BUDGET";
+      }
+      /* BasisCache indexes the weight array with signed int products. */
+      if (samples * order >= qx_wire::max_points) {
+        return "CURVE_EVALUATION_BUDGET";
+      }
+      cache_bytes += samples * (sizeof(int) + order * sizeof(float));
+      if (mode == NURBS_KNOT_MODE_CUSTOM) {
+        const int64_t size = int64_t(n) + order;
+        if (size > knots.size() - start) {
+          return "BAD_NURBS_KNOT_COUNT";
+        }
+        const Span<float> k = knots.slice(start, size);
+        start += size;
+        for (const int j : k.index_range()) {
+          if (j % 16384 == 0 && cancelled()) {
+            return "CANCELLED";
+          }
+          if (!std::isfinite(k[j]) || (j && k[j] < k[j - 1])) {
+            return "BAD_NURBS_KNOTS";
+          }
+        }
+        const float end = cyclic[i] ? k.last() : k[n];
+        const float period = end - k[order - 1];
+        const float last = cyclic[i] ? k[2 * order - 2] + period : k.last();
+        if (!(period > 0) || !std::isfinite(last - k.first())) {
+          return "BAD_NURBS_KNOTS";
+        }
+      }
+    }
+    if (cache_bytes > budget) {
+      return "CURVE_EVALUATION_BUDGET";
+    }
+  }
+  if (start != knots.size()) {
+    return "BAD_NURBS_KNOT_COUNT";
+  }
+  curves.tag_topology_changed();
+  if (!knots.is_empty()) {
+    curves.nurbs_custom_knots_update_size();
+    MutableSpan<float> dst = curves.nurbs_custom_knots_for_write();
+    if (dst.size() != knots.size()) {
+      return "BAD_NURBS_KNOT_COUNT";
+    }
+    dst.copy_from(knots);
+  }
+  return {};
+}
+
 /* Only reference table indices cross the process boundary. Copy the references
  * actually used, keeping object and collection identity and native ownership. */
 template<typename Cancelled>
@@ -332,6 +471,7 @@ static std::string execute_component(GeoNodeExecParams &params,
   qx::Plan plan(effect);
   const auto &ports = effect.ports;
   std::vector<GeometrySet> inputs(ports.size());
+  std::vector<std::unique_ptr<GridSnapshot>> grids(ports.size());
   std::vector<float3> constants(ports.size());
   std::vector<std::unique_ptr<char[]>> strings(ports.size());
   const int zero = 0;
@@ -363,6 +503,17 @@ static std::string execute_component(GeoNodeExecParams &params,
   for (size_t i = 0; i + 1 < ports.size(); i++) {
     const qx::Port &p = ports[i];
     const UString id(p.id);
+    if (p.grid) {
+      grids[i] = std::make_unique<GridSnapshot>();
+      const bool output_source = ports.back().grid && ports.back().source != "-" &&
+                                 ports.back().source_index == i;
+      if (auto error = grids[i]->prepare(params, p, output_source, plan, append, scratch);
+          !error.empty())
+      {
+        return error;
+      }
+      continue;
+    }
     if (!p.component) {
       void *data = &constants[i];
       if (p.type == Utf8) {
@@ -482,6 +633,14 @@ static std::string execute_component(GeoNodeExecParams &params,
       }
     }
     for (const auto &col : p.columns) {
+      if (col.domain == KnotData) {
+        const Span<float> knots = curves_id ? curves_id->geometry.wrap().nurbs_custom_knots() :
+                                              Span<float>();
+        if (!append(col.name, Scalar, KnotData, 4, knots.size(), knots.data())) {
+          return "BAD_CURVE_LAYOUT";
+        }
+        continue;
+      }
       const auto domain = attribute_domain(col.domain);
       const int count = attributes[i] ? attributes[i]->domain_size(domain) : 0;
       const int stride = col.type == Vec3 ? 12 : 4;
@@ -507,6 +666,13 @@ static std::string execute_component(GeoNodeExecParams &params,
   qx::Reservation lease;
   if (!plan.reserve(package, lease, false, scratch)) {
     return "BUDGET_EXCEEDED";
+  }
+  for (const auto &grid : grids) {
+    if (grid) {
+      if (auto error = grid->pack(plan); !error.empty()) {
+        return error;
+      }
+    }
   }
   std::vector<std::unique_ptr<float[]>> packed;
   /* Check large attribute and topology passes without polling on every element. */
@@ -538,21 +704,46 @@ static std::string execute_component(GeoNodeExecParams &params,
     const auto &col = *read.column;
     const auto domain = attribute_domain(col.domain);
     const auto meta = attrs.lookup_meta_data(col.name);
-    if (!meta && ports[read.socket].component == NewCurves) {
+    const CurveControl *control = ports[read.socket].component == NewCurves ?
+                                      curve_control(col) :
+                                      nullptr;
+    if (!meta && control) {
       /* These built-ins can be absent from storage. Their defaults are defined
        * by Blender, not by the external worker or a column name convention. */
-      if (col.name == "cyclic" && col.type == Boolean && col.domain == CurveData) {
-        const VArray<bool> values = curves_id->geometry.wrap().cyclic();
-        for (int j = 0; j < int(plane.count); j++) {
-          const int value = values[j];
+      const bke::CurvesGeometry &curves = curves_id->geometry.wrap();
+      if (col.name == "radius") {
+        curves.radius().materialize({data.get(), int64_t(plane.count)});
+      }
+      else if (col.name == "nurbs_weight") {
+        std::fill_n(data.get(), plane.count, 1.0f);
+      }
+      else if (col.name == "resolution" || col.name == "nurbs_order") {
+        const int value = col.name == "resolution" ? curves.resolution()[0] :
+                                                     curves.nurbs_orders()[0];
+        for (uint64_t j = 0; j < plane.count; j++) {
           memcpy(data.get() + j, &value, 4);
         }
-        continue;
       }
-      if (col.name == "radius" && col.type == Scalar && col.domain == PointData) {
-        curves_id->geometry.wrap().radius().materialize({data.get(), int64_t(plane.count)});
-        continue;
+      else {
+        if ((col.name == "handle_left" || col.name == "handle_right") &&
+            curves.has_curve_with_type(CURVE_TYPE_BEZIER))
+        {
+          return "MISSING_ATTRIBUTE " + col.name;
+        }
+        if (col.name == "custom_normal") {
+          /* Free mode with no stored custom normals falls back to Z up. Do not
+           * change that into an explicit array of zero vectors on round-trip. */
+          const auto normal_mode = curves.normal_mode();
+          for (const int j : curves.curves_range()) {
+            if (normal_mode[j] == NORMAL_MODE_FREE) {
+              return "MISSING_ATTRIBUTE " + col.name;
+            }
+          }
+        }
+        /* Unused handles and normals in a mixed layout have no control data. */
+        std::fill_n(data.get(), plane.count * plane.stride / 4, 0.0f);
       }
+      continue;
     }
     if (!meta || meta->domain != domain) {
       return "MISSING_ATTRIBUTE " + col.name;
@@ -569,7 +760,7 @@ static std::string execute_component(GeoNodeExecParams &params,
         if (j % check_interval == 0 && G.is_break) {
           return false;
         }
-        if constexpr (std::is_same_v<T, bool>) {
+        if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, int8_t>) {
           const int value = reader.varray[j];
           memcpy(data.get() + j, &value, 4);
         }
@@ -580,7 +771,8 @@ static std::string execute_component(GeoNodeExecParams &params,
       }
       return true;
     };
-    const bool ok = col.type == Scalar ? read_values.operator()<float>() :
+    const bool ok = control && control->byte_max ? read_values.operator()<int8_t>() :
+                    col.type == Scalar ? read_values.operator()<float>() :
                     col.type == Vec3   ? read_values.operator()<float3>() :
                     col.type == Int32  ? read_values.operator()<int>() :
                                          read_values.operator()<bool>();
@@ -610,6 +802,19 @@ static std::string execute_component(GeoNodeExecParams &params,
       }
       return true;
     };
+    if (ports.back().grid) {
+      if (ports.back().source == "-") {
+        grids.back() = std::make_unique<GridSnapshot>();
+        return grids.back()->create(ports.back(), s, data, package, lease, candidate, cancelled);
+      }
+      const size_t index = ports.back().source_index;
+      if (index >= grids.size() || !grids[index] || plan.columns.size() != 1 ||
+          ports[index].columns[0].type != plan.columns[0].type)
+      {
+        return "BAD_GRID_SOURCE";
+      }
+      return grids[index]->validate(s, data, cancelled);
+    }
     if (s.kind == NewInstances) {
       if (!finite(data, size_t(s.points) * 16)) {
         return cancelled() ? "CANCELLED" : "NON_FINITE_INSTANCE_TRANSFORM";
@@ -645,9 +850,12 @@ static std::string execute_component(GeoNodeExecParams &params,
         if (offsets[j + 1] <= offsets[j] || offsets[j + 1] > int(s.points)) {
           return "BAD_CURVE_OFFSETS";
         }
-        /* Bezier and NURBS need additional handle and knot data. Never silently
-         * coerce these to a different spline or manufacture missing controls. */
-        if (!ELEM(types[j], CURVE_TYPE_POLY, CURVE_TYPE_CATMULL_ROM)) {
+        if (!ELEM(types[j],
+                  CURVE_TYPE_POLY,
+                  CURVE_TYPE_CATMULL_ROM,
+                  CURVE_TYPE_BEZIER,
+                  CURVE_TYPE_NURBS))
+        {
           return "UNSUPPORTED_CURVE_TYPE";
         }
       }
@@ -742,18 +950,22 @@ static std::string execute_component(GeoNodeExecParams &params,
       return s.kind == NewMesh ? candidate.get_mesh_for_write()->attributes_for_write() :
                                  candidate.get_pointcloud_for_write()->attributes_for_write();
     }();
+    Span<float> knots;
     for (const auto &col : plan.columns) {
       if (cancelled()) {
         return "CANCELLED";
       }
+      if (col.domain == KnotData) {
+        knots = {data, int64_t(s.faces)};
+        data += s.faces;
+        continue;
+      }
       /* A forbidden attribute is a schema error, even on an empty domain. */
-      const bool curve_radius = s.kind == NewCurves && col.name == "radius" &&
-                                col.domain == PointData && col.type == Scalar;
-      const bool curve_cyclic = s.kind == NewCurves && col.name == "cyclic" &&
-                                col.domain == CurveData && col.type == Boolean;
-      if (!bke::allow_procedural_attribute_access(col.name) || col.name == "custom_normal" ||
+      const CurveControl *control = s.kind == NewCurves ? curve_control(col) : nullptr;
+      if (!bke::allow_procedural_attribute_access(col.name) ||
+          (col.name == "custom_normal" && !control) ||
           (attrs.is_builtin(col.name) && col.name != "id" && col.name != "velocity" &&
-           !curve_radius && !curve_cyclic))
+           !control))
       {
         return "PROTECTED_ATTRIBUTE";
       }
@@ -767,23 +979,26 @@ static std::string execute_component(GeoNodeExecParams &params,
         if (!writer)
           return false;
         bool valid = writer.domain == domain && writer.span.size() == n;
-        if constexpr (std::is_same_v<T, bool>) {
+        if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, int8_t>) {
+          const int max_value = std::is_same_v<T, bool> ? 1 : control->byte_max;
           for (int j = 0; valid && j < n; j++) {
             if (j % check_interval == 0 && cancelled()) {
               valid = false;
               break;
             }
-            uint32_t value;
+            int value;
             memcpy(&value, data + j, 4);
-            valid = value <= 1;
-            writer.span[j] = value == 1;
+            valid = value >= 0 && value <= max_value;
+            if (valid) {
+              writer.span[j] = T(value);
+            }
           }
         }
         else {
           if constexpr (!std::is_same_v<T, int>) {
             valid &= finite(data, n * (sizeof(T) / 4));
-            if (curve_radius && valid) {
-              valid = std::all_of(data, data + n, [](float radius) { return radius >= 0; });
+            if (control && (col.name == "radius" || col.name == "nurbs_weight") && valid) {
+              valid = std::all_of(data, data + n, [](float value) { return value >= 0; });
             }
           }
           if (valid)
@@ -792,7 +1007,8 @@ static std::string execute_component(GeoNodeExecParams &params,
         writer.finish();
         return valid;
       };
-      const bool valid = col.type == Scalar ? write.operator()<float>() :
+      const bool valid = control && control->byte_max ? write.operator()<int8_t>() :
+                         col.type == Scalar ? write.operator()<float>() :
                          col.type == Vec3   ? write.operator()<float3>() :
                          col.type == Int32  ? write.operator()<int>() :
                                               write.operator()<bool>();
@@ -800,6 +1016,15 @@ static std::string execute_component(GeoNodeExecParams &params,
         return cancelled() ? "CANCELLED" : "INVALID_ATTRIBUTE " + col.name;
       }
       data += size_t(n) * (col.type == Vec3 ? 3 : 1);
+    }
+    if (s.kind == NewCurves) {
+      if (knots.size() != s.faces) {
+        return "BAD_NURBS_KNOT_COUNT";
+      }
+      return finish_curves(candidate.get_curves_for_write()->geometry.wrap(),
+                           knots,
+                           qx::budget_bytes(package),
+                           cancelled);
     }
     return {};
   };
@@ -814,7 +1039,13 @@ static std::string execute_component(GeoNodeExecParams &params,
   if (!result.warning.empty()) {
     params.error_message_add(NodeWarningType::Warning, result.warning);
   }
-  params.set_output(UString(ports.back().id), std::move(candidate));
+  if (ports.back().grid && !ports.back().grid_volume) {
+    const size_t index = ports.back().source == "-" ? grids.size() - 1 : ports.back().source_index;
+    grids[index]->publish(params, UString(ports.back().id));
+  }
+  else {
+    params.set_output(UString(ports.back().id), std::move(candidate));
+  }
   return {};
 }
 
@@ -1011,7 +1242,16 @@ static std::string execute_schema(GeoNodeExecParams &params,
     }
     plan.inputs[i] = dst;
     const UString id(p.id);
-    if (p.type == Private) {
+    if (p.native_reference) {
+      /* Keep ownership in this native evaluation. A worker can only select a socket,
+       * not dereference, persist or invoke its value. Zero represents null. */
+      const bool present = p.native_reference == SOCK_BUNDLE ?
+                               bool(params.get_input<BundlePtr>(id)) :
+                               bool(params.get_input<ClosurePtr>(id));
+      const int32_t ordinal = present ? int32_t(i + 1) : 0;
+      memcpy(dst, &ordinal, sizeof(ordinal));
+    }
+    else if (p.type == Private) {
       const auto bundle = params.extract_input<BundlePtr>(id);
       if (!bundle || bundle->is_empty()) {
         params.set_default_remaining_outputs();
@@ -1181,6 +1421,23 @@ static std::string execute_schema(GeoNodeExecParams &params,
       mesh->tag_positions_changed();
     }
   }
+  /* Validate every used selection before publishing any output. The input values
+   * are host snapshots, never the worker's copy of the input table. */
+  for (size_t i = 0; i < size; i++) {
+    const auto &p = ports[i];
+    if (!p.native_reference || plan.planes[i].access != 2) {
+      continue;
+    }
+    uint32_t ordinal;
+    memcpy(&ordinal, result.data.get() + plan.planes[i].offset / 4, sizeof(ordinal));
+    if (ordinal && (ordinal > size || ports[ordinal - 1].output ||
+                    ports[ordinal - 1].native_reference != p.native_reference ||
+                    !plan.inputs[ordinal - 1] ||
+                    memcmp(plan.inputs[ordinal - 1], &ordinal, sizeof(ordinal)) != 0))
+    {
+      return "INVALID_NATIVE_REFERENCE";
+    }
+  }
   std::vector<BundlePtr> bundles;
   if (result.resources) {
     scope.retain(result.resources);
@@ -1214,7 +1471,21 @@ static std::string execute_schema(GeoNodeExecParams &params,
     }
     const UString id(p.id);
     const float *value = result.data.get() + plan.planes[i].offset / 4;
-    if (p.type == Private) {
+    if (p.native_reference) {
+      uint32_t ordinal;
+      memcpy(&ordinal, value, sizeof(ordinal));
+      if (ordinal) {
+        params.set_output(id,
+                          params.get_input<bke::SocketValueVariant>(UString(ports[ordinal - 1].id)));
+      }
+      else if (p.native_reference == SOCK_BUNDLE) {
+        params.set_output(id, BundlePtr{});
+      }
+      else {
+        params.set_output(id, ClosurePtr{});
+      }
+    }
+    else if (p.type == Private) {
       params.set_output(id, std::move(bundles[i]));
     }
     else if (p.type == Positions) {
@@ -1262,7 +1533,7 @@ static void execute(GeoNodeExecParams params)
    * consumer's package is missing. No dispatch or failure of sibling branches. */
   if (node.custom2 & 1) {
     for (const bNodeSocket *socket : node.input_sockets()) {
-      if (socket->type == SOCK_BUNDLE &&
+      if (socket->type == SOCK_BUNDLE && socket->is_directly_linked() &&
           !std::ranges::any_of(socket->directly_linked_links(), [](const bNodeLink *link) {
             return (link->flag & NODE_LINK_VALID) && link->is_used();
           }))
@@ -1287,6 +1558,7 @@ static void execute(GeoNodeExecParams params)
     return fail("Render evaluation requires a guarded dependency graph");
   }
   qx::Batch batch{};
+  batch.capture_frame = graph ? DEG_get_ctime(graph) : 0.0;
   batch.protected_output = render || qx::Evaluation::get(graph);
   if (graph && !scope->geometry_owner.expired()) {
     const ComputeContextHash &hash = params.user_data()->compute_context->hash();
@@ -1295,7 +1567,7 @@ static void execute(GeoNodeExecParams params)
     batch.sample.context[1] = hash.v2;
     batch.sample.node = node.identifier;
     batch.sample.scene = DEG_get_input_scene(graph)->id.session_uid;
-    batch.sample.time = DEG_get_ctime(graph);
+    batch.sample.time = float(batch.capture_frame);
     batch.sample.render = render;
   }
   batch.effect = qx::binding(node, "qx_effect");

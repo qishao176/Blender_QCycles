@@ -36,6 +36,7 @@
 
 #ifdef _WIN32
 #  include <windows.h>
+#  include "QX_capture.hh"
 #endif
 
 namespace blender::nodes::qx {
@@ -314,6 +315,18 @@ static std::atomic<uint64_t> generations{0};
 
 /* Evaluation can run off the main thread. Never read UserDef from those threads. */
 static std::atomic<bool> trust_nodes{false};
+static std::atomic<bool> capture_enabled{false};
+
+bool debug_capture()
+{
+  return capture_enabled.load();
+}
+
+void set_debug_capture(const bool enabled)
+{
+  std::lock_guard lock(registry_lock);
+  capture_enabled.store(enabled && trust_nodes.load());
+}
 
 bool trusted()
 {
@@ -329,6 +342,7 @@ void set_trusted(const bool value)
     if (value) {
       return;
     }
+    capture_enabled.store(false);
     retired.swap(registry);
     for (auto &item : retired) {
       item.second->retired = true;
@@ -452,7 +466,43 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     {
       return false;
     }
-    if (surface && !p.output && shape == "EDGE_FIELD" &&
+    if (components && (shape == "GRID" || shape.starts_with("GRID:") ||
+                       shape.starts_with("VOLUME:")))
+    {
+      std::string grid_type = type;
+      if (shape != "GRID") {
+        p.grid_volume = shape.starts_with("VOLUME:");
+        std::istringstream fields(shape.substr(shape.find(':') + 1));
+        fields.imbue(std::locale::classic());
+        if (!p.output || p.source != "-" || p.mute != "-" ||
+            (p.grid_volume && (type != "NodeSocketGeometry" ||
+                               !std::getline(fields, grid_type, ':'))) ||
+            !std::getline(fields, p.grid_name, ':') || p.grid_name.empty() ||
+            p.grid_name.size() > 40 || p.grid_name[0] < 'a' || p.grid_name[0] > 'z' ||
+            p.grid_name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") !=
+                std::string::npos ||
+            !(fields >> p.grid_voxel_size) || !fields.eof() ||
+            !std::isfinite(p.grid_voxel_size) || p.grid_voxel_size < 1.5e-5f ||
+            p.grid_voxel_size > 1e5f)
+        {
+          return false;
+        }
+      }
+      if (grid_type != "NodeSocketFloat" && grid_type != "NodeSocketVector" &&
+          grid_type != "NodeSocketInt" && grid_type != "NodeSocketBool")
+      {
+        return false;
+      }
+      p.grid = true;
+      p.type = Positions;
+      p.component = NewPoints;
+      const uint32_t value_type = grid_type == "NodeSocketFloat" ? Scalar :
+                                  grid_type == "NodeSocketInt" ? Int32 :
+                                  grid_type == "NodeSocketBool" ? Boolean : Vec3;
+      p.columns.push_back({"value", PointData, value_type});
+      shape = "SINGLE";
+    }
+    else if (surface && !p.output && shape == "EDGE_FIELD" &&
         (type == "NodeSocketFloat" || type == "NodeSocketBool"))
     {
       p.type = type == "NodeSocketBool" ? EdgeBoolean : EdgeScalar;
@@ -507,6 +557,18 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
     else if (compositor && type == "NodeSocketColor") {
       p.type = RGBA;
     }
+    else if (components && shape == "SINGLE" &&
+             (type == "NodeSocketBundle" || type == "NodeSocketClosure"))
+    {
+      p.native_reference = type == "NodeSocketBundle" ? SOCK_BUNDLE : SOCK_CLOSURE;
+      p.type = Int32;
+      if (p.output && std::ranges::none_of(ports, [&](const Port &input) {
+            return !input.output && input.native_reference == p.native_reference;
+          }))
+      {
+        return false;
+      }
+    }
     else if (!compositor && type.starts_with("NodeSocketBundle#")) {
       p.private_type = type.substr(sizeof("NodeSocketBundle#") - 1);
       const size_t at = p.private_type.find('@');
@@ -550,7 +612,8 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
           {
             return false;
           }
-          uint32_t d = domain == "CURVE" ? CurveData :
+          uint32_t d = domain == "KNOT" ? KnotData :
+                       domain == "CURVE" ? CurveData :
                        domain == "INSTANCE" ? InstanceData :
                        domain == "POINT"  ? PointData :
                        domain == "EDGE"   ? EdgeData :
@@ -564,7 +627,10 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
                                           0;
           if (!d || !t || (p.component == NewPoints && d != PointData) ||
               (p.component == NewMesh && d > CornerData) ||
-              (p.component == NewCurves && d != PointData && d != CurveData) ||
+              (p.component == NewCurves && d != PointData && d != CurveData &&
+               d != KnotData) ||
+              (d == KnotData && (name != "nurbs_knots" || t != Scalar)) ||
+              (p.component == NewCurves && name == "nurbs_knots" && d != KnotData) ||
               (p.component == NewInstances && (d != InstanceData || (name == "id" && t != Int32)))) {
             return false;
           }
@@ -640,9 +706,13 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
       const auto compatible = [&](const std::string &id) {
         auto it = inputs.find(id);
         return it != inputs.end() && ports[it->second].type == p.type &&
+               ports[it->second].native_reference == p.native_reference &&
+               ports[it->second].grid == p.grid &&
+               (!p.grid || ports[it->second].columns.front().type == p.columns.front().type) &&
                ports[it->second].private_type == p.private_type;
       };
-      const bool needs_source = p.type == Positions && (!p.component || p.component == NewInstances);
+      const bool needs_source = p.type == Positions && (!p.component ||
+          p.component == NewInstances || (p.grid && p.grid_name.empty()));
       if (needs_source ? !compatible(p.source) : p.source != "-") {
         return false;
       }
@@ -660,7 +730,7 @@ static bool parse_schema(const std::string &code, const bool compositor, std::ve
   }
   const bool variable = outputs && ports.back().component;
   for (const Port &p : ports) {
-    if (variable ? ((p.output && &p != &ports.back()) || p.type == Private ||
+    if (variable ? ((p.output && &p != &ports.back()) || p.type == Private || p.native_reference ||
                     (!compositor && (p.varying || (p.type == Positions && !p.component)))) :
                    p.component != 0)
     {
@@ -721,6 +791,9 @@ static bool parse_registered_schema(Effect &effect, Package &package)
       return false;
     }
     const Port &port = effect.ports[index];
+    if (port.native_reference) {
+      return false;
+    }
     if (port.type == Int32) {
       const auto parse_int = [](const std::string &s, int &value) {
         const char *end = s.data() + s.size();
@@ -812,6 +885,16 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
     BaseSocketDeclarationBuilder *socket = nullptr;
     switch (p.type) {
       case Int32: {
+        if (p.native_reference == SOCK_BUNDLE) {
+          socket = p.output ? &b.add_output<decl::Bundle>(name, id).propagate_all() :
+                              &b.add_input<decl::Bundle>(name, id);
+          break;
+        }
+        if (p.native_reference == SOCK_CLOSURE) {
+          socket = p.output ? &b.add_output<decl::Closure>(name, id).propagate_all() :
+                              &b.add_input<decl::Closure>(name, id);
+          break;
+        }
         auto &integer = b.add_input<decl::Int>(name, id).default_value(p.integer);
         if (hints && hints->contains(i)) {
           const SocketUI &ui = hints->at(i);
@@ -872,6 +955,26 @@ bool declare_schema(NodeDeclarationBuilder &b, const bNode *node, const bool com
                             &b.add_input<decl::Bundle>(name, id);
         break;
       case Positions:
+        if (p.grid && !p.grid_volume) {
+          if (p.columns.front().type == Int32) {
+            socket = p.output ? &b.add_output<decl::Int>(name, id) :
+                                &b.add_input<decl::Int>(name, id).hide_value();
+          }
+          else if (p.columns.front().type == Boolean) {
+            socket = p.output ? &b.add_output<decl::Bool>(name, id) :
+                                &b.add_input<decl::Bool>(name, id).hide_value();
+          }
+          else if (p.columns.front().type == Scalar) {
+            socket = p.output ? &b.add_output<decl::Float>(name, id) :
+                                &b.add_input<decl::Float>(name, id).hide_value();
+          }
+          else {
+            socket = p.output ? &b.add_output<decl::Vector>(name, id) :
+                                &b.add_input<decl::Vector>(name, id).hide_value();
+          }
+          socket->structure_type(StructureType::Grid);
+          break;
+        }
         socket = p.output && p.component ? &b.add_output<decl::Geometry>(name, id) :
                  p.output ? &b.add_output<decl::Geometry>(name, id).propagate_all_geometry() :
                             &b.add_input<decl::Geometry>(name, id);
@@ -915,7 +1018,11 @@ bool matches(const bNode &node, const Effect &effect)
       continue;
     }
     auto *&s = port.output ? output : input;
-    const auto type = port.type == Private   ? SOCK_BUNDLE :
+    const auto type = port.native_reference ? port.native_reference :
+                      port.type == Private   ? SOCK_BUNDLE :
+                      port.grid && !port.grid_volume ? (port.columns.front().type == Scalar ? SOCK_FLOAT :
+                                   port.columns.front().type == Int32 ? SOCK_INT :
+                                   port.columns.front().type == Boolean ? SOCK_BOOLEAN : SOCK_VECTOR) :
                       port.type == Positions ? SOCK_GEOMETRY :
                       port.type == Int32 ? SOCK_INT :
                       port.type == MenuIndex ? SOCK_MENU :
@@ -1174,6 +1281,11 @@ Status status(const std::string &key)
   }
   return {};
 }
+uint64_t budget_bytes(const Module &module)
+{
+  return module->budget;
+}
+
 void host_error(const Module &module, const std::string &effect, const char *reason)
 {
   std::lock_guard lock(module->diagnostics);
@@ -1217,7 +1329,22 @@ Module lookup(const std::string &key,
 bool valid_private_link(const bNodeLink &link)
 {
   const auto endpoint = [](const bNode &node, const bNodeSocket &socket) {
-    return socket.type == SOCK_BUNDLE && node.is_type("GeometryNodeQXExternal"_ustr);
+    if (socket.type != SOCK_BUNDLE || !node.is_type("GeometryNodeQXExternal"_ustr)) {
+      return false;
+    }
+    /* Only a matching registered public socket can opt out of the ticket check. */
+    const Effect *effect = nullptr;
+    bool program;
+    const auto module = lookup(
+        binding(node, "qx_package"), binding(node, "qx_effect"), program, false, &effect);
+    if (module && matches(node, *effect)) {
+      for (const Port &port : effect->ports) {
+        if (port.id == socket.identifier && port.native_reference == SOCK_BUNDLE) {
+          return false;
+        }
+      }
+    }
+    return true;
   };
   const bool from = endpoint(*link.fromnode, *link.fromsock);
   const bool to = endpoint(*link.tonode, *link.tosock);
@@ -1672,6 +1799,11 @@ static bool admit(const Module &module, const uint64_t bytes, Reservation *lease
   return true;
 }
 
+bool reserve_scratch(const Module &module, Reservation &lease, const uint64_t bytes)
+{
+  return bytes <= UINT64_MAX - lease.bytes && admit(module, lease.bytes + bytes, &lease);
+}
+
 Plan::Plan(const Effect &effect) : planes(effect.layout)
 {
   if (!effect.ports.empty() && effect.ports.back().component) {
@@ -1701,6 +1833,7 @@ bool Plan::add(uint32_t shape, uint64_t count, bool needed)
     return true;
   }
   private_output |= plane.type == Private && plane.access == 2;
+  native_output |= plane.type == Int32 && plane.access == 2;
   plane.count = count;
   uint64_t &size = plane.access == 2 ? output_bytes : input_bytes;
   plane.offset = size;
@@ -1824,6 +1957,112 @@ static bool copy_finite(float *dst, const float *src, const size_t count)
 
 enum class DeviceRetry { None, CPU, NoGPU };
 
+/* Borrow the live request until attempt() returns. No input copy, file or hashing on
+ * successful requests. A private ticket or preview session needs a prior process. */
+struct FailureCapture {
+  const Task *task = nullptr;
+  const void *input = nullptr;
+  uint64_t input_bytes = 0, output_bytes = 0;
+  const void *candidate = nullptr;
+
+  bool save(const Batch &b,
+            const std::string &error,
+            const OutputShape &shape,
+            int timeout_ms) const
+  {
+    if (!task || !debug_capture() || !task->header.generation || task->release_event ||
+        task->session || (b.plan && b.plan->private_epoch))
+    {
+      return true;
+    }
+    /* Avoid unbounded accumulation on repeated redraws. Never overwrite a previous dump. */
+    static std::atomic<uint64_t> captured_bytes{0};
+    static std::atomic<uint32_t> serial{0};
+    if (input_bytes > qx_capture::limit || output_bytes > qx_capture::limit) {
+      return false;
+    }
+    wchar_t dir[1024]{}, path[1152]{};
+    DWORD len = GetEnvironmentVariableW(L"QCYCLES_NODE_CAPTURE_DIR", dir, 1024);
+    if (!len) {
+      len = GetTempPathW(1024, dir);
+      if (!len || len >= 980 || wcscat_s(dir, L"QCycles Node Captures")) {
+        return false;
+      }
+    }
+    if (len >= 1024 || dir[1] != ':' || (dir[2] != L'\\' && dir[2] != L'/')) {
+      return false;
+    }
+    wchar_t root[] = {dir[0], L':', L'\\', 0};
+    if (GetDriveTypeW(root) != DRIVE_FIXED ||
+        (!CreateDirectoryW(dir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS))
+    {
+      return false;
+    }
+    ULARGE_INTEGER free{};
+    if (!GetDiskFreeSpaceExW(dir, &free, nullptr, nullptr) ||
+        free.QuadPart < input_bytes + (512ull << 20))
+    {
+      return false;
+    }
+    const uint64_t bytes = input_bytes + sizeof(Task) + sizeof(qx_capture::Record);
+    const uint32_t n = ++serial;
+    if (n > 128 || captured_bytes.fetch_add(bytes) + bytes > (2ull << 30)) {
+      return false;
+    }
+    FILETIME stamp;
+    GetSystemTimeAsFileTime(&stamp);
+    if (swprintf_s(path, L"%ls\\qx-%08x%08x-%lu-%u.qxcapture", dir,
+                   unsigned(stamp.dwHighDateTime), unsigned(stamp.dwLowDateTime),
+                   GetCurrentProcessId(), n) < 0)
+    {
+      return false;
+    }
+    std::unique_ptr<Task> request(new (std::nothrow) Task(*task));
+    if (!request) {
+      return false;
+    }
+    request->input = request->output = request->release_event = 0;
+    if (request->header.opcode == FillOutput) {
+      request->header.opcode = DescribeOutput;
+      request->count = b.count;
+    }
+    qx_capture::Record record{};
+    record.magic = qx_capture::signature;
+    record.input_bytes = input_bytes;
+    record.output_bytes = output_bytes;
+    record.input_digest = qx_capture::fingerprint(input, input_bytes);
+    record.frame = b.capture_frame;
+    record.timeout_ms = uint32_t(timeout_ms);
+    if (task->header.opcode == FillOutput) {
+      record.shape = shape;
+    }
+    if (candidate) {
+      record.has_candidate = 1;
+      record.digest = qx_capture::fingerprint(candidate, output_bytes);
+    }
+    memcpy(record.error, error.data(), std::min(error.size(), sizeof(record.error) - 1));
+    Handle file;
+    file.reset(CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.h == INVALID_HANDLE_VALUE) {
+      file.h = nullptr;
+      return false;
+    }
+    auto write = [&](const void *src, DWORD count) {
+      DWORD written;
+      return WriteFile(file.h, src, count, &written, nullptr) && written == count;
+    };
+    if (!write(&record, sizeof(record)) || !write(request.get(), sizeof(Task)) ||
+        !write(input, DWORD(input_bytes)))
+    {
+      file.reset();
+      DeleteFileW(path);
+      return false;
+    }
+    fprintf(stderr, "QCycles debug capture: %ls\n", path);
+    return true;
+  }
+};
+
 /* Caller owns the package lane. A failed attempt retires its process and both mappings
  * before the next one may start. Only an explicit error from the GPU batch is retryable. */
 static std::string attempt(const Module &p,
@@ -1836,8 +2075,12 @@ static std::string attempt(const Module &p,
                            const std::string &fallback,
                            DeviceRetry &retry)
 {
+  FailureCapture capture;
   auto fail = [&](std::string reason) {
     p->child.reset();
+    if (retry == DeviceRetry::None && !capture.save(b, reason, out.shape, p->timeout)) {
+      fprintf(stderr, "QCycles debug capture skipped (path, storage or session limit)\n");
+    }
     {
       std::lock_guard lock(registry_lock);
       if (b.preview.session && b.preview.session == p->preview.session) {
@@ -2169,6 +2412,9 @@ static std::string attempt(const Module &p,
   memcpy(task.source, b.source.data(), b.source.size());
   memcpy(task.effect, b.effect.c_str(), b.effect.size() + 1);
   memcpy(task.offset, b.offset, sizeof(task.offset));
+  if (debug_capture()) {
+    capture = {&task, input.data, input_bytes, bytes};
+  }
   std::string err = exchange_task(p, b, task, reply, epoch, end);
   if (err.empty() && variable) {
     if (reply.offset || reply.bytes != sizeof(OutputShape) || reply.count != 1 ||
@@ -2198,7 +2444,10 @@ static std::string attempt(const Module &p,
     else {
       if (*std::max_element(n, n + 4) >= max_points ||
           ((variable == NewPoints || variable == NewInstances) && (n[1] || n[2] || n[3])) ||
-          (variable == NewCurves && (n[2] || n[3] || n[1] > n[0] || (!n[1] && n[0]))) ||
+          (variable == NewCurves &&
+           (n[3] || n[1] > n[0] || (!n[1] && n[0]) ||
+            (n[2] && std::none_of(b.plan->columns.begin(), b.plan->columns.end(),
+                                 [](const AttributeColumn &col) { return col.domain == KnotData; })))) ||
           (variable == NewMesh && ((n[1] && n[0] < 2) ||
            (n[2] && (n[0] < 3 || n[1] < 3 || n[3] < 3 * n[2])) || (!n[2] && n[3]))))
       {
@@ -2213,7 +2462,10 @@ static std::string attempt(const Module &p,
         bytes = 68 * n[0];
       }
       for (const AttributeColumn &col : b.plan->columns) {
-        bytes += n[col.domain == CurveData ? 1 : col.domain == InstanceData ? 0 : col.domain - PointData] * (col.type == Vec3 ? 12 : 4);
+        const uint32_t index = col.domain == KnotData ? 2 :
+                               col.domain == CurveData ? 1 :
+                               col.domain == InstanceData ? 0 : col.domain - PointData;
+        bytes += n[index] * (col.type == Vec3 ? 12 : 4);
       }
     }
     if (bytes > p->budget || !admit(p, lease.bytes + 6 * bytes + guard_size, &lease)) {
@@ -2248,6 +2500,7 @@ static std::string attempt(const Module &p,
       out.warning = description;
     }
     reply = {};
+    capture.output_bytes = bytes;
     err = exchange_task(p, b, task, reply, epoch, end);
   }
   if (!err.empty()) {
@@ -2291,7 +2544,7 @@ static std::string attempt(const Module &p,
      * by the native geometry operation, before creating any output. */
     memcpy(out.data.get(), output.data, bytes);
   }
-  else if (out.resources) {
+  else if (out.resources || (b.plan && b.plan->native_output)) {
     uint64_t total = 0;
     for (size_t i = 0; i < b.plan->planes.size(); i++) {
       const auto &plane = b.plan->planes[i];
@@ -2300,6 +2553,12 @@ static std::string attempt(const Module &p,
       }
       const auto *src = static_cast<const float *>(output.data) + plane.offset / 4;
       auto *dst = out.data.get() + plane.offset / 4;
+      if (plane.type == Int32) {
+        /* Ordinals are checked against the host's input table before publication.
+         * Their bit patterns are not floating-point samples. */
+        memcpy(dst, src, plane.count * plane.stride);
+        continue;
+      }
       if (plane.type != Private) {
         finite &= copy_finite(dst, src, plane.count * plane.stride / 4);
         continue;
@@ -2318,11 +2577,13 @@ static std::string attempt(const Module &p,
       memcpy(dst, &ticket, sizeof(ticket));
     }
     /* Package lane serializes additions. Retiring evaluations only subtract. */
-    if (p->live_bytes.load() > p->worker_memory - total) {
-      return fail("RESOURCE_BUDGET_EXCEEDED");
+    if (out.resources) {
+      if (p->live_bytes.load() > p->worker_memory - total) {
+        return fail("RESOURCE_BUDGET_EXCEEDED");
+      }
+      p->live_bytes.fetch_add(total);
+      out.resources->bytes = total;
     }
-    p->live_bytes.fetch_add(total);
-    out.resources->bytes = total;
   }
   else {
     finite = copy_finite(out.data.get(), static_cast<const float *>(output.data), bytes / 4);
@@ -2343,6 +2604,7 @@ static std::string attempt(const Module &p,
   }
   out.epoch = epoch;
   if (variable && variable != CanvasRGBA) {
+    capture.candidate = out.data.get();
     if (const std::string reason = b.validate_geometry(out.shape, out.data.get()); !reason.empty()) {
       return fail(reason);
     }

@@ -30,6 +30,9 @@ struct AttributeColumn {
 struct Port {
   std::vector<AttributeColumn> columns;
   uint32_t component = 0;
+  bool grid = false, grid_volume = false;
+  float grid_voxel_size = 0;
+  std::string grid_name;
   int integer = 0;
   std::string text;
   std::vector<std::pair<int, std::string>> menu;
@@ -37,6 +40,8 @@ struct Port {
   static bool copy_text(void *dst, const std::string &value);
 
   std::string id, name, source, mute, private_type;
+  /* Public references stay in Blender. Only an input ordinal reaches the worker. */
+  int native_reference = 0;
   uint32_t type = 0;
   std::string sample_from, offset_port;
   double offset = 0;
@@ -74,6 +79,9 @@ struct Package;
 using Module = std::shared_ptr<Package>;
 bool trusted();
 void set_trusted(bool value);
+/* Only for this process, opt-in after enabling trust. Never serialized. */
+bool debug_capture();
+void set_debug_capture(bool enabled);
 bool install(std::string key,
              std::string executable,
              std::string dependency,
@@ -85,6 +93,7 @@ bool install(std::string key,
 void remove(const std::string &key);
 void cancel(const std::string &key);
 Status status(const std::string &key);
+uint64_t budget_bytes(const Module &module);
 void host_error(const Module &module, const std::string &effect, const char *reason);
 std::string binding(const bNode &node, const char *key);
 Module lookup(const std::string &key,
@@ -120,12 +129,14 @@ struct Reservation {
   void release();
   ~Reservation();
 };
+bool reserve_scratch(const Module &module, Reservation &lease, uint64_t bytes);
 struct Plan {
   std::vector<qx_wire::SocketPlane> planes;
   std::vector<const float *> inputs;
   uint64_t input_bytes = 0, output_bytes = 0;
   uint64_t private_epoch = 0;
   bool private_output = false;
+  bool native_output = false;
   uint32_t variable = 0;
   std::vector<AttributeColumn> columns;
   explicit Plan(const Effect &effect);
@@ -154,6 +165,7 @@ struct GeometrySample {
 };
 struct Batch {
   /* Host-only, valid until the synchronous request returns. */
+  double capture_frame = 0.0;
   bool protected_output = false;
   std::function<bool()> is_canceled;
   /* Synchronous host validation on the private snapshot, before releasing the package lane.

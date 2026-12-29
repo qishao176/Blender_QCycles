@@ -21,9 +21,12 @@ KEY = 'qx_variable_test@0.1.0'
 CASES = dict(re.findall(r'^QX_CASE\((\w+), "([^"]+)"\)$', (SRC / 'faults.inc').read_text('utf8'), re.M))
 assert next(iter(CASES)) == 'Good'
 EFFECTS = ('mesh', 'points', 'read', 'point_read', 'step', 'point_move',
+           'grid_int', 'grid_bool', 'grid_float', 'grid_vector', 'mixed_controls', 'copy_controls', 'route_refs', 'private_refs',
            'write_curves', 'read_curves', 'write_instances', 'remap_instances')
+EFFECTS += tuple(f'{prefix}_{kind}' for prefix in ('create', 'volume')
+                 for kind in ('float', 'vector', 'int', 'bool'))
 SUITES = ('valid', 'invalid', 'inputs', 'transaction', 'stress', 'lifecycle',
-          'native_io', 'components', 'packed')
+          'native_io', 'controls', 'grids', 'references', 'components', 'packed')
 MANIFEST = """schema_version = "1.0.0"
 id = "qx_variable_test"
 version = "0.1.0"
@@ -72,6 +75,9 @@ def descriptor():
                 socket['from'] = 'source'
         return socket
 
+    def reference(name, kind='Bundle', **options):
+        return dict(id=name, name=name.title(), type='NodeSocket' + kind, structure='SINGLE', **options)
+
     nodes = []
     for effect in EFFECTS:
         inputs = [geom('source', effect == 'point_read', effect in ('read', 'point_read')),
@@ -88,6 +94,37 @@ def descriptor():
         if effect in ('write_curves', 'write_instances'):
             inputs = [geom('source', True, False), scalar('fault', 'Int', 0)]
             outputs = [native('result', 'CURVES' if effect == 'write_curves' else 'INSTANCES')]
+        if effect == 'route_refs':
+            inputs = [reference('a'), reference('b'), reference('fn', 'Closure'), scalar('pick', 'Int', 0)]
+            outputs = [reference('chosen', mute='a'), reference('call', 'Closure')]
+        if effect == 'private_refs':
+            inputs = [reference('resource', private_type='opaque', version=1)]
+            outputs = [reference('result', private_type='opaque', version=1)]
+        if effect.startswith(('create_', 'volume_')):
+            prefix, kind = effect.split('_')
+            inputs = [scalar('count', 'Int', 3), scalar('fault', 'Int', 0)]
+            out = dict(id='result', name='Result', grid_name='density', voxel_size=0.5)
+            if prefix == 'volume':
+                out.update(type='NodeSocketGeometry', structure='VOLUME', grid_type=kind.upper())
+            else:
+                out.update(type='NodeSocket' + kind.title(), structure='GRID')
+            outputs = [out]
+        if effect.startswith('grid_'):
+            typ = 'NodeSocket' + effect[5:].title()
+            inputs = [dict(id='source', name='Source', type=typ, structure='GRID'),
+                      scalar('gain', 'Float', 2.0)]
+            outputs = [dict(id='result', name='Result', type=typ, structure='GRID', **{'from': 'source'})]
+        if effect in ('mixed_controls', 'copy_controls'):
+            cols = [dict(name=k, domain=d, type=t) for d, t, names in (
+                ('POINT', 'VECTOR', ('handle_left', 'handle_right')),
+                ('POINT', 'INT', ('handle_type_left', 'handle_type_right')),
+                ('POINT', 'FLOAT', ('nurbs_weight', 'radius', 'tilt')),
+                ('CURVE', 'INT', ('nurbs_order', 'knots_mode', 'resolution')),
+                ('CURVE', 'BOOL', ('cyclic',)), ('KNOT', 'FLOAT', ('nurbs_knots',)))
+                for k in names]
+            outputs = [dict(native('result', 'CURVES'), attributes=cols)]
+            inputs = ([dict(native('source', 'CURVES'), attributes=cols)] if effect == 'copy_controls'
+                      else [geom('source', True, False), scalar('fault', 'Int', 0)])
         if effect == 'read_curves':
             inputs = [native('source', 'CURVES')]
             outputs = [geom('result', True, False)]
@@ -106,10 +143,12 @@ def descriptor():
                 timeout_ms=2000, nodes=nodes)
 
 
-def build(folder, vsdevcmd, env):
+def build(folder, vsdevcmd, env, *, replay=False):
     cmd = ['cl', '/nologo', '/std:c++17', '/utf-8', '/O2', '/MT', '/EHsc', '/W3',
            '/I' + str(ROOT / 'tools/qcycles_nodes'), '/I' + str(ROOT / 'source/blender/nodes'),
            str(SRC / 'worker.cc'), '/Fe:worker.exe']
+    if replay:
+        cmd[-2:] = [str(ROOT / 'tools/qcycles_nodes/replay/replay.cc'), '/Fe:qx_replay.exe']
     if vsdevcmd:
         # Batch files live in the disposable build directory, including all object files.
         batch = folder / 'build.cmd'
@@ -118,6 +157,8 @@ def build(folder, vsdevcmd, env):
         env['QX_TEST_VSDEV'] = str(vsdevcmd.resolve(strict=True))
         cmd = ['cmd.exe', '/d', '/c', 'build.cmd']
     subprocess.run(cmd, cwd=folder, env=env, check=True, timeout=120)
+    if replay:
+        return
     archive = folder / 'qx_variable_test.zip'
     with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED) as z:
         z.writestr('blender_manifest.toml', MANIFEST)
@@ -132,7 +173,7 @@ def launch():
     parser.add_argument('blender', type=Path)
     parser.add_argument('workdir', type=Path)
     parser.add_argument('--vsdevcmd', type=Path, help='VsDevCmd.bat, optional if x64 cl.exe is on PATH')
-    parser.add_argument('--suite', choices=(*SUITES, 'all'), default='all')
+    parser.add_argument('--suite', choices=(*SUITES, 'all', 'capture'), default='all')
     parser.add_argument('--example', type=Path, help='Save the components example in a new directory')
     args = parser.parse_args()
     blender = args.blender.resolve(strict=True)
@@ -152,13 +193,20 @@ def launch():
         for name in ('QCYCLES_NODE_DEPS', 'BLENDER_USER_EXTENSIONS_REPOS'):
             env.pop(name, None)
         archive = build(wd, args.vsdevcmd, env)
+        if args.suite == 'capture':
+            build(wd, args.vsdevcmd, env, replay=True)
+            env['QCYCLES_NODE_CAPTURE_DIR'] = str(wd / 'capture')
         if args.example:
             env['QX_TEST_EXAMPLE'] = str(args.example)
         else:
             env.pop('QX_TEST_EXAMPLE', None)
-        subprocess.run([blender, '-b', '--factory-startup', '--offline-mode', '--disable-autoexec',
+        try:
+            subprocess.run([blender, '-b', '--factory-startup', '--offline-mode', '--disable-autoexec',
                         '-t', '2', '--python-exit-code', '2', '-P', Path(__file__).resolve(),
                         '--', args.suite, archive], cwd=wd, env=env, check=True, timeout=180)
+        finally:
+            for crash in wd.glob('*.crash.txt'):
+                print(crash.read_text('utf8', errors='replace')[:3500], flush=True)
 
 
 if '--' not in sys.argv:
@@ -278,6 +326,24 @@ def check_original(mesh):
 
 
 def valid():
+    # A mode switch changes the panel without removing links, socket identity or values.
+    ob, node, _ = geometry()
+    node.inputs[1].default_value = 7
+    original = [(s.identifier, s.as_pointer()) for s in (*node.inputs, *node.outputs)]
+    api.refresh_panel(node, inputs={'enabled'}, outputs=set())
+    assert node.inputs[0].is_linked and not node.inputs[0].hide
+    assert node.outputs[0].is_linked and not node.outputs[0].hide
+    assert node.inputs[1].hide and not node.inputs[3].hide
+    try:
+        api.refresh_panel(node, inputs={'count'}, outputs={'unknown'})
+    except ValueError:
+        assert node.inputs[1].hide
+    else:
+        raise AssertionError('unknown panel socket accepted')
+    api.refresh_panel(node, inputs={s.identifier for s in node.inputs})
+    assert original == [(s.identifier, s.as_pointer()) for s in (*node.inputs, *node.outputs)]
+    assert not node.inputs[1].hide and node.inputs[1].default_value == 7
+    remove(ob)
     for effect in ('mesh', 'points'):
         for reader in (False, True):
             ob, node, second = geometry(effect, reader=reader)
@@ -585,6 +651,198 @@ def stress():
         remove(ob)
 
 
+def capture():
+    """Opt-in, separate from the default suites so automated runs never enable capture."""
+    folder = Path(os.environ['QCYCLES_NODE_CAPTURE_DIR'])
+    assert folder == Path.cwd() / 'capture'
+    runner = Path.cwd() / 'qx_replay.exe'
+    worker = Path.cwd() / 'worker.exe'
+    prefs = ctx.preferences.extensions
+    assert not prefs.use_node_debug_capture
+    ob, node, _ = geometry()
+    scene.frame_set(5, subframe=.25)
+
+    def fault(name):
+        node.inputs[2].default_value = list(CASES).index(name)
+        evaluated(ob)
+        assert CASES[name] in api.status(KEY)['message'], api.status(KEY)
+
+    def files():
+        return set(folder.glob('*.qxcapture'))
+
+    fault('DescribeOom')
+    assert not files()
+    prefs.use_node_debug_capture = True
+    try:
+        fault('Good')
+        assert not files()
+        for case in ('DescribeOom', 'FillExit', 'FillGuard', 'EdgeOutside'):
+            previous = files()
+            fault(case)
+            new, = files() - previous
+            info = subprocess.check_output([runner, new], text=True, timeout=10)
+            assert 'effect=mesh frame=5.25 ' in info and 'error=' + CASES[case] in info, info
+            check = subprocess.run([runner, new, worker], capture_output=True, text=True, timeout=10)
+            if case == 'EdgeOutside':
+                assert check.returncode == 3 and 'replay=SAME_CANDIDATE' in check.stdout, check
+            else:
+                assert check.returncode == 0 and 'replay=' + CASES[case] in check.stdout, check
+            damaged = folder / 'truncated.bin'
+            damaged.write_bytes(new.read_bytes()[:-1])
+            assert subprocess.run([runner, damaged], capture_output=True, timeout=10).returncode == 2
+            fault('Good')
+            assert files() == previous | {new}
+    finally:
+        prefs.use_node_debug_capture = False
+    previous = files()
+    fault('FillOom')
+    assert files() == previous
+    remove(ob)
+
+
+def references():
+    """Route complete host-owned bundles and closures, then evaluate them on the native graph."""
+    global scene
+    assert 'native_references_v1' in api.FEATURES
+    ob, old, _ = geometry()
+    tree = ob.modifiers[0].node_group
+    tree.nodes.remove(old)
+    source = next(n for n in tree.nodes if n.type == 'GROUP_INPUT').outputs[0]
+    dest = next(n for n in tree.nodes if n.type == 'GROUP_OUTPUT').inputs[0]
+    new, link = tree.nodes.new, tree.links.new
+    route = api.new(tree, KEY, 'route_refs')
+    route.name = 'Route'
+    assert [s.bl_idname for s in route.outputs] == ['NodeSocketBundle', 'NodeSocketClosure']
+    for i, x in enumerate((3, 7)):
+        combine = new('NodeCombineBundle')
+        combine.bundle_items.new('FLOAT', 'Value')
+        combine.inputs['Value'].default_value = x
+        link(combine.outputs['Bundle'], route.inputs[i])
+    separate = new('NodeSeparateBundle')
+    separate.bundle_items.new('FLOAT', 'Value')
+    link(route.outputs[0], separate.inputs['Bundle'])
+    begin, end = new('NodeClosureInput'), new('NodeClosureOutput')
+    assert begin.pair_with_output(end)
+    evaluate = new('NodeEvaluateClosure')
+    for node in (end, evaluate):
+        node.input_items.new('FLOAT', 'X')
+        node.output_items.new('FLOAT', 'Y')
+    mul = new('ShaderNodeMath')
+    mul.operation = 'MULTIPLY'
+    link(begin.outputs['X'], mul.inputs[0])
+    mul.inputs[1].default_value = 2
+    link(mul.outputs[0], end.inputs['Y'])
+    link(end.outputs['Closure'], route.inputs[2])
+    link(route.outputs[1], evaluate.inputs['Closure'])
+    link(separate.outputs['Value'], evaluate.inputs['X'])
+    xyz = new('ShaderNodeCombineXYZ')
+    link(evaluate.outputs['Y'], xyz.inputs[0])
+    transform = new('GeometryNodeTransform')
+    link(xyz.outputs[0], transform.inputs['Translation'])
+    link(source, transform.inputs['Geometry'])
+    link(transform.outputs['Geometry'], dest)
+
+    def check(pick, expected):
+        route.inputs[3].default_value = pick
+        result = evaluated(ob)
+        status = api.status(KEY)
+        if expected is None:
+            assert 'INVALID_NATIVE_REFERENCE' in status['message'], status
+            assert result.vertices[0].co.x == -17
+        else:
+            assert status['message'].endswith(' OK'), status
+            assert result.vertices[0].co.x == expected, (result.vertices[0].co.x, expected, status)
+
+    check(0, -11)
+    assert all(l.is_valid for l in tree.links)
+    check(1, -3)
+    for fault in (3, 4, 5, 6, 99, -1):
+        check(fault, None)
+        check(0, -11)
+    private = api.new(tree, KEY, 'private_refs')
+    other = api.new(tree, KEY, 'private_refs')
+    good = link(private.outputs[0], other.inputs[0])
+    evaluated(ob)
+    assert good.is_valid
+    tree.nodes.remove(other)
+    bad = link(route.outputs[0], private.inputs[0])
+    evaluated(ob)
+    assert not bad.is_valid
+    tree.links.remove(bad)
+    requests = api.status(KEY)['requests']
+    bad = link(private.outputs[0], route.inputs[1])
+    evaluated(ob)
+    assert not bad.is_valid
+    assert api.status(KEY)['requests'] == requests
+    tree.nodes.remove(private)
+    check(1, -17)  # Absent input maps to a null reference.
+    check(2, None)  # The ordinal of a null input cannot be forged.
+    check(0, -11)
+    path = str(Path.cwd() / 'native_refs.blend')
+    name = ob.name
+    assert bpy.ops.wm.save_as_mainfile(filepath=path) == {'FINISHED'}
+    assert bpy.ops.wm.open_mainfile(filepath=path, use_scripts=False, load_ui=False) == {'FINISHED'}
+    scene = bpy.context.scene
+    ob = scene.objects[name]
+    route = ob.modifiers[0].node_group.nodes['Route']
+    check(0, -11)
+    route.inputs[0].links[0].from_node.inputs['Value'].default_value = 11
+    check(0, 5)
+    remove(ob)
+
+
+def grids():
+    import runpy
+    runpy.run_path(str(SRC / 'grid_test.py'))['test'](api, KEY, geometry, evaluated, bpy)
+
+
+def controls():
+    import runpy
+    geo = runpy.run_path(str(SRC / 'native_components.py'))['geometry']
+    ob, old, _ = geometry()
+    tree = ob.modifiers[0].node_group
+    tree.nodes.remove(old)
+    source = next(n for n in tree.nodes if n.type == 'GROUP_INPUT').outputs[0]
+    dest = next(n for n in tree.nodes if n.type == 'GROUP_OUTPUT').inputs[0]
+    make = api.new(tree, KEY, 'mixed_controls')
+    copy = api.new(tree, KEY, 'copy_controls')
+    link = tree.links.new
+    link(source, make.inputs[0])
+    link(make.outputs[0], copy.inputs[0])
+    link(copy.outputs[0], dest)
+    result = geo(ob)
+    assert result.curves and api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+    attrs = result.curves.attributes
+    for name, expected in {'curve_type': (2, 3), 'nurbs_order': (3, 3), 'knots_mode': (0, 4),
+                           'resolution': (8, 12), 'cyclic': (True, False),
+                           'nurbs_weight': (1, 1, 1, 1, 2, 1),
+                           'handle_type_left': (0, 1, 2, 0, 0, 0)}.items():
+        assert tuple(c.value for c in attrs[name].data) == expected, name
+    assert attrs['handle_left'].data[0].vector.x == -17.25
+    assert attrs['handle_right'].data[0].vector.x == -16.75
+    # Force evaluation of the custom basis and handles by a native consumer.
+    sample = tree.nodes.new('GeometryNodeCurveToPoints')
+    sample.mode = 'EVALUATED'
+    link(copy.outputs[0], sample.inputs[0])
+    link(sample.outputs[0], dest)
+    result = geo(ob)
+    points = result.pointcloud
+    assert points and len(points.points) > 12, api.status(KEY)
+    assert any(abs(p.co.y - 2) < .001 and abs(p.co.x + 16.75) < .001 for p in points.points)
+    # Rational quadratic midpoint with weights (1, 2, 1).
+    assert any(abs(p.co.y - 10/3) < .001 and abs(p.co.x + 15.75) < .001 for p in points.points)
+    link(make.outputs[0], dest)
+    for fault in range(1, 7):
+        make.inputs[1].default_value = fault
+        check_original(evaluated(ob))
+        status = api.status(KEY)
+        assert not status['pid'] and ' OK' not in status['message'], (fault, status)
+        print('PASS rejected', fault, status['message'])
+        make.inputs[1].default_value = 0
+        assert geo(ob).curves and api.status(KEY)['message'].endswith(' OK'), api.status(KEY)
+    remove(ob)
+
+
 def native_io():
     """Round-trip native components through fresh worker results, without POINTS adapters."""
     global scene
@@ -858,7 +1116,7 @@ def packed():
               'worker requests 0, offline', offline, flush=True)
 
 
-for name in SUITES:
+for name in (('capture',) if suite == 'capture' else SUITES):
     if suite in ('all', name):
         print('RUN', name, flush=True)
         globals()[name]()

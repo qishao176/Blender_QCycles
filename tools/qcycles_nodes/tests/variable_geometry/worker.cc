@@ -46,6 +46,8 @@ struct Input {
   }
 };
 
+#include "grid_worker.inc"
+
 /* Tiny deterministic round trip. Read back the actual native result in a second node. */
 static void native_describe(Input &in, Pending &saved)
 {
@@ -57,7 +59,50 @@ static void native_describe(Input &in, Pending &saved)
   auto &v = saved.native;
   auto integer = [&](size_t index, int value) { memcpy(&v.at(index), &value, 4); };
   if (n > 32) throw InvalidProgram;
-  if (points) {
+  if (strncmp(task.effect, "create_", 7) == 0 || strncmp(task.effect, "volume_", 7) == 0 ||
+      same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
+      same(task.effect, "grid_float") || same(task.effect, "grid_vector")) {
+    grid_describe(in, saved);
+  }
+  else if (same(task.effect, "mixed_controls")) {
+    const float *pos = in.get<float>("source", Positions, PointData, 3, 3);
+    const int fault = *in.get<int>("fault", Int32, Single, 1, 1);
+    saved.shape = {NewCurves, 6, 2, 6, 0, 0};
+    v.insert(v.end(), pos, pos+9);
+    v.insert(v.end(), {-17,2,0, -16,4,0, -15,2,0});
+    auto ints = [&](std::initializer_list<int> list) {
+      for (int i : list) { v.push_back(0); integer(v.size()-1, i); }
+    };
+    ints({0,3,6,2,3});
+    for (float delta : {-.25f, .25f}) {
+      for (int i=0; i<18; i++) {
+        const float value = v[i] + (i%3 ? 0 : delta);
+        v.push_back(value);
+      }
+    }
+    ints({fault == 1 ? 4 : 0,1,2,0,0,0, 0,1,2,0,0,0});
+    v.insert(v.end(), {1,1,1,1,2,1, 1,1,1,1,1,1, 0,0,.25f,0,0,0});
+    ints({3,fault == 2 ? 1 : 3, 0,4, 8,fault == 3 ? -1 : 12, 1,0});
+    v.insert(v.end(), {0,0,0,1,1,1});
+    if (fault == 4) v.back() = -1;
+    if (fault == 5) { v.pop_back(); saved.shape.faces--; }
+    if (fault == 6) v[23] = std::numeric_limits<float>::infinity();
+  }
+  else if (same(task.effect, "copy_controls")) {
+    if (task.column != 15 || n != 6) throw InvalidProgram;
+    saved.shape = {NewCurves, 6, 2, 6, 0, 0};
+    for (; in.index < task.column; in.index++) {
+      const auto &p = in.table[in.index];
+      if (p.count > 8 || p.stride > 12 || !valid_range(p.offset,p.count,p.stride,in.capacity))
+        throw InvalidProgram;
+      const auto *ptr = reinterpret_cast<const float *>(reinterpret_cast<const char *>(in.table)+p.offset);
+      if (in.index == 14 && (p.shape != KnotData || p.count != 6 || ptr[2] != 0 || ptr[3] != 1))
+        throw InvalidProgram;
+      v.insert(v.end(), ptr, ptr+p.count*p.stride/4);
+    }
+    for (int i=0; i<18; i+=3) v[i] += .25f;
+  }
+  else if (points) {
     if (n != 6 && n != 0) throw InvalidProgram;
     const int m = n ? 2 : 0;
     const float *pos = in.get<float>("source", Positions, PointData, 3, n);
@@ -146,7 +191,11 @@ static uint32_t describe(const Task &task, Reply &r, Pending &saved)
     return MappingFailed;
   auto *table = static_cast<const SocketPlane *>(in.data);
   Input input{task, table, mem.RegionSize};
-  if (same(task.effect, "write_curves") || same(task.effect, "read_curves") ||
+  if (strncmp(task.effect, "create_", 7) == 0 || strncmp(task.effect, "volume_", 7) == 0 ||
+      same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
+      same(task.effect, "grid_float") || same(task.effect, "grid_vector") ||
+      same(task.effect, "mixed_controls") || same(task.effect, "copy_controls") ||
+      same(task.effect, "write_curves") || same(task.effect, "read_curves") ||
       same(task.effect, "write_instances") || same(task.effect, "remap_instances")) {
     native_describe(input, saved);
     r.stride = sizeof(OutputShape);
@@ -277,7 +326,11 @@ static uint32_t describe(const Task &task, Reply &r, Pending &saved)
 static uint32_t fill(const Task &task, Reply &r, const Pending &saved)
 {
   const auto &s = saved.shape;
-  if (same(task.effect, "write_curves") || same(task.effect, "read_curves") ||
+  if (strncmp(task.effect, "create_", 7) == 0 || strncmp(task.effect, "volume_", 7) == 0 ||
+      same(task.effect, "grid_int") || same(task.effect, "grid_bool") ||
+      same(task.effect, "grid_float") || same(task.effect, "grid_vector") ||
+      same(task.effect, "mixed_controls") || same(task.effect, "copy_controls") ||
+      same(task.effect, "write_curves") || same(task.effect, "read_curves") ||
       same(task.effect, "write_instances") || same(task.effect, "remap_instances")) {
     const size_t size = saved.native.size()*4;
     Section out(task.output);
@@ -403,8 +456,57 @@ static uint32_t fill(const Task &task, Reply &r, const Pending &saved)
   return Ok;
 }
 
+static uint32_t route_references(const Task &task, Reply &r)
+{
+  Section in(task.input), out(task.output);
+  const char *ids[] = {"a", "b", "fn", "pick", "chosen", "call"};
+  SocketPlane p[6];
+  if (task.column != 6 || task.count != 1 || !in.map(FILE_MAP_READ, sizeof(p) + 16)) {
+    return InvalidProgram;
+  }
+  memcpy(p, in.data, sizeof(p));
+  uint64_t used = 0;
+  for (int i = 0; i < 6; i++) {
+    if (!same(p[i].id, ids[i]) || p[i].type != Int32 || p[i].stride != 4 || p[i].shape != Single) {
+      return InvalidProgram;
+    }
+    if (i < 4) {
+      if (p[i].access != 1 || p[i].count != 1 || p[i].offset != sizeof(p) + i * 4) {
+        return InvalidProgram;
+      }
+    }
+    else if (p[i].access) {
+      if (p[i].access != 2 || p[i].count != 1 || p[i].offset != used) return InvalidProgram;
+      used += 4;
+    }
+  }
+  if (!used || !out.map(FILE_MAP_WRITE, used)) return MappingFailed;
+  int32_t values[4];
+  memcpy(values, static_cast<const char *>(in.data) + sizeof(p), sizeof(values));
+  for (int i = 0; i < 3; i++) {
+    if (values[i] != 0 && values[i] != i + 1) return InvalidProgram;
+  }
+  const int32_t pick = values[3];
+  /* Faults include a closure returned to a bundle socket and a forged output ordinal. */
+  const int32_t chosen = pick == 0 ? values[0] : pick == 1 ? values[1] : pick;
+  for (int i = 4; i < 6; i++) {
+    if (!p[i].access) continue;
+    const int32_t result = i == 4 ? chosen : values[2];
+    memcpy(static_cast<char *>(out.data) + p[i].offset, &result, 4);
+  }
+  r.bytes = used;
+  r.count = used / 4;
+  r.stride = 4;
+  r.format = SocketPlanes;
+  r.access = 2;
+  return Ok;
+}
+
 static uint32_t run(const Task &task, Reply &r)
 {
+  if (task.header.opcode == SocketBatch && same(task.effect, "route_refs")) {
+    return route_references(task, r);
+  }
   static Pending saved{};
   if (task.header.opcode == DescribeOutput) return describe(task, r, saved);
   if (task.header.opcode != FillOutput) return InvalidProgram;

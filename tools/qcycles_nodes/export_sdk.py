@@ -44,6 +44,7 @@ scripts/startup/bl_ui/node_add_menu_compositor.py
 scripts/startup/bl_ui/space_node.py
 scripts/startup/bl_ui/space_userpref.py
 source/blender/blenkernel/BKE_callbacks.hh
+source/blender/blenkernel/intern/curves_utils.cc
 source/blender/blenkernel/intern/node_tree_update.cc
 source/blender/blenkernel/intern/text.cc
 source/blender/blenlib/BLI_memory_cache.hh
@@ -72,11 +73,13 @@ source/blender/nodes/NOD_compositor_curve.hh
 source/blender/nodes/NOD_compositor_gizmos.hh
 source/blender/nodes/NOD_qx.hh
 source/blender/nodes/QX_wire.hh
+source/blender/nodes/QX_capture.hh
 source/blender/nodes/composite/CMakeLists.txt
 source/blender/nodes/composite/nodes/node_composite_qx_curve_position.cc
 source/blender/nodes/composite/nodes/node_composite_qx_external.cc
 source/blender/nodes/geometry/CMakeLists.txt
 source/blender/nodes/geometry/nodes/node_geo_qx_external.cc
+source/blender/nodes/geometry/nodes/qx_grid.hh
 source/blender/nodes/intern/compositor_gizmos.cc
 source/blender/nodes/intern/geometry_nodes_lazy_function.cc
 source/blender/nodes/intern/qx_worker.cc
@@ -89,6 +92,10 @@ tools/qcycles_nodes/example_worker.hh
 tools/qcycles_nodes/tests/typed_inputs/verify.py
 tools/qcycles_nodes/tests/typed_inputs/worker.cc
 tools/qcycles_nodes/tests/variable_geometry/README.md
+tools/qcycles_nodes/replay/replay.cc
+tools/qcycles_nodes/replay/README.md
+tools/qcycles_nodes/tests/variable_geometry/grid_test.py
+tools/qcycles_nodes/tests/variable_geometry/grid_worker.inc
 tools/qcycles_nodes/tests/variable_geometry/native_components.py
 tools/qcycles_nodes/tests/variable_geometry/faults.inc
 tools/qcycles_nodes/tests/variable_geometry/run.py
