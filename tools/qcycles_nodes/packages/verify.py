@@ -11,7 +11,12 @@ import zipfile
 
 root = Path(__file__).resolve().parent
 if '--' not in sys.argv:
-    blender = Path(sys.argv[1]).resolve(strict=True)
+    import argparse
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('blender', type=Path)
+    cli.add_argument('--deps', type=Path, help='Explicit dependency directory for IPC registration')
+    args = cli.parse_args()
+    blender = args.blender.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="qx_packages_") as tmp:
         wd = Path(tmp)
         env = dict(os.environ, BLENDER_USER_RESOURCES=tmp, TMP=tmp, TEMP=tmp, TMPDIR=tmp,
@@ -20,6 +25,8 @@ if '--' not in sys.argv:
             env["BLENDER_USER_" + name] = str(wd / name.lower())
         for name in ("QCYCLES_NODE_DEPS", "BLENDER_USER_EXTENSIONS_REPOS"):
             env.pop(name, None)
+        if args.deps:
+            env['QCYCLES_NODE_DEPS'] = str(args.deps.resolve(strict=True))
         subprocess.run([blender, "-b", "--factory-startup", "--offline-mode", "--disable-autoexec",
                         "-t", "4", "--python-exit-code", "2", "-P", Path(__file__).resolve(),
                         "--", "check"], cwd=wd, env=env, check=True, timeout=240)
@@ -71,10 +78,18 @@ checksums = {name: digest for digest, name in (line.split("  ", 1)
 for path in (root / "win64").glob("*"):
     if path.suffix in {".zip", ".blend"}:
         assert hashlib.sha256(path.read_bytes()).hexdigest() == checksums["win64/" + path.name]
+skipped = set()
+assert {'win64/' + p.name for p in (root/'win64').iterdir() if p.suffix in {'.blend', '.zip'}} == set(checksums)
 for file in sorted((root / 'win64').glob("qx_*.zip")):
     with zipfile.ZipFile(file) as z:
         assert z.testzip() is None
         spec = json.loads(z.read("nodes.json"))
+        if spec["id"] in {"qx_ipc", "qx_quad_remesh", "qx_sph", "qx_surface", "qx_xpbd"}:
+            assert "assets.blend" in z.namelist()
+    if spec["id"] == "qx_ipc" and not os.getenv("QCYCLES_NODE_DEPS"):
+        print("SKIP IPC registration and example. Pass --deps to test with pyuipc.")
+        skipped.add(file.with_suffix(".blend"))
+        continue
     key = spec["id"] + "@" + spec["version"]
     assert bpy.ops.extensions.package_install_files(filepath=str(file), repo=repo.module,
                                                   enable_on_install=True) == {'FINISHED'}
@@ -95,11 +110,23 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
         total += 1
     for tree in trees.values():
         bpy.data.node_groups.remove(tree)
-    if spec["id"] == "qx_sph":
-        for effect in ("step", "replay"):
+    if spec["id"] in {"qx_ipc", "qx_quad_remesh", "qx_sph", "qx_surface", "qx_xpbd"}:
+        lib = Path(repo.directory) / spec["id"] / "assets.blend"
+        with bpy.data.libraries.load(str(lib), assets_only=True) as (data, selected):
+            assert data.node_groups
+            selected.node_groups = list(data.node_groups)
+        for asset in selected.node_groups:
+            assert asset and asset.library is None and asset.type == 'GEOMETRY'
+            bpy.data.node_groups.remove(asset)
+        print("PASS append", spec["id"], len(selected.node_groups), flush=True)
+        for effect in api._menu_groups.get(key, {}):
             outer = bpy.data.node_groups.new("Menu test", "GeometryNodeTree")
             group = api._new_from_menu(outer, key, effect, bpy.context.scene)
-            assert group.type == 'GROUP' and any(n.get("qx_effect") == effect for n in group.node_tree.nodes)
+            assert group.type == 'GROUP' and group.node_tree
+            if effect != "flow":
+                assert any(n.get("qx_effect") == effect for n in group.node_tree.nodes)
+            else:
+                assert any(n.type == "SIMULATION_OUTPUT" for n in group.node_tree.nodes)
             inner = group.node_tree
             bpy.data.node_groups.remove(outer)
             bpy.data.node_groups.remove(inner)
@@ -109,7 +136,8 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
 assert curves == {"qx_motion_shapes": 5, "qx_ofx_library": 13}, curves
 print("PASS curve defaults, menu and independent New", curves, flush=True)
 assert count and total
-assert set(examples) == set((root / "win64").glob("qx_*.blend"))
+assert set(examples) | skipped == set((root / "win64").glob("qx_*.blend"))
+examples[root / "win64/OFX Canvas.blend"] = examples[root / "win64/qx_ofx_library.blend"]
 for title in ("Orbit", "Phase", "Pulse", "Kinetic"):
     examples[root / f"win64/Motion-{title}.blend"] = examples[root / "win64/qx_motion_shapes.blend"]
 for path, key in examples.items():

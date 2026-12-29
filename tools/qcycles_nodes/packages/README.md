@@ -1,13 +1,17 @@
 # QCycles 外部节点包 · Windows x64
 
-适用于带 [External Node SDK 1.20](../../../doc/qcycles_external_node_sdk_contract.md) 的 QCycles 5.3.1。每项只保留一个当前版本。下载表中的 ZIP，在偏好设置中允许可信节点扩展，再拖入 QCycles 安装并启用。包内有可执行文件，请先核对来源和 [SHA-256](SHA256SUMS.txt)。
+适用于带 [External Node SDK 1.21](../../../doc/qcycles_external_node_sdk_contract.md) 的 QCycles 5.3.1。每项只保留一个当前版本。下载表中的 ZIP，在偏好设置的「节点扩展」中手动开启「信任节点扩展」，通过「从磁盘安装」或拖入 QCycles 安装并启用。此开关与自动运行 Python 脚本独立。包内有可执行文件，请先核对来源和 [SHA-256](SHA256SUMS.txt)。
 
 | 安装包 | 版本 | 功能与运行条件 | 源码 |
 | --- | --- | --- | --- |
 | [NeDO+](win64/qx_nedo_plus.zip) · [示例](win64/qx_nedo_plus.blend) | 0.4.1 | 布料、碰撞、风场、抓取、撕裂预览。需要自行准备下述 CUDA 运行环境和权重 | [nedo](src/nedo) |
-| [SPH](win64/qx_sph.zip) · [示例](win64/qx_sph.blend) | 0.1.1 | CPU 粒子流体。几何节点添加菜单中使用单步流体或起始帧回放节点组。需 MSVC、OpenMP 运行库 | [sph](src/sph) |
+| [SPH](win64/qx_sph.zip) · [示例](win64/qx_sph.blend) | 0.2.0 | SPlisHSPlasH，原生模拟区、发射、消亡、力场与碰撞。需 MSVC、OpenMP 运行库 | [sph](src/sph) |
+| [Liquid Surface](win64/qx_surface.zip) · [示例](win64/qx_surface.blend) | 0.1.0 | splashsurf 从点云或顶点生成变拓扑液面和速度、密度列。示例与 SPH 一同使用 | [surface](src/surface) |
+| [XPBD](win64/qx_xpbd.zip) · [示例](win64/qx_xpbd.blend) | 0.1.0 | PositionBasedDynamics 布料和绳索，两组原生模拟资产 | [xpbd](src/xpbd) |
+| [IPC](win64/qx_ipc.zip) · [示例](win64/qx_ipc.blend) | 0.1.0 | 软四面体与固定仿射刚体接触。需独立 CPython 3.10、pyuipc 1.0.1、NVIDIA CUDA 设备 | [ipc](src/ipc) |
+| [Quad Remesh](win64/qx_quad_remesh.zip) · [示例](win64/qx_quad_remesh.blend) | 0.1.0 | 独立 QuadriFlow 进程，重建四边面与输出属性，目标面数为近似值 | [remesh](src/remesh) |
 | [Motion Shapes](win64/qx_motion_shapes.zip) · [示例](win64/qx_motion_shapes.blend) | 0.6.0 | NVIDIA CUDA 加速、矢量操作栈、高级描边、钢笔与逐字动画 | [motion](src/motion) |
-| [OFX Library](win64/qx_ofx_library.zip) · [示例](win64/qx_ofx_library.blend) | 2.0.2 | 适配当前分支的标准版，协议包键 2.0.0。344 个预设条目需匹配的本地 OFX 插件 | [library](src/ofx/library) |
+| [OFX Library](win64/qx_ofx_library.zip) · [示例](win64/qx_ofx_library.blend) | 2.1.0 | 344 个既有入口及 20 个独立画幅入口，协议包键 2.0.0。需匹配的本地 OFX 插件，另有 [Canvas 示例](win64/OFX%20Canvas.blend) | [library](src/ofx/library) |
 | [Spatial Controls](win64/qx_controls.zip) · [示例](win64/qx_controls.blend) | 0.1.0 | 原生动态 Gizmo，按活动物体显示，使用唯一整数点 ID。点选圆环展开移动轴 | [controls](../controls) |
 
 ## 打开示例
@@ -16,8 +20,23 @@
 
 - NeDO+ 示例接有碰撞、风场和原生查看器。选中布料节点，按 N 打开 NeDO+，点击“查看解算结果”，再预热并手动启动时间线。若编辑器缺少物体上下文，取消固定并选中布料物体。查看器可独立取用结果，也可与下游并联，原有连线保留。
 - 时间线和选中节点上方的青绿色线表示 NeDO+ 仍保留的临时预览帧，最多 250 帧。N 面板显示首尾。时间线需开启缓存显示。回退会截断后续记录，停止后清除，不能代替烘焙。
-- SPH 示例从起始帧播放，使用原生模拟区，未预烘焙。新建时在几何节点编辑器按 Shift A，进入“SPH · 流体”，选择“单步流体”或“起始帧回放”。
+- SPH 与 Liquid Surface 使用同一组 36 帧原生打包粒子。前者实例化粒子，后者从点云重建液面。新建时在几何节点编辑器按 Shift A，进入“SPH · 流体”，选择“流体模拟 · 发射与消亡”。单步组和起始帧回放组也可单独使用。
+- XPBD 示例已烘焙 48 帧，IPC 示例已烘焙 14 帧。在保存的时间范围内播放。修改模拟输入前请先另存副本并释放对应烘焙，按顺序播放或重新烘焙后再渲染。保留首帧快门前所需的样本。仅有粒子缓存时，调整区外重建参数可以直接复算。qx_surface.blend 只保存了粒子烘焙，仍需启用 Liquid Surface 并安装 MSVC 运行库。若要交付无需插件的网格序列，在液面下游添加原生 Bake，目标设为 Packed，类型设为 Animation，烘焙并保存副本。更改重建参数后须重烘焙最终网格。
+- 几何包内的 assets.blend 可解压后通过文件菜单追加原生节点组，不会自动修改资产库。模拟区保留历史，几何节点组菜单创建可编辑的本地副本。Liquid Surface 也提供直接添加的无状态裸节点。
 - Spatial Controls 示例选中散布物体，点击树脚圆环展开移动轴。Motion Shapes 示例在不同帧查看曲线形态。OFX 示例用内嵌色卡测试 Grade，仍需路径和版本匹配的 OpenFX-Misc。合成示例可按 F12 渲染。
+
+## IPC 可选依赖
+
+示例查看与重新求解分开验收。已在无插件、无外部运行库的临时配置中复验打包示例的四面体位置、速度和运动模糊出图。启用 IPC 重新求解之前，请从仓库取得 [prepare_runtime.py](src/ipc/prepare_runtime.py)，该脚本没有打进安装 ZIP。由用户在独立的 Windows x64 CPython 3.10 环境中执行下面的准备脚本。它在新目录下从官方 PyPI 取指定版本的预编译包与依赖，记录实际安装清单并探测 CUDA。若 pyuipc/1.0.1 已存在会拒绝覆盖。home.txt 指向本机 Python，不能直接复制到另一台机器。脚本不写全局环境，启动宿主时也要在该进程的环境中提供同一依赖根目录。ZIP 内无 CUDA 库、驱动、Python 或 pyuipc。
+
+~~~powershell
+$env:QCYCLES_NODE_DEPS = Join-Path $HOME "QCyclesDependencies"
+py -3.10 -B src/ipc/prepare_runtime.py $env:QCYCLES_NODE_DEPS
+# 准备成功后，从同一个窗口启动实际的 QCycles
+& "D:\QCycles\blender.exe"
+~~~
+
+[软刚接触边界](src/ipc/README.md) · [364 项 OFX 矩阵](src/ofx/library/tests/matrix.csv) · [OFX 复现与已知差异](src/ofx/library/tests/README.md)
 
 ## 动画与效果
 
@@ -43,7 +62,7 @@
 
 ## 钢笔和新建曲线
 
-Motion Shapes 0.6.0 需要支持 `curve_splines_v1` 的新宿主。OFX Library 2.0.2 需要包含 `curve_defaults_v1` 的宿主。请退出旧版本，启动更新后的 QCycles，再安装新版运动图形 ZIP。安装版本与节点协议标识分别管理，检查记录里的 0.2.0 和 2.0.0 是协议版本。
+Motion Shapes 0.6.0 需要支持 `curve_splines_v1` 的新宿主。OFX Library 2.1.0 需要 `curve_defaults_v1`、`typed_inputs_v1` 和 `image_domain_v1`。本轮沿用原有 Motion Shapes 包和示例。安装版本与节点协议标识分别管理，检查记录里的 0.2.0 和 2.0.0 是协议版本。
 
 - 在合成器添加曲线节点时自动分配独立数据。选取框下的 **＋ 新建** 随时可以按预设重新创建并绑定，旧曲线不会被改写。原生采样曲线引用物体，曲线位置引用 NURBS 数据，运动图形使用二维贝塞尔，OFX 根据当前通道建立折线。共享已有曲线的入口保留共享关系。
 - 在合成器按 **N → 运动图形**。面板第一项随选中状态切换。未选中可编辑的形状时点 **新建钢笔路径**，选中形状后点 **钢笔画布** 编辑已有曲线。草稿中点 **返回钢笔画布** 继续绘制。再次打开会复用已有查看器，保留原输出连线。
@@ -79,13 +98,13 @@ python -B bind_ofx.py local.zip "D:\OFX\Misc.ofx.bundle\Contents\Win64\Misc.ofx"
 
 ## 验证
 
-在此目录运行 `python -B verify.py "D:\QCycles\blender.exe"`。脚本使用独立工厂配置离线安装 [win64](win64) 下的五个节点包，逐个创建并移除节点，检查 SPH 的两个组入口，再打开九个示例核对节点包标识。请只用可信的本地构建和发布文件。见[安装记录](verification.txt)。检查包含 18 个外部曲线条目的默认值、菜单入口和独立新建。
+在此目录运行 `python -B verify.py "D:\QCycles\blender.exe"`。脚本使用独立工厂配置离线安装 [win64](win64) 下的节点包，逐个创建并移除节点，检查原生资产、组菜单及示例。加上 `--deps $env:QCYCLES_NODE_DEPS` 检查全部 9 包、387 个入口及 14 个示例。未提供此参数时明确跳过 IPC 安装与示例。请只用可信的本地构建和发布文件。检查包含 18 个外部曲线条目的默认值、菜单入口和独立新建。
 
 运行 `python -B verify_motion_render.py "D:\QCycles\blender.exe" --gpu` 可分别检查 CPU 渲染与 GPU 合成传输。无 GPU 时省略最后一个参数。
 
 运行 `python -B verify_motion_ui.py "D:\QCycles\blender.exe"` 可在临时配置下打开测试窗口，使用 Blender 内部事件测试原生曲线节点、钢笔画布、增删点、手柄、形态键、撤销重做和退出。请让窗口保持可见，等待测试自动关闭。
 
-本次安装和创建检查覆盖 361 个节点条目，其中 OFX 含版本、设备变体。另测了 NeDO+ 时间线播放、抓取、滚轮和暂停。用本地 OpenFX-Misc 重新绑定路径后，Grade、Invert、Mirror 共五个入口分别完成两次 CPU 测试。建包工具用 GPUGain 生成了本机 ZIP。创建成功不能证明每项效果、所有设备或生产场景渲染正确。
+注册、实际运算和数值对照分开记录。此前的 NeDO+ 预览与本次正式模拟区使用不同的时间与缓存机制。
 
 ## 源码重建
 
@@ -99,15 +118,28 @@ python -B build.py nedo
 
 OFX 需设置 `OFX` 指向 [ASWF OpenFX](https://github.com/AcademySoftwareFoundation/openfx/tree/aace78e0b263f3b3b63d5e6df5af345b2847c10f) 根目录，`VIEW_HEADERS` 指向 [OpenFX-Misc](https://github.com/NatronGitHub/openfx-misc/tree/68844cfa7dbfbb6967b33dc73820de5d620c3f6f) 对应的 openfx/include，含 nuke/fnOfxExtensions.h。设置 `QX_CUDA` 指向含 CUDA 和 OpenCL 头的工具包根目录，验证使用 12.9。执行 `python -B build.py library` 生成预设和建包工具。预设清单、插槽与目录快照均随源码提供。参阅 [OFX 版权声明](src/ofx/library/NOTICE.txt)。
 
-SPH 另需 CMake、Ninja、Git。为避免 Windows 深路径限制，可将 src/sph 复制到短路径后在该目录执行下列命令。核对 [SPlisHSPlasH 3.0.0 源码](https://github.com/InteractiveComputerGraphics/SPlisHSPlasH/tree/043c373094728d599f4b3999a043fe6520bae662) 版本。CMake 获取固定版本的依赖。pack.py 输出 dist/qx_sph.zip。
+SPH 另需 CMake、Ninja、Git。为避免 Windows 深路径限制，可将 src/sph 复制到短路径后在该目录执行下列命令。核对 [SPlisHSPlasH 3.0.0 源码](https://github.com/InteractiveComputerGraphics/SPlisHSPlasH/tree/043c373094728d599f4b3999a043fe6520bae662) 版本。CMake 获取固定版本的依赖。pack.py 仅刷新许可证，回到本目录以 build_liquids.py 创建含原生资产的包。下方使用 PowerShell，$blender、$splashsurf、$pbd 和 $sphWorker 指向已核对的宿主、两个源仓库及编译后的 worker.exe。
 
 ~~~bat
 git clone --branch 3.0.0 --depth 1 https://github.com/InteractiveComputerGraphics/SPlisHSPlasH.git upstream
 git -C upstream rev-parse HEAD
-native.cmd
-compile.cmd
+.\native.cmd
+.\compile.cmd
 python -B pack.py
 ~~~
+
+从本目录运行。splashsurf 使用 [c648496](https://github.com/InteractiveComputerGraphics/splashsurf/tree/c648496678dfe31a899391957c62ed9878de729f) 的干净检出、随附 Cargo.lock、Rust MSVC x64 和 MSVC 14.44。XPBD 使用 [PositionBasedDynamics 2.2.2](https://github.com/InteractiveComputerGraphics/PositionBasedDynamics/tree/f8bf0670f95d94cd3231fedc3777c193dc369e02)。重拓扑采用 Blender 树内 QuadriFlow，见[构建与许可](src/remesh/README.md)。IPC 的外部依赖采用 [pyuipc 1.0.1](https://pypi.org/project/pyuipc/1.0.1/)。
+
+~~~powershell
+python -B build_liquids.py sph --host $blender --sph-worker $sphWorker --out dist
+python -B build_liquids.py surface --host $blender --splashsurf $splashsurf --out dist
+python -B build_liquids.py ipc --host $blender --out dist
+python -B src/xpbd/build.py --blender $blender --pbd $pbd --out dist
+python -B examples/verify.py $blender example-run --packages dist
+py -3.10 -I -S -B examples/compare_ipc.py example-run
+~~~
+
+示例生成脚本的 studio 与 ipc 步骤使用 OptiX，默认全流程需要上述 IPC 依赖。无 IPC 时可用 --steps common forces flow studio reopen bake offline。无 OptiX 时可将 win64/qx_surface.blend 复制到新建的空输出目录，只运行 --steps reopen bake offline，沿用默认 win64 下的 ZIP。offline 依赖前两步生成的参考图与最终网格烘焙。
 
 SPH 静态链接依赖的源码见上述上游树（含 [Eigen 等](https://github.com/InteractiveComputerGraphics/SPlisHSPlasH/tree/043c373094728d599f4b3999a043fe6520bae662/extern)）、[CompactNSearch](https://github.com/InteractiveComputerGraphics/CompactNSearch/tree/4d07da2ed7c3f7fe084c9b7f22273d045d7ead51)、[Discregrid](https://github.com/InteractiveComputerGraphics/Discregrid/tree/ddf20dc0480874bf02e0bdc6ded76c1f101b17fb) 和 [GenericParameters](https://github.com/InteractiveComputerGraphics/GenericParameters/tree/a4e2744eea526270cfe38b826440d09f66473316)。见[第三方声明](src/sph/THIRD_PARTY.txt)。
 
