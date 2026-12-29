@@ -1,3 +1,365 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:6c5552e3883d6d08e44bf04a1f9e13e883f0ca6dfb7048cee9a1d2255111b78f
-size 44944
+bundle,ofx_index,ofx_id,version,node,effect,version_group,mode,ofx_backend,route,cpu_compositor_runs,gpu_compositor_runs,rgba_compares,expected_rejects,max_rgba,max_alpha,repeat_peak,frames_default,rod_default,roi_default,reference
+Misc,0,net.sf.openfx.AddPlugin,3.0,Add,e8ee2396b8326b3b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,1,net.sf.openfx.AddPlugin,2.1,Add,e7b33e3d9585b6b5,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,2,net.sf.openfx.AddMix,1.0,AddMix,e804f01538f15d93,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,3,net.sf.openfx.AdjustRoDPlugin,2.0,AdjustRoD,e1aea7abb8941937,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,4,net.sf.openfx.AdjustRoDPlugin,1.2,AdjustRoD,e822ff9ce0e625af,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,5,net.sf.openfx.anaglyphPlugin,1.1,Anaglyph,ef8eb22d932f3b93,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,6,net.sf.openfx.AppendClip,2.0,AppendClip,e5f254643584a07e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,7,net.sf.openfx.AppendClip,1.1,AppendClip,e310f0c9f2c361ec,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,8,net.sf.openfx.Card3D,2.1,Card3D,ec5ddfb053363de8,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,9,net.sf.openfx.Card3D,1.1,Card3D,edc130d78b7ad01f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,10,net.sf.openfx.CheckerBoardPlugin,2.0,CheckerBoard,ef3b1b30234148fb,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,11,net.sf.openfx.CheckerBoardPlugin,1.0,CheckerBoard,e87f4e21f9bc7fbe,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,12,net.sf.openfx.ChromaKeyerPlugin,1.2,ChromaKeyer,e9bf661a7f8651bf,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,13,net.sf.openfx.Clamp,3.0,Clamp,eb8999c649d31464,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,14,net.sf.openfx.Clamp,2.1,Clamp,ed13575c7c03518f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,15,net.sf.openfx.ClipTestPlugin,3.0,ClipTest,e81e4dfdd3f2ccd7,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,16,net.sf.openfx.ClipTestPlugin,2.1,ClipTest,ea6682018fb2e486,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,17,net.sf.openfx.ColorBars,2.0,ColorBars,e864544086a8cf17,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,18,net.sf.openfx.ColorBars,1.0,ColorBars,e7a9def651c150ce,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,19,net.sf.openfx.ColorCorrectPlugin,3.0,ColorCorrect,e50ebb566f327ab5,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,20,net.sf.openfx.ColorCorrectPlugin,2.2,ColorCorrect,e80801c9f5d06d1f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,21,net.sf.openfx.ColorLookupPlugin,2.0,ColorLookup,e0bb70b385609f1e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,22,net.sf.openfx.ColorLookupPlugin,1.2,ColorLookup,ed246cb301385d60,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,23,net.sf.openfx.ColorMatrixPlugin,3.0,ColorMatrix,e7fdf01b71757ad5,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,24,net.sf.openfx.ColorMatrixPlugin,2.1,ColorMatrix,ef803b99e4b19a6b,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,25,net.sf.openfx.ColorSuppress,2.0,ColorSuppress,e1a45bfc7fddc200,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,26,net.sf.openfx.ColorSuppress,1.1,ColorSuppress,e30d60bbe6167601,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,27,net.sf.openfx.RGBToHSV,2.0,RGBToHSV,eddad55bf2628ea9,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,28,net.sf.openfx.RGBToHSV,1.1,RGBToHSV,ed4d700cc0b0f2da,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,29,net.sf.openfx.HSVToRGB,2.0,HSVToRGB,e756c992e9ce4e7c,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,30,net.sf.openfx.HSVToRGB,1.1,HSVToRGB,e77ac69a6baf3dcf,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,31,net.sf.openfx.RGBToHSL,2.0,RGBToHSL,e7f04d284802711a,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,32,net.sf.openfx.RGBToHSL,1.1,RGBToHSL,eac7843ecdfd89da,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,33,net.sf.openfx.HSLToRGB,2.0,HSLToRGB,e237fb7ea23014bf,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,34,net.sf.openfx.HSLToRGB,1.1,HSLToRGB,e17b8fef2cc468a9,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,35,net.sf.openfx.RGBToHSI,2.0,RGBToHSI,e96fde08831bf487,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,36,net.sf.openfx.RGBToHSI,1.1,RGBToHSI,e3dba901cb343801,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,37,net.sf.openfx.HSIToRGB,2.0,HSIToRGB,e6c2d5078fd3b0c5,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,38,net.sf.openfx.HSIToRGB,1.1,HSIToRGB,e2f084ab499179f3,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,39,net.sf.openfx.RGBToYCbCr601,2.0,RGBToYCbCr601,e8f9cb176f0b483a,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,40,net.sf.openfx.RGBToYCbCr601,1.1,RGBToYCbCr601,e461e506266474fa,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,41,net.sf.openfx.YCbCrToRGB601,2.0,YCbCrToRGB601,ea06bb8c86dd0d00,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,42,net.sf.openfx.YCbCrToRGB601,1.1,YCbCrToRGB601,ea9417911a2a8497,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,43,net.sf.openfx.RGBToYPbPr601,2.0,RGBToYPbPr601,ec457b0f0bbf4807,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,44,net.sf.openfx.RGBToYPbPr601,1.1,RGBToYPbPr601,e5b6e1af063710b5,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,45,net.sf.openfx.YPbPrToRGB601,2.0,YPbPrToRGB601,e28d77f9ea414b13,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,46,net.sf.openfx.YPbPrToRGB601,1.1,YPbPrToRGB601,e874344187bd80e8,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,47,net.sf.openfx.RGB709ToXYZ,2.0,RGB709ToXYZ,ed1844d7c7d191a2,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,48,net.sf.openfx.RGB709ToXYZ,1.1,RGB709ToXYZ,eb1059e8f7f0531f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,49,net.sf.openfx.XYZToRGB709,2.0,XYZToRGB709,e9b3b9a29e2531c0,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,50,net.sf.openfx.XYZToRGB709,1.1,XYZToRGB709,e2afd698f8be20f4,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,51,net.sf.openfx.RGB709ToLab,2.0,RGB709ToLab,ef6218240537b2e9,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,52,net.sf.openfx.RGB709ToLab,1.1,RGB709ToLab,e95020495a9fd88f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,53,net.sf.openfx.LabToRGB709,2.0,LabToRGB709,e56a7d7e9ce2f0fc,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,54,net.sf.openfx.LabToRGB709,1.1,LabToRGB709,e89d657dfdc29e9e,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,55,net.sf.openfx.RGBToYPbPr709,2.0,RGBToYPbPr709,ed1d920ec4bceba2,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,56,net.sf.openfx.RGBToYPbPr709,1.1,RGBToYPbPr709,ed01d2229351f24a,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,57,net.sf.openfx.YPbPrToRGB709,2.0,YPbPrToRGB709,e73e44f21c95ef53,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,58,net.sf.openfx.YPbPrToRGB709,1.1,YPbPrToRGB709,e9ae2c0f9f5db0c3,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,59,net.sf.openfx.RGBToYCbCr709,2.0,RGBToYCbCr709,ed664c19567ea40d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,60,net.sf.openfx.RGBToYCbCr709,1.1,RGBToYCbCr709,e6f33c5fcf3263ad,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,61,net.sf.openfx.YCbCrToRGB709,2.0,YCbCrToRGB709,e07ecf635aa60103,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,62,net.sf.openfx.YCbCrToRGB709,1.1,YCbCrToRGB709,ea919806e9cf768f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,63,net.sf.openfx.RGBToYUV601,2.0,RGBToYUV601,efcb98b633d796f6,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,64,net.sf.openfx.RGBToYUV601,1.1,RGBToYUV601,e265d77855c27813,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,65,net.sf.openfx.YUVToRGB601,2.0,YUVToRGB601,ed87201a849e537e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,66,net.sf.openfx.YUVToRGB601,1.1,YUVToRGB601,ee8882f4fdd33d1e,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,67,net.sf.openfx.RGBToYUV709,2.0,RGBToYUV709,e09c1a8eceff2811,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,68,net.sf.openfx.RGBToYUV709,1.1,RGBToYUV709,eac4d2b1d06a6efe,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,69,net.sf.openfx.YUVToRGB709,2.0,YUVToRGB709,eed24ed7cdba3c97,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,70,net.sf.openfx.YUVToRGB709,1.1,YUVToRGB709,e0d4654440be78c7,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,71,net.sf.openfx.XYZToLab,2.0,XYZToLab,e21cacab84123803,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,72,net.sf.openfx.XYZToLab,1.1,XYZToLab,e9333b1bcfd2e930,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,73,net.sf.openfx.LabToXYZ,1.1,LabToXYZ,ec5ffe2edc7a79f2,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,74,net.sf.openfx.XYZToxyY,1.1,XYZToxyY,eb8b87180697c804,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,75,net.sf.openfx.xyYToXYZ,1.1,xyYToXYZ,e8a83b4fb270d452,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,76,net.sf.openfx.RGBToYIQ,1.0,RGBToYIQ,e7ca35483c38e3a2,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,77,net.sf.openfx.YIQToRGB,1.0,YIQToRGB,e9ce9cf47371a2df,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,78,net.sf.openfx.RGBToYDbDr,1.0,RGBToYDbDr,e576ef53539e2cd6,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,79,net.sf.openfx.YDbDrToRGB,1.0,YDbDrToRGB,ebf25004695e8602,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,80,net.sf.openfx.ColorWheel,2.0,ColorWheel,e2601a7116f12857,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,81,net.sf.openfx.ColorWheel,1.0,ColorWheel,e03f3308594cddb0,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,82,net.sf.openfx.ConstantPlugin,1.1,Constant,e11a0b8d532f3cfa,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,83,net.sf.openfx.Solid,1.1,Solid,e1e30467e2b24a68,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,84,net.sf.openfx.ContactSheetOFX,2.1,ContactSheet,e8d76bef20db1877,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,85,net.sf.openfx.ContactSheetOFX,1.1,ContactSheet,ebf6b70b4321d307,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,86,net.sf.openfx.CopyPlugin,1.0,Copy,e53480f0fe9b8c1d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,87,net.sf.openfx.CopyRectanglePlugin,3.0,CopyRectangle,e57f92b9b05f60b4,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,88,net.sf.openfx.CopyRectanglePlugin,2.1,CopyRectangle,e52b13950dce3dd5,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,89,net.sf.openfx.CornerPinPlugin,2.2,CornerPin,e5e06228b5a06e11,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,90,net.sf.openfx.CornerPinMaskedPlugin,2.2,CornerPinMasked,e7678c7c6b1a899f,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,91,net.sf.openfx.CornerPinPlugin,1.1,CornerPin,e40ce50867ccb05f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,92,net.sf.openfx.CornerPinMaskedPlugin,1.1,CornerPinMasked,eae7d163f57114e2,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,93,net.sf.openfx.CropPlugin,2.0,Crop,e4415866a2612124,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,94,net.sf.openfx.CropPlugin,1.1,Crop,e68abe66e222da6e,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,95,net.sf.openfx.Crosstalk,1.0,Crosstalk,e544688be5afd217,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,96,net.sf.openfx.Deinterlace,1.1,Deinterlace,e8794ef12eddaaaf,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,97,net.sf.openfx.DenoiseSharpen,1.1,DenoiseSharpen,e03e7b1d33cf82b1,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,98,net.sf.openfx.DenoiseSharpen,2.0,DenoiseSharpen,e6684d2b12ec604a,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,99,net.sf.openfx.Despill,1.1,Despill,e92f9a1fbb8512f4,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,100,net.sf.openfx.Despill,2.0,Despill,e1dc29b3dda7d2da,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,101,net.sf.openfx.DifferencePlugin,1.1,Difference,e48a3f1084707d7f,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,102,net.sf.openfx.DirBlur,2.0,DirBlur,e494b78df9918065,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,103,net.sf.openfx.DirBlurBare,1.0,DirBlurBare,e0af37ca7d5fc38b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,104,net.sf.openfx.DiscBlades,1.0,DiscBlades,e2be2a39d91d1add,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,105,net.sf.openfx.DissolvePlugin,2.0,Dissolve,ed64affb46fbb27c,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,106,net.sf.openfx.DissolvePlugin,1.1,Dissolve,e12f0e7cf40540d5,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,107,net.sf.openfx.IDistort,2.1,IDistort,e969a8a25b990ad2,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,108,net.sf.openfx.IDistort,3.1,IDistort,e814e42dc73cca43,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,109,net.sf.openfx.STMap,2.1,STMap,e4a1039bd7f38bdb,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,110,net.sf.openfx.STMap,3.1,STMap,e6a1a977a4f363c0,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,111,net.sf.openfx.LensDistortion,2.1,LensDistortion,ed7511f4d8fb6a74,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,112,net.sf.openfx.LensDistortion,3.1,LensDistortion,ec232266ed7f4d93,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,113,net.sf.openfx.LensDistortion,4.1,LensDistortion,e59d9eecdfedebdb,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,114,net.sf.openfx.LensDistortion,5.1,LensDistortion,ed2b45b231149327,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,115,net.sf.openfx.Dither,1.0,Dither,eb3d4fff329df26d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,116,net.sf.openfx.ExposurePlugin,1.0,Exposure,e80a1361835ce54b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,117,net.sf.openfx.Fill,1.0,Fill,e14f4d9467e9598c,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,118,net.sf.openfx.Flare,1.0,Flare,e03594f08d998508,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,119,net.sf.openfx.FrameBlend,3.1,FrameBlend,eecc32abad5358a3,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,120,net.sf.openfx.FrameBlend,2.1,FrameBlend,e0e9ae653e283b8f,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,121,net.sf.openfx.FrameHold,2.0,FrameHold,e928494b5ba0cf99,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,122,net.sf.openfx.FrameHold,1.1,FrameHold,e7aef042e7ac5415,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,123,net.sf.openfx.FrameRange,1.1,FrameRange,eaa826b244b4b5b0,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,124,net.sf.openfx.GammaPlugin,3.0,Gamma,e399cd2607d0ecc6,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,125,net.sf.openfx.GammaPlugin,2.1,Gamma,e0e0aed4f7298c81,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,126,net.sf.openfx.Glint,1.0,Glint,e90227a90e93943b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,127,net.sf.openfx.GodRays,2.1,GodRays,e6957b409da05374,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,128,net.sf.openfx.GodRays,1.1,GodRays,e111c5024126993c,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,129,net.sf.openfx.GradePlugin,3.0,Grade,ec5db8b5a8bd9c96,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,130,net.sf.openfx.GradePlugin,2.1,Grade,e9e3eb7f8fb4609e,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,131,net.sf.openfx.GrainPlugin,1.0,Grain,ef4c1e090cbaffb8,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,132,net.sf.openfx.Histogram,1.0,Histogram,e7c660b56747f7f6,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,133,net.sf.openfx.HSVToolPlugin,2.0,HSVTool,ea13ee5be8387b85,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,134,net.sf.openfx.HSVToolPlugin,1.1,HSVTool,ef36f89b059356e8,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,135,net.sf.openfx.HueCorrect,3.0,HueCorrect,eb9fa797e3976413,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,136,net.sf.openfx.HueCorrect,2.1,HueCorrect,ea8ae260bf967217,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,137,net.sf.openfx.HueKeyer,2.1,HueKeyer,e29ece9a29bda29d,current,fixed,CPU,Render,2,,2,0,5.96046448e-08,5.96046448e-08,0,,,,reference f32
+Misc,138,net.sf.openfx.HueCorrect,1.1,HueCorrect,eb8dc0d316e347e4,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,139,net.sf.openfx.HueShift,1.0,HueShift,e2077d5d76394631,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,140,net.sf.openfx.ImageStatistics,1.2,ImageStatistics,e4df54f2fe8cc1f2,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,141,net.sf.openfx.Invert,3.0,Invert,e82efa94f5a3d30a,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,142,net.sf.openfx.Invert,2.1,Invert,eef127ff2ac66dab,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,143,net.sf.openfx.joinViewsPlugin,2.0,JoinViews,ee9cd269fd58f172,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,144,net.sf.openfx.joinViewsPlugin,1.1,JoinViews,e3b9a4b218e47ea9,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,145,net.sf.openfx.KeyerPlugin,2.0,Keyer,ea44020f0bb9ad1e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,146,net.sf.openfx.KeyerPlugin,1.1,Keyer,e5a5bb6aa77d4f43,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,147,net.sf.openfx.KeyMix,2.0,KeyMix,e7e1b32efa408aff,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,148,net.sf.openfx.KeyMix,1.1,KeyMix,edc4fb3e3a07ac54,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,149,net.sf.openfx.LayerContactSheetOFX,2.1,LayerContactSheet,ec12b8c7e520ddcc,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,150,net.sf.openfx.LayerContactSheetOFX,1.1,LayerContactSheet,e585ad4d9d8af1ea,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,151,net.sf.openfx.LayerRename,1.0,LayerRename,eeed764ab1eb74ec,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,152,net.sf.openfx.Log2Lin,2.0,Log2Lin,e0ad8bff0152625b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,153,net.sf.openfx.Log2Lin,1.1,Log2Lin,eb4b5cf7affe5bc3,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,154,net.sf.openfx.MatchGrade,1.0,MatchGrade,e56196453480ee60,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,155,net.sf.openfx.MatteMonitorPlugin,1.0,MatteMonitor,e71ea2035b771344,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,156,net.sf.openfx.MergePlugin,3.0,Merge,e37e20a832714a2e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,157,net.sf.openfx.MergePlus,3.0,Merge Plus,ecbab35b7f21ecc3,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,158,net.sf.openfx.MergeMatte,3.0,Merge Matte,eb0a17b30e222a38,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,159,net.sf.openfx.MergeMultiply,3.0,Merge Multiply,eea8584c13949c2d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,160,net.sf.openfx.MergeIn,3.0,Merge In,e58f909db1a36079,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,161,net.sf.openfx.MergeOut,3.0,Merge Out,e0711f86c653c0c4,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,162,net.sf.openfx.MergeScreen,3.0,Merge Screen,e04ab4bad64689c9,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,163,net.sf.openfx.MergeMax,3.0,Merge Max,e14fe7b6449b361d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,164,net.sf.openfx.MergeMin,3.0,Merge Min,ea047e4ca379f98d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,165,net.sf.openfx.MergeDifference,3.0,Merge Absminus,e8c9cc41cb34e878,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,166,net.sf.openfx.MergeRoto,3.0,Merge RotoMerge,e811e13a74122bdb,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,167,net.sf.openfx.MergePlugin,2.1,Merge,e6e137e5a43427f6,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,168,net.sf.openfx.MergePlus,2.1,Merge Plus,eb185b1d6ff3f525,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,169,net.sf.openfx.MergeMatte,2.1,Merge Matte,ebf0f9ef7aa53010,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,170,net.sf.openfx.MergeMultiply,2.1,Merge Multiply,e0aad6ebb1a318f8,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,171,net.sf.openfx.MergeIn,2.1,Merge In,ed2f140058ac53da,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,172,net.sf.openfx.MergeOut,2.1,Merge Out,e844305246c1e3ac,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,173,net.sf.openfx.MergeScreen,2.1,Merge Screen,e51e774ff752b17e,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,174,net.sf.openfx.MergeMax,2.1,Merge Max,e94a442e266e7429,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,175,net.sf.openfx.MergeMin,2.1,Merge Min,ef74b7e0e1256eab,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,176,net.sf.openfx.MergeDifference,2.1,Merge Absminus,e6b1c663a744b98a,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,177,net.sf.openfx.MergeRoto,2.1,Merge RotoMerge,e2fa6400d75b8ac9,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,178,net.sf.openfx.MergePlugin,1.1,Merge,efca532f44d295d3,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,179,net.sf.openfx.MergePlus,1.1,Merge Plus,e3d3ed9a21c7094a,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,180,net.sf.openfx.MergeMatte,1.1,Merge Matte,e98a381d161a5fac,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,181,net.sf.openfx.MergeMultiply,1.1,Merge Multiply,e00da1d7b102ca3a,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,182,net.sf.openfx.MergeIn,1.1,Merge In,eafa6b25277df74a,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,183,net.sf.openfx.MergeOut,1.1,Merge Out,e03cb9f8b9c8ddd2,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,184,net.sf.openfx.MergeScreen,1.1,Merge Screen,e222a70930bfef0d,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,185,net.sf.openfx.MergeMax,1.1,Merge Max,ecf6258084e02cd8,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,186,net.sf.openfx.MergeMin,1.1,Merge Min,e0afe4d1b7cfe2c8,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,187,net.sf.openfx.MergeDifference,1.1,Merge Absminus,e47b8fb77c6627f1,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,188,net.sf.openfx.MergeRoto,1.1,Merge RotoMerge,e4b950928cdcb509,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,189,net.sf.openfx.MinColor,1.0,MinColor,ef53aa34007c763c,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,190,net.sf.openfx.Mirror,1.1,Mirror,ed7c0f110fb588a8,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,191,net.sf.openfx.mixViewsPlugin,1.1,MixViews,ecd00c1ddc3b7547,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,192,net.sf.openfx.MultiplyPlugin,3.0,Multiply,ee95e8ec338111e9,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,193,net.sf.openfx.MultiplyPlugin,2.1,Multiply,eb3cba0898fa84c9,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,194,net.sf.openfx.NoisePlugin,1.0,Noise,ef5919435e9c3a8d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,195,net.sf.openfx.NoOpPlugin,2.1,NoOp,ed89f3bf8024334f,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,196,net.sf.openfx.oneViewPlugin,2.1,OneView,ec829527cf82c29d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,197,net.sf.openfx.PIK,2.0,PIK,e7732dc6653917bb,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,198,net.sf.openfx.PIK,1.1,PIK,ec1312f3666391d2,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,199,net.sf.openfx.PLogLin,2.0,PLogLin,ee9a20ed8831617b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,200,net.sf.openfx.PLogLin,1.1,PLogLin,e96866e4a95c0967,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,201,net.sf.openfx.Position,1.1,Position,e2515e59ca77b481,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,202,net.sf.openfx.Premult,3.0,Premult,e38249f6d708d80c,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,203,net.sf.openfx.Premult,2.1,Premult,ea33b45b9ef64266,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,204,net.sf.openfx.Unpremult,3.0,Unpremult,e4cbb931fadda750,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,205,net.sf.openfx.Unpremult,2.1,Unpremult,eef5b5995e077f73,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,206,net.sf.openfx.Quantize,2.0,Quantize,e5e0be222860e84c,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,207,net.sf.openfx.Quantize,1.1,Quantize,ed91053b58627cfe,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,208,net.sf.openfx.Radial,3.0,Radial,e4247181bc1c9bac,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,209,net.sf.openfx.Radial,2.2,Radial,e6fe3207e04dffa8,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,210,net.sf.openfx.Ramp,3.0,Ramp,e1f35d8c0c01eccd,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,211,net.sf.openfx.Ramp,2.1,Ramp,e9a9c39e28619287,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,212,net.sf.openfx.Noise,1.1,Rand,eb2ed210898d8806,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,213,net.sf.openfx.reConvergePlugin,1.0,ReConverge,e7258910a16cc41f,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,214,net.sf.openfx.Rectangle,3.0,Rectangle,e309095bbd3383b0,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,215,net.sf.openfx.Rectangle,2.2,Rectangle,e786c8985ef5b8c5,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,216,net.sf.openfx.Reformat,3.1,Reformat,efe1b885120cfbe2,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,217,net.sf.openfx.Reformat,2.1,Reformat,efbbd8750ac68ce2,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,218,net.sf.openfx.Reformat,1.2,Reformat,e8b4017314baf439,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,219,net.sf.openfx.Retime,2.1,Retime,ee98b31d6caa3edd,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,220,net.sf.openfx.Retime,1.1,Retime,ee176d986d0165e3,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,221,net.sf.openfx.RolloffContrast,1.0,RolloffContrast,e8b60f304c91f3bf,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,222,net.sf.openfx.RotoPlugin,1.1,Roto,edee55cf6de7dbc7,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,223,net.sf.openfx.Sampler,1.0,Sampler,ec7f2468bb616686,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,224,net.sf.openfx.SaturationPlugin,3.0,Saturation,e4ef37afc6bfd26e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,225,net.sf.openfx.SaturationPlugin,2.1,Saturation,ef810cd4542a1504,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,226,net.sf.openfx.ScreenKeyer,1.0,ScreenKeyer,e91f8fd9c96118dc,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,227,net.sf.openfx.SectorStar,1.0,SectorStar,e1b37367158d2202,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,228,net.sf.openfx.ShufflePlugin,2.2,Shuffle,ec1320eabc24767b,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,229,net.sf.openfx.ShufflePlugin,3.2,Shuffle,e0543133b033e799,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,230,net.sf.openfx.ShufflePlugin,4.0,Shuffle,e378b63ee517818b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,231,net.sf.openfx.ShufflePlugin,1.1,Shuffle,eb0f0da5dfbe9f04,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,232,net.sf.openfx.sideBySidePlugin,1.1,SideBySide,eae65cf33d2b9a53,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,233,net.sf.openfx.SlitScan,1.1,SlitScan,e74d2b3f956771c8,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,234,net.sf.openfx.SoftClip,1.0,SoftClip,ee695b21ae825ba1,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,235,net.sf.openfx.Sparkles,1.0,Sparkles,ee56dceba1a4db04,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,236,net.sf.openfx.SpriteSheet,1.1,SpriteSheet,eb3cc1367c92170c,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,237,net.sf.openfx.switchPlugin,1.1,Switch,e133f5006acf6b92,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,238,net.sf.openfx.Threshold,1.1,Threshold,eae070af9a6c6f69,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,239,net.sf.openfx.NoTimeBlurPlugin,1.1,NoTimeBlur,ee5fe26873177035,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,240,net.sf.openfx.TimeBlur,2.0,TimeBlur,ee3184588be471f4,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,241,net.sf.openfx.TimeBlur,1.1,TimeBlur,e1616da87ebb21b9,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,242,net.sf.openfx.TimeDissolvePlugin,1.1,TimeDissolve,efc8663f70a18ec5,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,243,net.sf.openfx.timeOffset,2.0,TimeOffset,e360dfb3c39a3046,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,244,net.sf.openfx.timeOffset,1.1,TimeOffset,ed4d784cc1a564bb,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,245,net.sf.openfx.Toe,1.0,Toe,e9fdb71ea4dd1cd0,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,246,net.sf.openfx.TrackerPM,1.1,TrackerPM,e09adfb6e1b41a92,current,fixed,CPU,IsIdentity,2,,2,0,0,0,0,,,,reference f32
+Misc,247,net.sf.openfx.TransformPlugin,2.1,Transform,e2e2251631d30ef0,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,248,net.sf.openfx.TransformMaskedPlugin,2.1,TransformMasked,e3bcfd5e47d33266,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,249,net.sf.openfx.TransformPlugin,1.1,Transform,ee857a43fc82d172,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,250,net.sf.openfx.TransformMaskedPlugin,1.1,TransformMasked,e61e0bdbbee67836,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,251,net.sf.openfx.DirBlur,1.1,DirBlur (Transform),e220637744149158,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,252,net.sf.openfx.VectorBlur,1.0,VectorBlur,e8a3f8167dee1794,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,253,net.sf.openfx.VectorToColorPlugin,1.1,VectorToColor,e5545501307f9db5,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,254,net.sf.openfx.WhiteBalance,1.0,WhiteBalance,ea1692fa7e36b64b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,0,net.sf.cimg.CImgBilateral,2.1,CImg SmoothBilateral,eb33e13289b360da,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,1,net.sf.cimg.CImgBilateral,3.0,CImg SmoothBilateral,e8dba9cdf2333656,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,2,net.sf.cimg.CImgBilateralGuided,2.1,CImg SmoothBilateralGuided,e670fc7d0e74cc17,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,3,net.sf.cimg.CImgBilateralGuided,3.0,CImg SmoothBilateralGuided,e2149a9035082e9f,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,4,net.sf.cimg.CImgBlur,3.1,CImg Blur,e34a8dd8532ef31a,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,5,net.sf.cimg.CImgLaplacian,3.1,CImg Laplacian,e40e988dda6efffc,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,6,net.sf.cimg.CImgChromaBlur,3.1,CImg ChromaBlur,efd0e0e2853e7512,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,7,net.sf.cimg.CImgBloom,3.1,CImg Bloom,efb5b7a85c70f64b,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,8,eu.cimg.EdgeDetect,4.1,CImg EdgeDetect,e570d9cd8ac95fe7,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,9,net.sf.cimg.CImgBlur,4.1,CImg Blur,e0580596b2a1dcc3,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,10,net.sf.cimg.CImgLaplacian,4.1,CImg Laplacian,e61b3be161d035bf,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,11,net.sf.cimg.CImgSharpen,4.1,CImg Sharpen,e2ea4fa35f038aa7,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,12,net.sf.cimg.CImgSoften,4.1,CImg Soften,ec87bc9bda6181a1,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,13,eu.cimg.ErodeBlur,4.1,CImg ErodeBlur,e7945fda467742c7,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,14,net.sf.cimg.CImgChromaBlur,4.1,CImg ChromaBlur,ec6358139773b5c8,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,15,net.sf.cimg.CImgBloom,4.1,CImg Bloom,e6532e77a9d8adf6,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,16,eu.cimg.EdgeExtend,4.1,CImg EdgeExtend,ec439823a81fb1aa,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,17,net.sf.cimg.CImgBlur,5.1,CImg Blur,ee80ac8830c0d59a,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,18,net.sf.cimg.CImgLaplacian,5.0,CImg Laplacian,e1312a89c58e89b8,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,19,net.sf.cimg.CImgChromaBlur,5.0,CImg ChromaBlur,eff584ed8de5c0e5,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,20,net.sf.cimg.CImgBloom,5.0,CImg Bloom,e03857edc463782b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,21,eu.cimg.ErodeBlur,5.0,CImg ErodeBlur,eae3e733ff372826,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,22,net.sf.cimg.CImgSharpen,5.0,CImg Sharpen,e1b1a9ca8b01dd3d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,23,net.sf.cimg.CImgSoften,5.0,CImg Soften,ee12f3e610410597,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,24,eu.cimg.EdgeExtend,5.0,CImg EdgeExtend,e166aff41479ab7a,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,25,eu.cimg.EdgeDetect,5.0,CImg EdgeDetect,efcde7a386d16aaf,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,26,eu.cimg.EdgeDetectWrapper,1.0,CImg EdgeDetectWrapper,ee0d29dd4eda1cf6,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,27,net.sf.cimg.CImgConvolve,1.0,CImg Convolve,e19e04c9225cbc80,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,28,net.sf.cimg.CImgDefocus,1.0,CImg Defocus,ea91bbaf9da02f40,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,29,net.sf.cimg.CImgDenoise,2.1,CImg SmoothPatchBased,e940bbcd06478dda,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,30,net.sf.cimg.CImgDenoise,3.0,CImg SmoothPatchBased,e77b92f6508b0386,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,31,eu.cimg.Distance,1.1,CImg Distance,ea75e8ba1d07b57c,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,32,eu.cimg.Distance,2.0,CImg Distance,ef9c1711c3e19f6a,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,33,net.sf.cimg.CImgEqualize,2.1,CImg Equalize,eac846cb523f1d45,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,34,net.sf.cimg.CImgEqualize,3.0,CImg Equalize,ee2f24506417fea1,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,35,net.sf.cimg.CImgDilate,3.0,CImg Dilate,e15e5f6837bb842b,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,36,net.sf.cimg.CImgDilate,2.2,CImg Dilate,ef19d0ce8fa58ab1,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,37,net.sf.cimg.CImgErode,3.0,CImg Erode,eb8543f70558d613,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,38,net.sf.cimg.CImgErode,2.2,CImg Erode,edec359bbfcaee7c,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,39,net.sf.cimg.CImgErodeSmooth,2.1,CImg ErodeSmooth,e0333dfb81fb4432,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,40,net.sf.cimg.CImgExpression,2.2,CImg G'MIC Expression,e912bb469d083844,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,41,net.sf.cimg.CImgExpression,3.0,CImg G'MIC Expression,e19a20fd5364efdf,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,42,net.sf.cimg.CImgFilterErode,1.0,CImg FilterErode,edfb615a2ae3fa94,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,43,net.sf.cimg.CImgGuided,2.1,CImg SmoothGuided,e1b3d3a9bffe66f9,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,44,net.sf.cimg.CImgGuided,3.0,CImg SmoothGuided,e5cc7979157e75a9,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,45,net.sf.cimg.CImgHistEQ,2.1,CImg HistEQ,e7601480d9900a4d,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,46,net.sf.cimg.CImgHistEQ,3.0,CImg HistEQ,e00c12dce7f69cff,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,47,eu.cimg.Inpaint,1.1,CImg Inpaint,e4f8a80c09c8a088,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,48,eu.cimg.Inpaint,2.0,CImg Inpaint,ebb14174e7d23df2,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,49,eu.cimg.CImgMatrix3x3,1.1,CImg Matrix3x3,eb1c751480740e1e,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,50,eu.cimg.CImgMatrix5x5,1.1,CImg Matrix5x5,ec0aac3bffc5a51c,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,51,eu.cimg.CImgMatrix3x3,2.0,CImg Matrix3x3,ecdce30cccf9046d,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,52,eu.cimg.CImgMatrix5x5,2.0,CImg Matrix5x5,e44d9539fd7cce1e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,53,net.sf.cimg.CImgMedian,3.0,CImg Median,e12b0f29520ae238,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,54,net.sf.cimg.CImgMedian,2.1,CImg Median,e9481888ef9e1213,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,55,net.sf.cimg.CImgNoise,2.1,CImg Noise,e42ec7994c80eae4,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,56,net.sf.cimg.CImgNoise,3.0,CImg Noise,ea78144f4c3ea04e,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,57,net.sf.cimg.CImgPlasma,2.1,CImg Plasma,ec117f09636d2f97,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,58,net.sf.cimg.CImgPlasma,3.0,CImg Plasma,e1839284950c7609,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,59,net.sf.cimg.CImgRollingGuidance,2.1,CImg SmoothRollingGuidance,ef48cdd236526f16,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,60,net.sf.cimg.CImgRollingGuidance,3.0,CImg SmoothRollingGuidance,e58e7648c04e0887,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,61,net.sf.cimg.CImgSharpenInvDiff,2.1,CImg SharpenInvDiff,ef25b126d4d07fdf,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,62,net.sf.cimg.CImgSharpenInvDiff,3.0,CImg SharpenInvDiff,e2d8bb901802ad32,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,63,net.sf.cimg.CImgSharpenShock,2.1,CImg SharpenShock,e600f9158af9ac89,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,64,net.sf.cimg.CImgSharpenShock,3.0,CImg SharpenShock,ee963e9525d3fdba,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,65,net.sf.cimg.CImgSmooth,2.1,CImg SmoothAnisotropic,e0e821ce282b1d76,legacy,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,66,net.sf.cimg.CImgSmooth,3.0,CImg SmoothAnisotropic,eaced91adba1c043,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+CImg,67,net.sf.cimg.CImgZDefocus,1.0,CImg ZDefocus,e888695324a9d494,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Shadertoy,0,net.sf.openfx.Shadertoy,1.1,Shadertoy · GL,e26897c24c2a0b56,current,fixed,OpenGL,Render,2,,2,0,0,0,0,,,,reference f32
+Shadertoy,0,net.sf.openfx.Shadertoy,1.1,Shadertoy · CPU,e26897c24c2a0b56_cpu,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+ACESPlugin,0,BaldavengerOFX.ACES,4.0,ACES 1.3 · CUDA,e3c7806b478139b9_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+ChannelBox,0,BaldavengerOFX.ChannelBox,3.2,ChannelBox · CUDA,e9e82dff6749c634_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+Convolution,0,BaldavengerOFX.Convolution,1.3,Convolution · CUDA,e271ed74fcdd1389_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+FilmGrade,0,BaldavengerOFX.FilmGrade,2.0,FilmGrade · CUDA,effc329b256d45e2_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+FreqEQ,0,BaldavengerOFX.FreqEQ,0.1,Frequency EQ · CUDA,ec7f016ce867d0d0_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+FreqSep,0,BaldavengerOFX.FreqSep,3.0,Frequency Separation · CUDA,e63e56cc2708d0e0_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+HueConverge,0,BaldavengerOFX.HueConverge,3.1,HueConverge · CUDA,ee2b701640c59151_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+Matrix,0,BaldavengerOFX.Matrix,3.2,Matrix · CUDA,e6be6f14272943d5_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+Qualifier,0,BaldavengerOFX.Qualifier,3.3,Qualifier · CUDA,e444cc29d777adf0_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+Replace,0,BaldavengerOFX.Replace,2.0,Replace · CUDA,e16c1866cdd27cbf_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+ResolveMath,0,BaldavengerOFX.ResolveMath,1.4,ResolveMath,e4992aacefd161fb,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+ResolveMathxtra,0,BaldavengerOFX.ResolveMathxtra,1.4,ResolveMathxtra,e90534a59bb58fa4,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Scan,0,BaldavengerOFX.Scan,2.2,Scan · CUDA,ef9cc641c8831e7d_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+SoftClip,0,BaldavengerOFX.SoftClip,2.4,SoftClip · CUDA,e654e8489f5c897f_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+VideoGrade,0,BaldavengerOFX.VideoGrade,3.1,VideoGrade · CUDA,e493533dbf4da456_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+GPUGain,0,com.OpenFXSample.GPUGain,1.0,GPU Gain · CUDA,e9fbee0d80a94eb5_cuda,current,fixed,CUDA,Render,2,,2,0,0,0,0,,,,reference f32
+GPUGain,0,com.OpenFXSample.GPUGain,1.0,GPU Gain · CL Buffer,e9fbee0d80a94eb5_clbuf,current,fixed,OpenCL Buffer,Render,2,,2,0,0,0,0,,,,reference f32
+GPUGain,0,com.OpenFXSample.GPUGain,1.0,GPU Gain · CL Image,e9fbee0d80a94eb5_climg,current,fixed,OpenCL Image,Render,2,,2,0,0,0,0,,,,reference f32
+GPUGain,0,com.OpenFXSample.GPUGain,1.0,GPU Gain · CPU,e9fbee0d80a94eb5_cpu,current,fixed,CPU,Render,2,,2,0,0,0,0,,,,reference f32
+Misc,3,net.sf.openfx.AdjustRoDPlugin,2.0,AdjustRoD · Canvas,e1aea7abb8941937_canvas,current,canvas,CPU,Render,1,1,3,0,0,0,,,0,0,RGBA
+Misc,10,net.sf.openfx.CheckerBoardPlugin,2.0,CheckerBoard · Canvas,ef3b1b30234148fb_canvas,current,generator,CPU,Render,1,1,1,0,0,0,,,0,14,parameter + restore
+Misc,17,net.sf.openfx.ColorBars,2.0,ColorBars · Canvas,e864544086a8cf17_canvas,current,generator,CPU,Render,1,1,4,0,0,0,,,0,14,RGBA + restore
+Misc,80,net.sf.openfx.ColorWheel,2.0,ColorWheel · Canvas,e2601a7116f12857_canvas,current,generator,CPU,Render,1,1,1,0,0,0,,,0,14,parameter + restore
+Misc,82,net.sf.openfx.ConstantPlugin,1.1,Constant · Canvas,e11a0b8d532f3cfa_canvas,current,generator,CPU,Render,1,1,3,1,0,0,,,0,14,RGBA
+Misc,83,net.sf.openfx.Solid,1.1,Solid · Canvas,e1e30467e2b24a68_canvas,current,generator,CPU,Render,1,1,5,0,0,0,,,0,14,RGBA
+Misc,93,net.sf.openfx.CropPlugin,2.0,Crop · Canvas,e4415866a2612124_canvas,current,canvas,CPU,Render,1,1,4,0,0,0,,,0,0,RGBA
+Misc,119,net.sf.openfx.FrameBlend,3.1,FrameBlend · Canvas,eecc32abad5358a3_canvas,current,canvas,CPU,Render,1,1,20,2,1.16725763e-07,1.9868215e-08,,0,0,14,RGBA
+Misc,120,net.sf.openfx.FrameBlend,2.1,FrameBlend · Canvas,e0e9ae653e283b8f_canvas,legacy,canvas,CPU,Render,1,1,17,2,1.03687247e-07,1.9868215e-08,,0,0,14,RGBA
+Misc,129,net.sf.openfx.GradePlugin,3.0,Grade · Canvas,ec5db8b5a8bd9c96_canvas,current,canvas,CPU,Render,1,1,2,0,4.09781933e-08,0,,,14,14,RGBA
+Misc,156,net.sf.openfx.MergePlugin,3.0,Merge · Canvas,e37e20a832714a2e_canvas,current,canvas,CPU,Render,1,1,13,1,0,0,,,0,14,RGBA
+Misc,157,net.sf.openfx.MergePlus,3.0,Merge Plus · Canvas,ecbab35b7f21ecc3_canvas,current,canvas,CPU,Render,1,1,1,0,0,0,,,0,14,RGBA
+Misc,212,net.sf.openfx.Noise,1.1,Rand · Canvas,eb2ed210898d8806_canvas,current,generator,CPU,Render,1,1,1,0,0,0,,,0,14,parameter + restore
+Misc,216,net.sf.openfx.Reformat,3.1,Reformat · Canvas,efe1b885120cfbe2_canvas,current,canvas,CPU,Render,1,1,11,1,0,0,,,0,0,RGBA
+Misc,232,net.sf.openfx.sideBySidePlugin,1.1,SideBySide · Canvas,eae65cf33d2b9a53_canvas,current,canvas,CPU,Render,1,1,1,0,0,0,,,0,0,RGBA
+Misc,240,net.sf.openfx.TimeBlur,2.0,TimeBlur · Canvas,ee3184588be471f4_canvas,current,canvas,CPU,Render,1,1,6,1,1.3038516e-07,2.38418579e-08,,0,0,14,RGBA
+Misc,241,net.sf.openfx.TimeBlur,1.1,TimeBlur · Canvas,e1616da87ebb21b9_canvas,legacy,canvas,CPU,Render,1,1,6,1,1.3038516e-07,2.38418579e-08,,0,0,14,RGBA
+Misc,243,net.sf.openfx.timeOffset,2.0,TimeOffset · Canvas,e360dfb3c39a3046_canvas,current,canvas,CPU,Render,1,1,13,2,0,0,,0,0,14,RGBA
+Misc,244,net.sf.openfx.timeOffset,1.1,TimeOffset · Canvas,ed4d784cc1a564bb_canvas,legacy,canvas,CPU,Render,1,1,6,1,0,0,,0,0,14,RGBA
+Misc,247,net.sf.openfx.TransformPlugin,2.1,Transform · Canvas,e2e2251631d30ef0_canvas,current,canvas,CPU,Render,1,1,1,0,0,0,,,0,0,RGBA

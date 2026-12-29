@@ -11,14 +11,14 @@
 | 画幅控件 | 232 个参数插槽的类型和默认值通过，169 个菜单项逐个写入读回 | 原生连线、恢复默认值、关键帧、回跳、保存和重开 |
 | 重用与重启 | 连续 66 次改变尺寸，像素差值均为 0，第 65 次更换子进程 | 同一画幅每次请求使用两条子进程消息，达到 128 条消息后重新创建进程 |
 
-画幅专项的最大 RGBA 绝对误差为 1.304e-7，Alpha 绝对误差为 2.385e-8。首批 125 项在改用原生控件前后，像素摘要、拒绝结果和输出范围一致。原 344 项用已有基线检查回归，不代表每个算法都获得了独立第三方参考验证。17 个设备入口含 CUDA 14 项，OpenGL、OpenCL Buffer、OpenCL Image 各 1 项，均有设备计时和输出传输记录。新 20 项在 GPU 合成器中通过主存中转，不能据此推断插件使用了 GPU。
+画幅专项的最大 RGBA 绝对误差为 1.304e-7，Alpha 绝对误差为 2.385e-8。首批 125 项在改用原生控件前后，像素摘要、拒绝结果和输出范围一致。原 344 项的本机 F32 基线与历史批处理脚本未随包发布。该组用已有基线检查回归，不代表每个算法都获得了独立第三方参考验证。17 个设备入口含 CUDA 14 项，OpenGL、OpenCL Buffer、OpenCL Image 各 1 项，均有设备计时和输出传输记录。新 20 项在 GPU 合成器中通过主存中转，不能据此推断插件使用了 GPU。
 
 ## 复现画幅专项
 
 需要支持 `image_domain_v1` 和 `typed_inputs_v1` 的 Windows x64 QCycles 构建、对应版本的预设 ZIP、完整可信的本机开源 Misc 包及其依赖。测试只接受下列固定版本的 `Misc.ofx`。建议使用独立 Blender 安装。以下 PowerShell 命令从 `tools/qcycles_nodes/packages` 运行。将 `$blender` 和 `$misc` 分别设为本机可执行文件与 `Misc.ofx.bundle/Contents/Win64/Misc.ofx` 的真实文件路径。
 
 ~~~powershell
-$tests = "src/ofx/library/tests"
+$tests = (Resolve-Path 'src/ofx/library/tests').Path
 $out = Join-Path ([System.IO.Path]::GetTempPath()) ("ofx-check-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $out | Out-Null
 $local = Join-Path $out "local.zip"
@@ -29,7 +29,9 @@ python -B "$tests/check_canvas.py" --blender $blender --package $local --out $ou
 python -B "$tests/check_canvas.py" --blender $blender --package $local --out $out --gpu --viewer
 ~~~
 
-绑定工具核对二进制摘要并创建新的本机 ZIP，保留原预设包标识。直接绑定本机 Misc 的预设包已经通过 140 项 CPU 检查。**本机 ZIP 记录本地路径，应留在本机。** 不需要将插件安装到系统目录。运行器会在 `$out` 下逐次创建隔离目录并打印位置。每次从空白工程启动，使用临时配置、离线模式和独立扩展目录。`results.json`、`blender.log` 和 EXR 留在该目录中。后台成功应打印 `Passed 140 checks`，带 `--viewer` 应打印 `Passed 3 checks`。Viewer 需要可用的桌面会话。日志中的预期缺帧等错误须与 `canvas_cases.csv` 核对。零退出码和返回的图像同时通过检查才算成功。
+此次使用 NatronGitHub/openfx-misc 的 natron_testing 开发构建 openfx-misc-build-windows_msvc_x64-testing.zip，提交 68844cfa7dbfbb6967b33dc73820de5d620c3f6f。压缩包 SHA-256 为 732554afd24d655a3585341ef06ffa0fed54c41d93c8105e854039b367d1302a。同名构建可滚动更新，复测请核对下方 Misc.ofx 摘要。Misc 及其各组件适用上游 SOURCES 列明的独立条款，须自行取得。Builder 包含建包程序，完整 C++ 源码见[同一版本源码目录](../)，许可原文见 [GPL](../../../../GPL-3.0-or-later.txt)。
+
+绑定工具核对二进制摘要并创建新的本机 ZIP，保留原预设包标识。直接绑定本机 Misc 的预设包已经通过 140 项 CPU 检查。**本机 ZIP 记录本地路径，应留在本机。** 不需要将插件安装到系统目录。运行器会在 `$out` 下逐次创建隔离目录并打印位置。每次从空白工程启动，使用临时配置、离线模式和独立扩展目录。`results.json`、`blender.log` 和 EXR 留在该目录中。运行器逐轮验证返回码和用例。两轮像素摘要和 staging 状态需另行比较，见结果 JSON。后台成功应打印 `Passed 140 checks`，带 `--viewer` 应打印 `Passed 3 checks`。Viewer 需要可用的桌面会话。日志中的预期缺帧等错误须与 `canvas_cases.csv` 核对。零退出码和返回的图像同时通过检查才算成功。
 
 可选的进程和大图检查独立运行，默认不会分配 UHD 图像。`--renew` 执行 66 次交替尺寸的请求。每个 `--size` 检查执行 6 次，单色和四节点链路各 3 次。查看 `results.json` 的 `seconds` 获取每次从渲染到写入的用时。
 
@@ -41,7 +43,7 @@ python -B "$tests/check_canvas.py" --blender $blender --package $local --out $ou
 python -B "$tests/check_canvas.py" --blender $blender --package $local --out $out --size uhd --gpu
 ~~~
 
-如需从扫描器重新生成子集，先将可信的 `ofx_library_builder.zip` 解压到实验目录，在含有 `package.py`、Worker 和扫描器的目录运行以下命令，沿用上面的变量。`--trusted` 会实际执行选择的插件。
+如需从扫描器重新生成子集，先将可信的 `ofx_library_builder.zip` 解压到实验目录，在含有 `package.py`、Worker 和扫描器的目录运行以下命令，沿用上面的变量。扫描时 --trusted 会运行整个指定二进制中的插件，--indices 仅筛选打包项。
 
 ~~~powershell
 $subset = Join-Path $out "subset.zip"
