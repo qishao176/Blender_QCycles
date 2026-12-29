@@ -58,6 +58,32 @@ python -B package.py $misc --trusted --indices "3,10,17,80,82,83,93,119,120,129,
 
 实测扫描 255 项，选取 20 项后生成 20 个固定画幅与 20 个独立画幅入口。将前述检查命令的 `$local` 改为 `$subset`，CPU 通过 140 项并与完整包一致。子集具有不同的包标识。打开随预设提供的 `OFX Canvas.blend` 示例时请使用完整预设或其本地绑定版。示例不需要外部图像素材。场景尺寸 960×540，含 10 个 OFX 节点，Reformat 宽度在第 1、37、73 帧依次为 360、288、360。三帧在 CPU 渲染、重开文件及另一进程 GPU 合成重渲之间逐像素一致。
 
+## 独立 OFX Sequence 包
+
+在支持 `sequence_samples_v1` 的构建上，沿用上文的 `$misc`、`$tests`、`$blender` 和 `$out`。使用前核对可信的本机 Misc 二进制和官方预设 ZIP。以下命令只向新目录写入本机绑定包，保持原始 OFX Library 的端口、节点和安装不变。
+
+~~~powershell
+$seq = Join-Path $out 'qx_ofx_sequence.zip'
+python -B bind_ofx.py --sequence $seq $misc --package win64/qx_ofx_library.zip
+python -B "$tests/check_canvas.py" --blender $blender --package $seq --out $out --sequence
+python -B "$tests/check_canvas.py" --blender $blender --package $seq --out $out --sequence --gpu
+~~~
+
+可选 `--alongside $local` 同时安装前文绑定的完整 OFX Library，验证并存。两个包的标识不同。绑定器校验 Misc SHA、OFX 标识、主次版本和插槽布局，保留原 Worker 和 OFX 子进程文件。生成的包包含本机路径，仅供本机使用。该选项使用已验证的固定采样计划，没有把 OFX 规则写入宿主。默认绑定仍生成原 364 项。
+
+在 Blender 的扩展菜单从磁盘安装 `qx_ofx_sequence.zip`，手动启用节点扩展信任和该包。打开测试目录里的 `OFX Sequence.blend`，让 `stamp_0001.exr` 至 `stamp_0022.exr` 与工程同目录。播放范围为第 6 至 22 帧，图中顺序为图像序列、OFX Grade、原生 Exposure、FrameBlend、输出。每个时间效果只需连接一路图像。播放器和合成器需要能读到当前帧，邻帧由 Blender 单独计算。默认示例第 11 帧取第 6、8、10 帧，上游曝光加一档，Alpha 保持原值后参与平均。也可在合成器的 OFX Sequence 菜单中手动加节点。历史版本位于 Legacy，侧栏需勾选历史版本。
+
+| 时间节点 | 原生取样时刻 |
+| --- | --- |
+| FrameBlend 3.1 | T−5、T−3、T−1 |
+| FrameBlend 2.1 | T−4、T−2、T |
+| TimeOffset 2.0 | T−2 |
+| TimeOffset 1.1 | T+3 |
+
+另含 Grade 和 Merge Plus，供用户对一条或两条序列做前置处理。时间参数固定在已验证配置，不提供任意偏移编辑、自动边界补帧或子帧插值。输入应为可读取的单视图图像序列。当前版本对上游动画依赖、嵌套跨帧、非序列、越界与缺帧明确报错。可使用原库的显式输入节点处理手中已有的不同时间样本。
+
+`--sequence` 测试共 30 项，含 23 张实际输出与 7 项预期拒绝。帧源是两组内容逐帧不同的 32 位 RGBA EXR，验证真实 OFX 子进程、版本差异、上游编辑失效、回跳、缓存后缺帧、修改尺寸和保存重开。CPU 与 GPU 指 Blender 合成器，OFX 效果本身使用 CPU。单独复测 TimeBlur 时用完整本机库执行 `python -B "$tests/check_canvas.py" --blender $blender --package $local --out $out --subframe`。该临时探针请求 T+0.05 等小数帧，检查 `SEQUENCE_SUBFRAME_UNAVAILABLE`、没有写图和重新连接正常帧后的恢复，未收录为用户可用节点。
+
 ## 如何查看证据
 
 - [matrix.csv](matrix.csv) 以 `effect` 为 SDK 入口标识，`bundle` 与 `ofx_index` 定位具体二进制中的插件，`ofx_id` 和 `version` 用于区分实现版本。`mode` 区分固定画幅、独立画幅和真正生成器。`ofx_backend` 是插件实际运算后端。`route` 区分 Render 与 IsIdentity。`cpu_compositor_runs`、`gpu_compositor_runs` 只统计各入口单独的默认输入检查。`rgba_compares` 对旧入口指两次基线比较，对新入口指额外 140 个用例中该节点作为末端输出且具有像素对照的次数，每个用例只计一次。`reference` 区分算法参考、参数响应和恢复对照。空白表示无此项数据。
