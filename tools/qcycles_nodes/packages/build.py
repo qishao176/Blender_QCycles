@@ -13,6 +13,7 @@ root = Path(__file__).resolve().parent
 sdk = Path(os.getenv("QX_SDK", root.parents[2])).resolve()
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("name", choices=["nedo", "motion", "sph", "library", "controls"])
+parser.add_argument("--host", type=Path, help="Blender executable for SPH asset export")
 parser.add_argument("--out", type=Path, default=root / "dist")
 args = parser.parse_args()
 dest = args.out.resolve()
@@ -65,9 +66,12 @@ def build(work):
     if not ofx:
         if args.name == "sph":
             # Build SPlisHSPlasH and link the adapter first (native.cmd, compile.cmd).
-            worker = src / "worker.exe"
-            names.append("THIRD_PARTY.txt")
-            name = "qx_sph"
+            if not args.host:
+                parser.error("Supply --host for the SPH simulation asset")
+            import sys
+            subprocess.run([sys.executable, "-B", root / "build_liquids.py", "sph",
+                            "--host", args.host, "--out", dest, "--sph-worker", src / "worker.exe"], check=True)
+            return
         else:
             if args.name == "motion":
                 motion_cuda(work)

@@ -148,11 +148,100 @@ def add_solver(tree, scene, replay=False):
     return group
 
 
+def add_flow(tree, scene):
+    """The simulation stores particles only. Each modifier owns its own native bake."""
+    g = bpy.data.node_groups.new("SPH · Flow", 'GeometryNodeTree')
+    def port(label, kind, value=None, out=False):
+        p = g.interface.new_socket(name=label, socket_type='NodeSocket' + kind,
+                                   in_out='OUTPUT' if out else 'INPUT')
+        if value is not None:
+            p.default_value = value
+            if kind == "Float":
+                p.force_non_field = True
+        return p
+    port("Initial Particles", "Geometry")
+    port("Emitter per Frame", "Geometry").description = "New points, with velocity in local units per second"
+    port("Collision Samples", "Geometry").description = "Surface points at most two radii apart"
+    port("Acceleration", "Vector", (0, 0, -9.81))
+    port("Radius", "Float", .025).min_value = .005
+    port("Drain Below Z", "Float", -2.)
+    port("Particles", "Geometry", out=True)
+    port("Point Cloud", "Geometry", out=True)
+    def new(kind, x, y, label=''):
+        node = g.nodes.new(kind)
+        node.location = x, y
+        node.label = label
+        return node
+    link = g.links.new
+    src = new("NodeGroupInput", -1350, 200)
+    dst = new("NodeGroupOutput", 1030, 200)
+    start = new("GeometryNodeSimulationInput", -1060, 320)
+    end = new("GeometryNodeSimulationOutput", 535, 280)
+    start.pair_with_output(end)
+    end.state_items[0].name = "Geometry"
+    link(src.outputs[0], start.inputs["Geometry"])
+    time = new("GeometryNodeInputSceneTime", -1300, -170)
+    index = new("GeometryNodeInputIndex", -1110, -310)
+    base = new("FunctionNodeIntegerMath", -1100, -100, "Frame ID range")
+    base.operation = 'MULTIPLY'
+    base.inputs[1].default_value = 50000
+    link(time.outputs["Frame"], base.inputs[0])
+    uid = new("FunctionNodeIntegerMath", -885, -100)
+    uid.operation = 'ADD'
+    link(base.outputs[0], uid.inputs[0])
+    link(index.outputs[0], uid.inputs[1])
+    birth = new("GeometryNodeSetID", -665, -40, "Emitter IDs")
+    link(src.outputs[1], birth.inputs[0])
+    link(uid.outputs[0], birth.inputs["ID"])
+    join = new("GeometryNodeJoinGeometry", -460, 260)
+    link(start.outputs["Geometry"], join.inputs[0])
+    # Native simulation initialization has zero elapsed time. Adding a layer
+    # there would produce two coincident layers on the first actual step.
+    emit = new("GeometryNodeSwitch", -450, 20, "Emit only on a time step")
+    emit.input_type = 'GEOMETRY'
+    link(start.outputs["Delta Time"], emit.inputs["Switch"])
+    link(birth.outputs[0], emit.inputs["True"])
+    link(emit.outputs[0], join.inputs[0])
+    step = add_solver(g, scene)
+    step.location = -200, 270
+    link(join.outputs[0], step.inputs[0])
+    link(src.outputs[2], step.inputs[1])
+    link(start.outputs["Delta Time"], step.inputs[2])
+    link(src.outputs[3], step.inputs[3])
+    link(src.outputs[4], step.inputs[4])
+    position = new("GeometryNodeInputPosition", -435, -260)
+    sep = new("ShaderNodeSeparateXYZ", -220, -260)
+    link(position.outputs[0], sep.inputs[0])
+    drain = new("FunctionNodeCompare", 25, -180, "Drain")
+    drain.data_type = 'FLOAT'
+    drain.operation = 'LESS_THAN'
+    link(sep.outputs[2], drain.inputs[0])
+    link(src.outputs[5], drain.inputs[1])
+    delete = new("GeometryNodeDeleteGeometry", 275, 230)
+    delete.domain = 'POINT'
+    link(step.outputs[0], delete.inputs[0])
+    link(drain.outputs[0], delete.inputs["Selection"])
+    link(delete.outputs[0], end.inputs["Geometry"])
+    link(end.outputs["Geometry"], dst.inputs[0])
+    cloud = new("GeometryNodeMeshToPoints", 780, 30)
+    cloud.mode = 'VERTICES'
+    link(end.outputs["Geometry"], cloud.inputs["Mesh"])
+    link(src.outputs[4], cloud.inputs["Radius"])
+    link(cloud.outputs[0], dst.inputs[1])
+    g.asset_mark()
+    g.asset_data.description = "SPH · emitter, sampled collider and drain. Bake particles before rendering."
+    group = tree.nodes.new("GeometryNodeGroup")
+    group.node_tree = g
+    group.width = 225
+    return group
+
+
 def register():
     api = bpy.qcycles_nodes
     if not {'simulation_zone_v1', 'menu_group_v1'} <= api.FEATURES:
         raise RuntimeError('需要带模拟区和节点组菜单支持的 QCycles SDK')
     api.register_node_module(__package__, __file__, menu_groups={
+        'flow': add_flow,
         'step': add_solver,
         'replay': lambda tree, scene: add_solver(tree, scene, replay=True),
     })

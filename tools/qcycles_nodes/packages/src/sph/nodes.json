@@ -11,6 +11,12 @@
   "timeout_ms": 15000,
   "nodes": [
     {
+      "id": "flow",
+      "template": "mesh_point",
+      "label": "流体模拟 · 发射与消亡",
+      "description": "原生模拟区推进粒子，连接每帧发射点与碰撞采样，保留速度和密度"
+    },
+    {
       "id": "step",
       "template": "mesh_point",
       "label": "单步流体",

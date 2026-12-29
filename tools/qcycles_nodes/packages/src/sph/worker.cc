@@ -116,7 +116,7 @@ static void advance(float *p, unsigned n, float elapsed, float radius, float max
 static void process(const Task &t, Reply &r) {
   require(t.header.opcode==MeshBatch && t.header.reserved==MeshPoint &&
           t.count && t.count<=50000 && t.column==12 && t.reserved==12 &&
-          !t.source_size && (!strcmp(t.effect,"step") || !strcmp(t.effect,"replay")), "USE_SPH_GROUP");
+          !t.source_size && (!strcmp(t.effect,"step") || !strcmp(t.effect,"flow") || !strcmp(t.effect,"replay")), "USE_SPH_GROUP");
   const unsigned n=unsigned(t.count);
   const size_t bytes=48*n;
   Map src(t.input,FILE_MAP_READ,sizeof(MeshSchema)+bytes+n);
@@ -135,7 +135,7 @@ static void process(const Task &t, Reply &r) {
   memcpy(dst.data,&schema+1,bytes);
   auto *p=static_cast<float *>(dst.data);
   const float elapsed=t.offset[0], radius=t.offset[1], h=t.offset[2];
-  if (!strcmp(t.effect,"step")) {
+  if (!strcmp(t.effect,"step") || !strcmp(t.effect,"flow")) {
     advance(p,n,elapsed,radius,h);
   } else {
     // Rebuild at exactly the same frame boundaries as the native step graph.
