@@ -5,7 +5,8 @@
     python tools/qcycles_nodes/export_sdk.py --checkout . HEAD --output nodes.patch
 
 This branch contains the native node changes against upstream Blender 5.3.1.
-The exporter stays in this repository. It is excluded from the SDK patch.
+The exporter, release kits and the optional fork-only DLSS test stay in this
+repository. SDK host tests remain in the portable patch.
 The upstream base and SDK commit must both be available locally.
 Review the patch before distribution. The path and content checks cannot
 detect every unrelated change or secret within an approved source file.
@@ -79,6 +80,13 @@ source/blender/render/intern/compositor.cc
 source/blender/render/intern/engine.cc
 source/blender/render/intern/pipeline.cc
 tools/qcycles_nodes/example_worker.hh
+tools/qcycles_nodes/tests/typed_inputs/verify.py
+tools/qcycles_nodes/tests/typed_inputs/worker.cc
+tools/qcycles_nodes/tests/variable_geometry/README.md
+tools/qcycles_nodes/tests/variable_geometry/native_components.py
+tools/qcycles_nodes/tests/variable_geometry/faults.inc
+tools/qcycles_nodes/tests/variable_geometry/run.py
+tools/qcycles_nodes/tests/variable_geometry/worker.cc
 tools/qcycles_nodes/controls/__init__.py
 tools/qcycles_nodes/controls/blender_manifest.toml
 tools/qcycles_nodes/controls/build.py
@@ -172,6 +180,11 @@ def export(checkout, commit, scratch):
     raw = git(*DIFF, "--raw", "-z", BLENDER, tip).split(b"\0")[:-1]
     require(len(raw) % 2 == 0, "Expected one path per diff record")
     for record, path in zip(raw[::2], raw[1::2]):
+        # Package artifacts, external dependencies and this fork-only test never enter
+        # the source patch. Keep the allowlist and regular-file checks for all SDK paths.
+        if (path.startswith(b"tools/qcycles_nodes/packages/") or
+                path == b"tests/qcycles_nodes/test_gizmo_ipr.py"):
+            continue
         require(record.startswith((b":000000 100644 ", b":100644 100644 ")) and
                 record.endswith((b" A", b" M")), "Only added or modified regular files are supported")
         paths.add(path.decode())

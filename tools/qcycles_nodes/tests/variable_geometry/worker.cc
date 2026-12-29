@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// A test fixture only. Never bundle this executable with production packages.
+constexpr char package_key[] = "qx_variable_test@0.1.0";
+#include "example_worker.hh"
+#include <cstdlib>
+#include <vector>
+
+enum Fault {
+#define QX_CASE(id, expected) id,
+#include "faults.inc"
+#undef QX_CASE
+  NumFaults
+};
+
+struct MovedPoint {
+  float co[3];
+  int key;
+};
+
+struct Pending {
+  uint64_t request;
+  OutputShape shape;
+  int fault;
+  float x;
+  std::vector<MovedPoint> moved;
+};
+
+struct Input {
+  const Task &task;
+  const SocketPlane *table;
+  size_t capacity;
+  uint32_t index = 0;
+
+  template<typename T>
+  const T *get(const char *id, uint32_t type, uint32_t domain, uint32_t width, size_t count)
+  {
+    if (index >= task.column) throw InvalidProgram;
+    const auto &p = table[index++];
+    if (!same(p.id, id) || p.type != type || p.shape != domain || p.stride != width*sizeof(T) ||
+        p.count != count || p.access != (count ? 1 : 0) ||
+        !valid_range(p.offset, count, p.stride, capacity)) {
+      throw InvalidProgram;
+    }
+    return reinterpret_cast<const T *>(reinterpret_cast<const char *>(table)+p.offset);
+  }
+};
+
+static uint32_t describe(const Task &task, Reply &r, Pending &saved)
+{
+  saved = {};
+  Section in(task.input), out(task.output);
+  if (task.count != 1 || task.column < 4 || task.column > 18 || !in.map(FILE_MAP_READ, 0) ||
+      !out.map(FILE_MAP_WRITE, sizeof(OutputShape)+guard_size)) return MappingFailed;
+  MEMORY_BASIC_INFORMATION mem{};
+  if (!VirtualQuery(in.data, &mem, sizeof(mem)) || task.column*sizeof(SocketPlane) > mem.RegionSize)
+    return MappingFailed;
+  auto *table = static_cast<const SocketPlane *>(in.data);
+  Input input{task, table, mem.RegionSize};
+  const bool step = same(task.effect, "step");
+  const bool mesh_input = !same(task.effect, "point_read");
+  const bool mesh_output = !same(task.effect, "points") && !same(task.effect, "point_read");
+  const bool reader = same(task.effect, "read") || same(task.effect, "point_read");
+  const size_t n = table[0].count;
+  const float *pos = input.get<float>("source", Positions, PointData, 3, n);
+  if (same(task.effect, "point_move")) {
+    // This ordinary POINTS operation knows nothing about curves, instances,
+    // selections or Blender references. Input order and integer keys survive.
+    if (task.column != 4 || n > 100000) return InvalidProgram;
+    const int *key = input.get<int>("ctrl_id", Int32, PointData, 1, n);
+    const float *delta = input.get<float>("displace", Vec3, PointData, 3, n);
+    const float gain = *input.get<float>("gain", Scalar, Single, 1, 1);
+    std::vector<int> keys;
+    keys.reserve(n);
+    saved.moved.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      keys.push_back(key[i]);
+      saved.moved[i].key = key[i];
+      for (int j = 0; j < 3; ++j) {
+        saved.moved[i].co[j] = pos[i*3+j] + delta[i*3+j]*gain;
+      }
+    }
+    std::sort(keys.begin(), keys.end());
+    if (std::adjacent_find(keys.begin(), keys.end()) != keys.end()) {
+      strcpy_s(r.diagnostic, "DUPLICATE_CONTROL_ID");
+      return ComputationFailed;
+    }
+    saved.request = task.header.request;
+    saved.shape = {NewPoints, uint32_t(n), 0, 0, 0, 0};
+    r.stride = sizeof(OutputShape);
+    r.bytes = sizeof(OutputShape);
+    r.count = 1;
+    r.access = 2;
+    r.format = NewPoints;
+    memcpy(out.data, &saved.shape, sizeof(saved.shape));
+    return Ok;
+  }
+  if (mesh_input) {
+    input.get<int>("source", EdgePairs, EdgeData, 2, table[1].count);
+    input.get<int>("source", FaceStarts, FaceData, 1, table[2].count);
+    input.get<int>("source", VertexIndices, CornerData, 1, table[3].count);
+    input.get<int>("source", EdgeIndices, CornerData, 1, table[4].count);
+  }
+  if (reader) {
+    const int *ids = input.get<int>("id", Int32, PointData, 1, n);
+    const float *v = input.get<float>("velocity", Vec3, PointData, 3, n);
+    for (size_t i = 0; i < n; ++i) {
+      if (pos[3*i] != pos[0]+float(i) || pos[3*i+1] != float(i == 2) || pos[3*i+2] != 0 ||
+          ids[i] != -int(i)-1 || v[3*i] != .125f || v[3*i+1] != float(i) || v[3*i+2] != -3)
+        return InvalidProgram;
+    }
+    if (mesh_input) {
+      const int *b = input.get<int>("marked", Boolean, EdgeData, 1, table[1].count);
+      const float *f = input.get<float>("ratio", Scalar, FaceData, 1, table[2].count-1);
+      const float *c = input.get<float>("uvtest", Vec3, CornerData, 3, table[3].count);
+      for (size_t i = 0; i < table[1].count; ++i) if (b[i] != int(i%2)) return InvalidProgram;
+      if (table[2].count > 1 && f[0] != .625f) return InvalidProgram;
+      for (size_t i = 0; i < table[3].count; ++i)
+        if (c[3*i] != float(i) || c[3*i+1] != .5f || c[3*i+2] != 2) return InvalidProgram;
+    }
+  }
+  const int count = *input.get<int>("count", Int32, Single, 1, 1);
+  const int fault = *input.get<int>("fault", Int32, Single, 1, 1);
+  const int enabled = *input.get<int>("enabled", Boolean, Single, 1, 1);
+  float amount = *input.get<float>(step ? "delta_time" : "offset", Scalar, Single, 1, 1);
+  if (step) {
+    SimulationSample sample;
+    memcpy(&sample, input.get<uint8_t>("$simulation", SimulationInfo, Single, sizeof(sample), 1),
+           sizeof(sample));
+    if (sample.zone < 0 || !(sample.fps > 0) || !std::isfinite(sample.frame)) return Unsupported;
+    amount *= sample.fps;
+  }
+  if (count < 0 || count > 1000000 || fault < Good || fault >= NumFaults ||
+      (enabled != 0 && enabled != 1) || input.index != task.column) return InvalidProgram;
+  saved.x = (n ? pos[0] : 0) + (enabled ? amount : 0);
+  saved.request = task.header.request;
+  saved.fault = fault;
+  auto &s = saved.shape;
+  s.kind = mesh_output ? NewMesh : NewPoints;
+  s.points = count;
+  if (mesh_output && count >= 3) {
+    s.edges = 3;
+    s.faces = 1;
+    s.corners = 3;
+  }
+  r.stride = sizeof(OutputShape);
+  r.bytes = sizeof(OutputShape);
+  r.count = 1;
+  r.access = 2;
+  r.format = s.kind;
+  switch (fault) {
+    case TooManyPoints: s.points = UINT32_MAX; break;
+    case TooManyCorners: s.corners = max_points; break;
+    case EdgesWithoutPoints: s.points = 0; s.edges = 1; break;
+    case ShortFace: s.corners = 2; break;
+    case CornersWithoutFaces: s.faces = 0; break;
+    case WrongKind: s.kind = mesh_output ? NewPoints : NewMesh; break;
+    case Reserved: s.reserved = 1; break;
+    case OverBudget: s.points = 4000000; break;  // Declaration only. Never allocated by the fixture.
+    case DescribeCount: r.count = 2; break;
+    case DescribeOffset: r.offset = 4; break;
+    case DescribeBytes: ++r.bytes; break;
+    case DescribeAccess: r.access = 1; break;
+    case DescribeStride: r.stride = 4; break;
+    case DescribeFormat: r.format = SocketPlanes; break;
+    // Only the known test sentinel inside the explicitly mapped trailer is changed.
+    case DescribeGuard: static_cast<uint8_t *>(out.data)[sizeof(OutputShape)] = 0; break;
+    case DescribeOom: return CpuOom;
+    case DescribeExit: ExitProcess(83);
+    case DuplicateEdge: s.edges = 2; s.faces = s.corners = 0; break;
+  }
+  memcpy(out.data, &s, sizeof(s));
+  return Ok;
+}
+
+static uint32_t fill(const Task &task, Reply &r, const Pending &saved)
+{
+  const auto &s = saved.shape;
+  if (same(task.effect, "point_move")) {
+    const size_t size = 16ull*s.points;
+    Section out(task.output);
+    if (task.input || task.header.request != saved.request || task.count != size ||
+        s.kind != NewPoints || saved.moved.size() != s.points ||
+        !out.map(FILE_MAP_WRITE, size+guard_size)) return MappingFailed;
+    float *co = static_cast<float *>(out.data);
+    int *key = reinterpret_cast<int *>(co + 3*s.points);
+    for (size_t i = 0; i < s.points; ++i) {
+      memcpy(co + 3*i, saved.moved[i].co, 12);
+      key[i] = saved.moved[i].key;
+    }
+    r.bytes = size;
+    r.count = size/4;
+    r.stride = 4;
+    r.access = 2;
+    r.format = SocketPlanes;
+    return Ok;
+  }
+  const auto fault = saved.fault;
+  const bool mesh = s.kind == NewMesh;
+  const size_t size = 28ull*s.points + (mesh ? 12ull*s.edges + 8ull*s.faces + 4 + 20ull*s.corners : 0);
+  Section dst(task.output);
+  if (task.input || task.header.request != saved.request || task.count != size ||
+      s.points > 1000000 || (s.kind != NewMesh && s.kind != NewPoints) ||
+      !dst.map(FILE_MAP_WRITE, size+guard_size)) return MappingFailed;
+  if (fault == FillOom) return CpuOom;
+  if (fault == FillGpuOom) return GpuOom;
+  if (fault == FillExit) ExitProcess(91);
+  if (fault == FillAbort) {
+    // Exercise an abrupt CRT failure in this disposable worker without a
+    // Windows Error Reporting dialog or a machine-wide settings change.
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    std::abort();
+  }
+  if (fault == FillTimeout || fault == FillCancel) Sleep(6000);
+
+  auto *p = static_cast<float *>(dst.data);
+  auto *e = reinterpret_cast<int *>(p+3*s.points);
+  auto *offsets = e+2*s.edges;
+  auto *vertices = offsets + (mesh ? s.faces+1 : 0);
+  auto *indices = vertices+s.corners;
+  auto *id = indices+s.corners;
+  auto *v = reinterpret_cast<float *>(id+s.points);
+  auto *marked = reinterpret_cast<int *>(v+3*s.points);
+  auto *ratio = reinterpret_cast<float *>(marked+s.edges);
+  auto *cc = ratio+s.faces;
+  if (reinterpret_cast<uint8_t *>(cc+3*s.corners) != static_cast<uint8_t *>(dst.data)+size)
+    return InvalidProgram;
+  if (mesh) {
+    offsets[0] = 0;
+    if (s.faces) {
+      offsets[1] = 3;
+      ratio[0] = .625f;
+    }
+    for (uint32_t i = 0; i < s.edges; ++i) {
+      e[2*i] = i;
+      e[2*i+1] = (i+1)%s.edges;
+      marked[i] = i%2;
+    }
+    for (uint32_t i = 0; i < s.corners; ++i) {
+      vertices[i] = indices[i] = i;
+      cc[3*i] = float(i);
+      cc[3*i+1] = .5f;
+      cc[3*i+2] = 2;
+    }
+  }
+  for (uint32_t i = 0; i < s.points; ++i) {
+    p[3*i] = saved.x + float(i);
+    p[3*i+1] = float(i == 2);
+    p[3*i+2] = 0;
+    id[i] = -int(i)-1;  // Includes 0xffffffff, a perfectly valid signed integer.
+    v[3*i] = .125f;
+    v[3*i+1] = float(i);
+    v[3*i+2] = -3.f;
+  }
+
+  r.bytes = size;
+  r.count = size/4;
+  r.stride = 4;
+  r.access = 2;
+  r.format = SocketPlanes;
+  // The failure fixtures below all use a three-vertex output.
+  if (fault != Good && s.points != 3) return InvalidProgram;
+  if (!mesh && fault != Good && fault != NanPosition && fault != InfiniteVelocity &&
+      fault != WarningOutput)
+    return InvalidProgram;
+  switch (fault) {
+    case FillBytes: r.bytes += 4; break;
+    case FillCount: ++r.count; break;
+    case FillFormat: r.format = MeshColumns; break;
+    case FillStride: r.stride = 8; break;
+    case FillAccess: r.access = 1; break;
+    case FillOffset: r.offset = 4; break;
+    case WarningOutput: strcpy_s(r.diagnostic, "WARNING Valid sample"); break;
+    case FillGuard: static_cast<uint8_t *>(dst.data)[size+guard_size-1] = 0; break;
+    case EdgeOutside: e[0] = 3; break;
+    case SelfEdge: e[1] = e[0]; break;
+    case FaceStart: offsets[0] = 1; break;
+    case FaceEnd: offsets[1] = 2; break;
+    case CornerVertex: vertices[0] = -1; break;
+    case CornerEdge: indices[1] = 3; break;
+    case EdgeAssociation: indices[1] = 2; break;
+    case NanPosition: p[2] = std::numeric_limits<float>::quiet_NaN(); break;
+    case InfiniteVelocity: v[8] = -std::numeric_limits<float>::infinity(); break;
+    case NotBool: marked[2] = 2; break;
+    case NanFace: ratio[0] = std::numeric_limits<float>::quiet_NaN(); break;
+    case InfiniteCorner: cc[8] = std::numeric_limits<float>::infinity(); break;
+  }
+  return Ok;
+}
+
+static uint32_t run(const Task &task, Reply &r)
+{
+  static Pending saved{};
+  if (task.header.opcode == DescribeOutput) return describe(task, r, saved);
+  if (task.header.opcode != FillOutput) return InvalidProgram;
+  const Pending snapshot = std::move(saved);
+  saved = {};
+  return fill(task, r, snapshot);
+}
