@@ -302,6 +302,8 @@ enum eNodeTree_Flag : int {
    * adding "Weight" input sockets.
    */
   NTREE_IS_GPU_SHADER_INTERNAL = 1 << 6,
+  /** Allow a second 64-state word for this LPE graph. */
+  NTREE_LPE_EXTENDED_STATES = 1 << 7,
 };
 ENUM_OPERATORS(eNodeTree_Flag)
 

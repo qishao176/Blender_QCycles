@@ -13,6 +13,14 @@ import bpy
 CONTEXT = "CyclesPhotonCaustics"
 
 _GPU_GUIDING_ZH = {
+    'Extend Event States to 128': '将事件计数扩展到 128 条',
+    'Allow 128 matcher states per LPE phase. Graphs above 64 states use additional path memory. Individual event counts are unchanged': '每个 LPE 阶段允许 128 个匹配状态。超过 64 个状态时会额外占用路径内存。单个事件节点的次数上限不变',
+    'Prewarm OptiX Render Kernels': '预热 OptiX 渲染内核',
+    'Includes OptiX denoisers': '包含 OptiX 降噪器',
+    'Compilation runs synchronously.': '编译期间界面会暂停响应',
+    'Progress is shown in the system console.': '可在系统控制台查看进度',
+    'Geometry Profile': '几何配置',
+    'Render Method': '渲染方法',
     'GPU Surface Path Guiding': 'GPU 表面路径引导',
     'GPU Guiding Training Samples': 'GPU 引导训练采样',
     'Training Samples': '训练样本',

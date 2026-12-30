@@ -126,7 +126,10 @@ class OptiXDevice : public CUDADevice {
 
  private:
   enum class ModuleLoad { Render, Prewarm, Reuse };
-  bool load_kernels(uint64_t kernel_features, ModuleLoad mode);
+  bool load_kernels(uint64_t kernel_features,
+                    ModuleLoad mode,
+                    bool link_intersection = true,
+                    bool link_shading = true);
   bool prewarm_denoisers();
   OptixTraversableHandle tlas_handle = 0;
   vector<unique_ptr<device_only_memory<char>>> delayed_free_bvh_memory;

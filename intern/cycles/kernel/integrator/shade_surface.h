@@ -322,9 +322,9 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
   /* Write Light-group, +1 as light-group is int but we need to encode into a uint8_t. */
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lightgroup) = light_group + 1;
   if (kernel_data.film.lpe_state_count && mnee_vertex_count == 0) {
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse) = 0;
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_glossy) = 0;
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_transmission) = 0;
+    LPE_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse, LPEMask{});
+    LPE_STATE_WRITE(shadow_state, shadow_path, lpe_glossy, LPEMask{});
+    LPE_STATE_WRITE(shadow_state, shadow_path, lpe_transmission, LPEMask{});
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse_weight) = one_spectrum();
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_glossy_weight) = zero_spectrum();
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_weight) = INTEGRATOR_STATE(

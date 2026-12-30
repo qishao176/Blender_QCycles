@@ -589,7 +589,7 @@ ccl_device_inline void film_write_emission_or_background_pass(
   const bool is_shadowcatcher = (path_flag & PATH_RAY_SHADOW_CATCHER_HIT) != 0;
   if (!is_shadowcatcher && kernel_data.film.lpe_state_count) {
     film_write_lpe(kg,
-                   INTEGRATOR_STATE(state, path, lpe_states),
+                   LPE_STATE_READ(state, path, lpe_states),
                    INTEGRATOR_STATE(state, path, lpe_weight),
                    light_object,
                    contribution,
@@ -808,7 +808,7 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
       const int object = INTEGRATOR_STATE(state, shadow_path, lpe_light_object);
       const int shader = INTEGRATOR_STATE(state, shadow_path, lpe_light_shader);
       film_write_lpe(kg,
-                     INTEGRATOR_STATE(state, shadow_path, lpe_diffuse),
+                     LPE_STATE_READ(state, shadow_path, lpe_diffuse),
                      weight,
                      object,
                      contribution * wd,
@@ -818,7 +818,7 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
                      INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx),
                      (path_flag & PATH_RAY_SHADOW_CAUSTICS) != 0);
       film_write_lpe(kg,
-                     INTEGRATOR_STATE(state, shadow_path, lpe_glossy),
+                     LPE_STATE_READ(state, shadow_path, lpe_glossy),
                      weight,
                      object,
                      contribution * wg,
@@ -828,7 +828,7 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
                      INTEGRATOR_STATE(state, shadow_path, deep_surface_sample_idx),
                      (path_flag & PATH_RAY_SHADOW_CAUSTICS) != 0);
       film_write_lpe(kg,
-                     INTEGRATOR_STATE(state, shadow_path, lpe_transmission),
+                     LPE_STATE_READ(state, shadow_path, lpe_transmission),
                      weight,
                      object,
                      contribution * (one_spectrum() - wd - wg),

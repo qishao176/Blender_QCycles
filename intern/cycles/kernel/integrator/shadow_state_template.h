@@ -57,8 +57,11 @@ KERNEL_STRUCT_MEMBER(shadow_path,
 KERNEL_STRUCT_MEMBER(shadow_path, SpectrumCompressedOnGPU, pass_diffuse_weight, KERNEL_FEATURE_LIGHT_PASSES)
 KERNEL_STRUCT_MEMBER(shadow_path, SpectrumCompressedOnGPU, pass_glossy_weight, KERNEL_FEATURE_LIGHT_PASSES)
 KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_diffuse, KERNEL_FEATURE_NODE_AOV)
+KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_diffuse_extra, KERNEL_FEATURE_LPE_EXTENDED)
 KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_glossy, KERNEL_FEATURE_NODE_AOV)
+KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_glossy_extra, KERNEL_FEATURE_LPE_EXTENDED)
 KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_transmission, KERNEL_FEATURE_NODE_AOV)
+KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_transmission_extra, KERNEL_FEATURE_LPE_EXTENDED)
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, lpe_diffuse_weight, KERNEL_FEATURE_NODE_AOV)
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, lpe_glossy_weight, KERNEL_FEATURE_NODE_AOV)
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, lpe_weight, KERNEL_FEATURE_NODE_AOV)
@@ -66,6 +69,7 @@ KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_light_object, KERNEL_FEATURE_NODE_AOV
 KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_receiver_object, KERNEL_FEATURE_NODE_AOV)
 KERNEL_STRUCT_MEMBER(shadow_path, float, lpe_reference_weight, KERNEL_FEATURE_LPE_SHADOW)
 KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_reference_mask, KERNEL_FEATURE_LPE_SHADOW)
+KERNEL_STRUCT_MEMBER(shadow_path, uint64_t, lpe_reference_mask_extra, KERNEL_FEATURE_LPE_EXTENDED)
 /* Reuse one shadow path for the actual ray (-1), then each matching reference rule.
  * Storage is independent of the number of rules and of Shadow Color / AO settings. */
 KERNEL_STRUCT_MEMBER(shadow_path, int, lpe_shadow_rule, KERNEL_FEATURE_LPE_SHADOW)

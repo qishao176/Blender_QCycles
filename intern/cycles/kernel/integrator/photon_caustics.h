@@ -2544,18 +2544,18 @@ ccl_device_inline void photon_caustics_lpe_accum(KernelGlobals kg,
     }
   }
 #endif
-  const uint64_t active = INTEGRATOR_STATE(state, path, lpe_states);
+  const LPEMask active = LPE_STATE_READ(state, path, lpe_states);
   const bool skip = !volume && INTEGRATOR_STATE(state, path, lpe_skip_surface);
-  uint64_t states[3];
+  LPEMask states[3];
   states[0] = skip ?
                   active :
                   lpe_transition(
                       kg, active, sd->object, sd->shader, volume ? LPE_VOLUME : LPE_DIFFUSE, true);
   states[1] = (skip || volume) ?
-                  0 :
+                  LPEMask{} :
                   lpe_transition(kg, active, sd->object, sd->shader, LPE_GLOSSY, true);
   states[2] = (skip || volume) ?
-                  0 :
+                  LPEMask{} :
                   lpe_transition(kg, active, sd->object, sd->shader, LPE_TRANSMISSION, true);
 
   /* Crossing views already select the right compact GPU event block and the
@@ -2850,8 +2850,8 @@ ccl_device void integrator_photon_caustics_gather(KernelGlobals kg,
     BsdfEval total;
     bsdf_eval_init(&total, zero_spectrum());
     const int lpe_state_count = kernel_data.film.lpe_state_count;
-    kernel_assert(lpe_state_count <= 64);
-    Spectrum lpe_contributions[64];
+    kernel_assert(lpe_state_count <= LPE_STATE_CAPACITY);
+    Spectrum lpe_contributions[LPE_STATE_CAPACITY];
     for (int i = 0; i < lpe_state_count; ++i) {
       lpe_contributions[i] = zero_spectrum();
     }
@@ -2991,8 +2991,8 @@ ccl_device void photon_caustics_volume_gather(KernelGlobals kg,
     BsdfEval total;
     bsdf_eval_init(&total, zero_spectrum());
     const int lpe_state_count = kernel_data.film.lpe_state_count;
-    kernel_assert(lpe_state_count <= 64);
-    Spectrum lpe_contributions[64];
+    kernel_assert(lpe_state_count <= LPE_STATE_CAPACITY);
+    Spectrum lpe_contributions[LPE_STATE_CAPACITY];
     for (int i = 0; i < lpe_state_count; ++i) {
       lpe_contributions[i] = zero_spectrum();
     }

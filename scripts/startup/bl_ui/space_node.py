@@ -280,6 +280,22 @@ class NODE_HT_header(Header):
         sub.popover(panel="NODE_PT_overlay", text="")
 
 
+class NODE_PT_lpe_advanced(Panel):
+    bl_space_type = 'NODE_EDITOR'
+    bl_region_type = 'UI'
+    bl_category = "LPE"
+    bl_label = "Advanced"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        space = context.space_data
+        return space and space.tree_type == 'LPENodeTree' and space.edit_tree
+
+    def draw(self, context):
+        self.layout.prop(context.space_data.edit_tree, "use_extended_states")
+
+
 class NODE_PT_lpe_state_budget(Panel):
     bl_space_type = 'NODE_EDITOR'
     bl_region_type = 'UI'
@@ -1467,6 +1483,7 @@ classes = (
     NODE_MT_lpe_color,
     NODE_MT_lpe_tools,
     NODE_PT_lpe_state_budget,
+    NODE_PT_lpe_advanced,
     NODE_MT_editor_menus,
     NODE_MT_add,
     NODE_MT_swap,

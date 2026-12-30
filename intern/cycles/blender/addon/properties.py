@@ -2957,6 +2957,10 @@ class CyclesPreferences(bpy.types.AddonPreferences):
             row = layout.row()
             devices = self.get_device_list(compute_device_type)
             self._draw_devices(row, compute_device_type, devices)
+            if compute_device_type == 'OPTIX' and any(d[1] == 'OPTIX' and d[8] for d in devices):
+                col = layout.column()
+                col.operator_context = 'INVOKE_DEFAULT'
+                col.operator("cycles.prewarm_optix_cache", icon='RENDER_STILL')
 
         layout.separator()
         layout.prop(self, "shader_cache_directory")

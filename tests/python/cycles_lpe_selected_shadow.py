@@ -210,6 +210,10 @@ def check_disabled_sources(directory, scene, tree, source, caster_node, receiver
         assert '64 LPE state budget' in str(error), str(error)
     else:
         raise AssertionError('Bound shadow rules must respect the 64-state limit')
+    tree.use_extended_states = True
+    extended = render(directory, 'extended_shadow_rules')
+    close(extended['LPE_Hidden63'], extended['LPE_SelectedShadow'], 'High-word reference ray')
+    tree.use_extended_states = False
     for target in targets:
         tree.nodes.remove(target)
     while len(output.path_items) > 2:

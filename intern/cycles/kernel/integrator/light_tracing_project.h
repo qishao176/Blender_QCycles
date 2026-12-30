@@ -274,7 +274,7 @@ ccl_device void project_surface(KernelGlobals kg,
                                   sd,
                                   eval,
                                   rgb_to_spectrum(float3(v.flux)) * scale * spectral_weight,
-                                  INTEGRATOR_STATE(state, path, lpe_states));
+                                  LPE_STATE_READ(state, path, lpe_states));
     }
     if (!point_record(result, size_t(raster.y) * size_t(cam.width) + size_t(raster.x), value)) {
       return;

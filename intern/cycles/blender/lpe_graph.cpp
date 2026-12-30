@@ -16,6 +16,7 @@
 
 #include "kernel/svm/color_util.h"
 #include "kernel/svm/math_util.h"
+#include "kernel/types.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -1023,6 +1024,9 @@ LPEGraph compile_lpe_graph(const blender::bNodeTree &tree, string &error, const 
                           const string &preview_output)
 {
   Compiler compiler(tree, error);
+  if (tree.flag & blender::NTREE_LPE_EXTENDED_STATES) {
+    compiler.graph.state_limit = LPE_STATE_CAPACITY;
+  }
   compiler.graph.program->viewport = preview;
   Context root;
   std::set<string> names;

@@ -536,24 +536,30 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
     kfilm->pass_stride += pass->get_info().num_components;
   }
 
-  kfilm->lpe_initial_low = uint(lpe_initial);
-  kfilm->lpe_initial_high = uint(lpe_initial >> 32);
-  kfilm->lpe_state_count = int(lpe_states.size());
+  kfilm->lpe_initial_low = uint(lpe_initial.low);
+  kfilm->lpe_initial_high = uint(lpe_initial.low >> 32);
+  kfilm->lpe_initial_extra_low = uint(lpe_initial.high);
+  kfilm->lpe_initial_extra_high = uint(lpe_initial.high >> 32);
+  kfilm->lpe_state_count = uint16_t(lpe_states.size());
   kfilm->lpe_shadow_count = 0;
   kfilm->lpe_state_offset = 0;
   kfilm->lpe_independent_photon = lpe_independent_photon;
-  kfilm->lpe_native_count = int(lpe_states.size());
-  kfilm->lpe_native_initial_low = uint(lpe_initial);
-  kfilm->lpe_native_initial_high = uint(lpe_initial >> 32);
+  kfilm->lpe_native_count = uint16_t(lpe_states.size());
+  kfilm->lpe_native_initial_low = uint(lpe_initial.low);
+  kfilm->lpe_native_initial_high = uint(lpe_initial.low >> 32);
+  kfilm->lpe_native_initial_extra_low = uint(lpe_initial.high);
+  kfilm->lpe_native_initial_extra_high = uint(lpe_initial.high >> 32);
   kfilm->lpe_photon_count = int(photon_lpe_states.size());
-  kfilm->lpe_photon_initial_low = uint(photon_lpe_initial);
-  kfilm->lpe_photon_initial_high = uint(photon_lpe_initial >> 32);
+  kfilm->lpe_photon_initial_low = uint(photon_lpe_initial.low);
+  kfilm->lpe_photon_initial_high = uint(photon_lpe_initial.low >> 32);
+  kfilm->lpe_photon_initial_extra_low = uint(photon_lpe_initial.high);
+  kfilm->lpe_photon_initial_extra_high = uint(photon_lpe_initial.high >> 32);
   if (!lpe_states.empty() || !photon_lpe_states.empty()) {
     /* Source-only LPE outputs can include camera-visible World radiance even
      * with transparent film and no exported Environment pass. The background
      * shader must run, but pass_background may safely remain PASS_UNUSED. */
     for (size_t i = 0; i < lpe_states.size(); i++) {
-      if (!(lpe_states[i].flags & LPE_MASK_TARGET) && (lpe_initial & (uint64_t(1) << i)) &&
+      if (!(lpe_states[i].flags & LPE_MASK_TARGET) && (lpe_initial & lpe_bit(int(i))) &&
           lpe_states[i].pass_offset != PASS_UNUSED && lpe_states[i].light_count != 0)
       {
         kfilm->light_pass_flag |= PASSMASK(BACKGROUND);
@@ -1047,6 +1053,9 @@ uint64_t Film::get_kernel_features(const Scene *scene) const
   uint64_t kernel_features = lpe_states.empty() && photon_lpe_states.empty() ?
                                  0 :
                                  KERNEL_FEATURE_NODE_AOV;
+  if (lpe_states.size() > 64 || photon_lpe_states.size() > 64) {
+    kernel_features |= KERNEL_FEATURE_LPE_EXTENDED;
+  }
   for (const KernelLPEState &state : lpe_states) {
     if (state.flags & LPE_SHADOW) {
       /* Reference rays use native all-hit traversal even with opaque casters only. */

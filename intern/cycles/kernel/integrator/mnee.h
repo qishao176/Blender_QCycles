@@ -798,7 +798,7 @@ ccl_device_inline ShaderEvalResult mnee_path_contribution(KernelGlobals kg,
                                                           ccl_private ManifoldVertex *vertices,
                                                           ccl_private Spectrum *throughput,
                                                           ccl_private float3 *r_receiver_wo,
-                                                          ccl_private uint64_t *r_lpe_states)
+                                                          ccl_private LPEMask *r_lpe_states)
 {
   float wo_len;
   float3 wo = normalize_len(vertices[0].p - sd->P, &wo_len);
@@ -809,14 +809,14 @@ ccl_device_inline ShaderEvalResult mnee_path_contribution(KernelGlobals kg,
 
   /* The manifold vertices do not run through ordinary path-event callbacks.
    * Carry each receiver lobe through the solved chain without changing its PDF. */
-  uint64_t lpe_diffuse = 0, lpe_glossy = 0, lpe_transmission = 0;
+  LPEMask lpe_diffuse = {}, lpe_glossy = {}, lpe_transmission = {};
   if (kernel_data.film.lpe_state_count) {
-    const uint64_t active = INTEGRATOR_STATE(state, path, lpe_states);
+    const LPEMask active = LPE_STATE_READ(state, path, lpe_states);
     const bool skip = INTEGRATOR_STATE(state, path, lpe_skip_surface);
     lpe_diffuse = skip ? active :
                          lpe_transition(kg, active, sd->object, sd->shader, LPE_DIFFUSE, true);
-    lpe_glossy = skip ? 0 : lpe_transition(kg, active, sd->object, sd->shader, LPE_GLOSSY, true);
-    lpe_transmission = skip ? 0 :
+    lpe_glossy = skip ? LPEMask{} : lpe_transition(kg, active, sd->object, sd->shader, LPE_GLOSSY, true);
+    lpe_transmission = skip ? LPEMask{} :
                               lpe_transition(
                                   kg, active, sd->object, sd->shader, LPE_TRANSMISSION, true);
   }
@@ -998,7 +998,7 @@ ccl_device_inline ShaderEvalResult kernel_path_mnee_sample(KernelGlobals kg,
                                                            ccl_private Spectrum *throughput,
                                                            ccl_private float3 *r_receiver_wo,
                                                            ccl_private int &r_vertex_count,
-                                                           ccl_private uint64_t *r_lpe_states)
+                                                           ccl_private LPEMask *r_lpe_states)
 {
   /*
    * 1. send seed ray from shading point to light sample position (or along sampled light

@@ -1111,6 +1111,7 @@ void PathTraceWorkGPU::query_slice(const QuerySlice &s, QuerySliceResult &out)
   local.data.integrator.seed = hash_uint2(original.integrator.seed, 0x51e527u);
   local.data.film.lpe_state_count = local.data.film.lpe_shadow_count = 0;
   local.data.film.lpe_initial_low = local.data.film.lpe_initial_high = 0;
+  local.data.film.lpe_initial_extra_low = local.data.film.lpe_initial_extra_high = 0;
   local.data.film.pass_sample_count = local.data.film.pass_adaptive_aux_buffer = PASS_UNUSED;
   scratch.diagnostic_slots_ = slots;
   scratch.query_viewport_guide_ = &integrator_state_gpu_;
@@ -1279,8 +1280,8 @@ bool PathTraceWorkGPU::apply_viewport_projection(const LTViewport &view,
 bool PathTraceWorkGPU::projection_routes(vector<int> &offsets, vector<int> &routes) const
 {
   const auto &film = device_scene_->data.film;
-  /* The split table may hold 128 states, but the GPU matcher has 64 slots per phase. */
-  if (film.lpe_state_count < 0 || film.lpe_state_count > 64 || film.lpe_state_offset < 0 ||
+  /* Each phase has its own mask and shares a concatenated state table. */
+  if (film.lpe_state_count > LPE_STATE_CAPACITY || film.lpe_state_offset < 0 ||
       size_t(film.lpe_state_offset) + film.lpe_state_count > device_scene_->lpe_states.size())
   {
     device_->set_error("Invalid Light Tracing LPE phase range.");

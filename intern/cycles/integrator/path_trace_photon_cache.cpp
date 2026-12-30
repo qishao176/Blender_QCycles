@@ -100,6 +100,10 @@ void PathTrace::select_photon_lpe_program(const bool photon)
   film.lpe_state_offset = photon ? film.lpe_native_count : 0;
   film.lpe_state_count = photon ? film.lpe_photon_count : film.lpe_native_count;
   film.lpe_initial_low = photon ? film.lpe_photon_initial_low : film.lpe_native_initial_low;
+  film.lpe_initial_extra_low = photon ? film.lpe_photon_initial_extra_low :
+                                        film.lpe_native_initial_extra_low;
+  film.lpe_initial_extra_high = photon ? film.lpe_photon_initial_extra_high :
+                                         film.lpe_native_initial_extra_high;
   film.lpe_initial_high = photon ? film.lpe_photon_initial_high : film.lpe_native_initial_high;
   film.lpe_shadow_count = photon ? 0 : film.lpe_native_shadow_count;
   device_->const_copy_to("data", &device_scene_->data, sizeof(KernelData));

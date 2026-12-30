@@ -74,6 +74,7 @@ struct LPEOutput {
 
 /* Display-only graph rebinds share the validation result of their sampled shadow passes. */
 struct LPEShadowPreview {
+  bool extended_states = false;
   std::set<string> active_references;
   std::set<string> over_budget_references;
   std::shared_ptr<const string> scene_error;
@@ -81,7 +82,8 @@ struct LPEShadowPreview {
   const char *error_for(const string &reference, const string *scene_message) const
   {
     if (over_budget_references.contains(reference)) {
-      return "LPE: Selected caster shadows exceed the 64 LPE state budget";
+      return extended_states ? "LPE: Selected caster shadows exceed the 128 LPE state budget" :
+                               "LPE: Selected caster shadows exceed the 64 LPE state budget";
     }
     return scene_message && active_references.contains(reference) ? scene_message->c_str() : nullptr;
   }

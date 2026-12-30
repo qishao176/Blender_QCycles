@@ -436,7 +436,7 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
         start.flags = LPE_COUNTER_START | LPE_MNEE_RECEIVER | LPE_LOOP;
         start.events = events;
         start.pass_offset = PASS_UNUSED;
-        start.next = first + initial_count - counters.size();
+        start.next.low = first + initial_count - counters.size();
         counters.push_back(start);
       };
       start_at_receiver(unmatched, 0);
@@ -448,7 +448,7 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
       /* A presence counter stays satisfied once its first event advances it. */
       state.events = presence && i == count ? 0 : event;
       state.pass_offset = PASS_UNUSED;
-      state.next = i < count; /* Relocated when installed in the film. */
+      state.next.low = i < count; /* Relocated when installed in the film. */
       counters.push_back(state);
     }
   }
@@ -460,7 +460,7 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
     repeat.events = segment->segment_event ? segment->segment_event : LPE_ALL;
     repeat.pass_offset = PASS_UNUSED;
     /* During relocation, an optional segment also starts its successor. */
-    repeat.next = segment->segment_minimum == 0;
+    repeat.next.low = segment->segment_minimum == 0;
     if (repeat.events != LPE_ALL && !(steps.back().flags & LPE_WEIGHTED)) {
       /* Classifying one or more extra bounces needs the sampled lobe weight.
        * Preserve the original estimator for zero bounces, even for mixed BSDFs. */
@@ -469,7 +469,7 @@ LPEPathStates compile_path_states(const std::vector<const blender::bNodeSocket *
         result.zero_segment.insert(result.zero_segment.end(), steps.begin(), steps.end());
         result.zero_segment.back().flags |= LPE_UNION;
         steps.back().flags |= LPE_UNION;
-        repeat.next = 0;
+        repeat.next = {};
       }
       steps.back().flags |= LPE_WEIGHTED;
     }
@@ -715,6 +715,9 @@ bool rebind_lpe_program(LPEGraph &graph, const LPEProgram &sampled,
 std::set<string> lpe_resident_keys(const LPEGraph &graph)
 {
   std::set<string> result;
+  if (graph.state_limit > 64) {
+    result.insert("LPE:128");
+  }
   const auto keys = graph_pass_keys(graph);
   for (int i = 0; i < graph.resident_expressions; i++) {
     const auto &expression = graph.program->expressions[i];
@@ -1053,7 +1056,7 @@ static blender::render::LPEGraphStatus graph_state_counts(const LPEGraph &graph,
 {
   blender::render::LPEGraphStatus status;
   status.available = true;
-  status.limit = LPE_MAX_STATES;
+  status.limit = graph.state_limit;
   status.viewer_node = graph.program->viewer_node;
   if (graph.program->viewer_expression >= 0 &&
       size_t(graph.program->viewer_expression) < graph.program->expressions.size()) {
@@ -1266,11 +1269,11 @@ bool validate_lpe_state_budget(const LPEGraph &graph,
         error = counts.error;
         return false;
       }
-      if (counts.render_budget.minimum > int(LPE_MAX_STATES)) {
+      if (counts.render_budget.minimum > int(graph.state_limit)) {
         const char *label = second_phase == LPESecondPhase::LightTracing ? "LT" : "photon";
         error = "View Layer \"" + string(view_layer_name) + "\" " + (phase ? label : "native") +
                 " phase requires " + std::to_string(counts.render_budget.minimum) +
-                " matcher states; limit is 64 per phase. "
+                " matcher states; limit is " + std::to_string(graph.state_limit) + " per phase. "
                 "Reduce Repeat iterations or connected outputs.";
         return false;
       }
@@ -1286,11 +1289,11 @@ bool validate_lpe_state_budget(const LPEGraph &graph,
   const size_t lighting = counts.lighting_states;
   const size_t masks = counts.mask_states;
   const size_t total = lighting + masks + edit_states;
-  if (total <= LPE_MAX_STATES) {
+  if (total <= graph.state_limit) {
     return true;
   }
   error = "View Layer \"" + string(view_layer_name) + "\" requires " + std::to_string(total) +
-          " matcher states; limit is " + std::to_string(LPE_MAX_STATES) + " (lighting " +
+          " matcher states; limit is " + std::to_string(graph.state_limit) + " (lighting " +
           std::to_string(lighting) + ", masks " + std::to_string(masks) + ", light edits " +
           std::to_string(edit_states) + "). Reduce Repeat iterations or connected outputs.";
   return false;
@@ -1545,11 +1548,11 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
     film.lpe_states.clear();
     film.photon_lpe_states.clear();
     film.photon_lpe_pass_names.clear();
-    film.photon_lpe_initial = 0;
+    film.photon_lpe_initial = {};
     film.lpe_selections.clear();
     film.lpe_volume_selections.clear();
     film.lpe_pass_names.clear();
-    film.lpe_initial = 0;
+    film.lpe_initial = {};
     film.set_lpe_program(nullptr);
     configure_lpe_preview(film, nullptr, false);
     film.tag_modified();
@@ -1632,6 +1635,7 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
   };
   if (preview && !graph.shadows.empty()) {
     graph.program->shadow_preview = std::make_shared<LPEShadowPreview>();
+    graph.program->shadow_preview->extended_states = graph.state_limit > 64;
   }
   const auto validate_volume = [&](const bool mask, const LPESelection &selection) {
     if (mask) {
@@ -1806,10 +1810,10 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
                                                           int(base + steps.size()));
         if (!inserted) shared_terminal = it->second;
       }
-      if (base + steps.size() + (shared_terminal < 0 ? 1 : 0) > LPE_MAX_STATES) {
+      if (base + steps.size() + (shared_terminal < 0 ? 1 : 0) > graph.state_limit) {
         const char *label = second_phase == LPESecondPhase::LightTracing ? "LT phase" : "photon phase";
         error = string("LPE ") + (matcher_phase == 1 ? label : "native phase") +
-                " exceeds the 64 matcher-state limit; reduce outputs or repeat iterations";
+                " exceeds the " + std::to_string(graph.state_limit) + " matcher-state limit; reduce outputs or repeat iterations";
         return -1;
       }
       const int terminal_index = shared_terminal < 0 ? int(base + steps.size()) : shared_terminal;
@@ -1818,24 +1822,24 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         auto &step = steps[i];
         if ((step.flags & LPE_COUNTER_START) && (step.flags & LPE_MNEE_RECEIVER)) {
           /* Receiver gates use relative offsets to enter the counter chain. */
-          film.lpe_initial |= uint64_t(1) << (base + i);
-          step.next = uint64_t(1) << (base + i + step.next);
+          film.lpe_initial |= lpe_bit(int(base + i));
+          step.next = lpe_bit(int(base + i + step.next.low));
         }
         else if (step.flags & LPE_EVENT_COUNTER) {
           first_selection = i + 1;
           if (step.flags & LPE_COUNTER_START) {
-            film.lpe_initial |= uint64_t(1) << (base + i);
+            film.lpe_initial |= lpe_bit(int(base + i));
           }
           if (step.next) {
-            step.next = uint64_t(1) << (base + i + 1);
+            step.next = lpe_bit(int(base + i + 1));
           }
           else {
-            terminal.required_counters |= uint64_t(1) << (base + i);
+            terminal.required_counters |= lpe_bit(int(base + i));
           }
         }
         else {
           const bool optional_segment = (step.flags & LPE_PATH_SEGMENT) && step.next;
-          step.next = uint64_t(1) << (i + 1 < steps.size() ? int(base + i + 1) : terminal_index);
+          step.next = lpe_bit(i + 1 < steps.size() ? int(base + i + 1) : terminal_index);
           if (optional_segment) {
             film.lpe_initial |= step.next;
           }
@@ -1843,8 +1847,8 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
         film.lpe_states.push_back(step);
         film.lpe_pass_names.push_back(ustring());
       }
-      film.lpe_initial |= uint64_t(1) <<
-                          (first_selection == steps.size() ? terminal_index : base + first_selection);
+      film.lpe_initial |= lpe_bit(first_selection == steps.size() ? terminal_index :
+                                                                               int(base + first_selection));
       if (shared_terminal < 0) {
         film.lpe_states.push_back(terminal);
         film.lpe_pass_names.push_back(ustring(pass_name));
@@ -2158,15 +2162,15 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       if (!error.empty())
         break;
       const size_t base = film.lpe_states.size();
-      if (base + states.size() > LPE_MAX_STATES) {
-        error = "LPE graph exceeds the 64 matcher-state limit";
+      if (base + states.size() > graph.state_limit) {
+        error = "LPE graph exceeds the " + std::to_string(graph.state_limit) + " matcher-state limit";
         break;
       }
       const string name = unique_name(graph.program->expressions[expression_index].pass);
-      film.lpe_initial |= uint64_t(1) << base;
+      film.lpe_initial |= lpe_bit(int(base));
       for (size_t i = 0; i < states.size(); i++) {
         if (i + 1 < states.size())
-          states[i].next = uint64_t(1) << (base + i + 1);
+          states[i].next = lpe_bit(int(base + i + 1));
         film.lpe_states.push_back(states[i]);
         film.lpe_pass_names.push_back(i + 1 == states.size() ? ustring(name) : ustring());
       }
@@ -2249,9 +2253,9 @@ void BlenderSync::sync_lpe(blender::ViewLayer &b_view_layer, LPEGraph graph)
       /* Empty reference and blocked passes evaluate to neutral visibility. A disabled
        * rule needs neither a shadow probe nor the active estimator's scene restrictions. */
       if (!source.is_muted() && source_casts_shadow && caster_count != 0 && receiver_count != 0) {
-        if (film.lpe_states.size() >= LPE_MAX_STATES) {
+        if (film.lpe_states.size() >= graph.state_limit) {
           if (!preview) {
-            error = "Selected caster shadows exceed the 64 LPE state budget";
+            error = "Selected caster shadows exceed the " + std::to_string(graph.state_limit) + " LPE state budget";
             break;
           }
           graph.program->shadow_preview->over_budget_references.insert(base + "_reference");

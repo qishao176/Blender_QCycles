@@ -138,6 +138,14 @@ def main():
     scene.cycles.photon_cache_order = 'BEFORE'
     extra = add_caustic(21)
     reject(phase + '_limit', ('LT' if args.lt else 'photon') + ' phase requires 67')
+    tree.use_extended_states = True
+    budget = _cycles.lpe_state_budget(tree.as_pointer(), scene.as_pointer(), layer.as_pointer())
+    check('extended_phase', budget['limit'] == 128 and budget[phase][0] == 67 and not budget['exceeded'])
+    extended = render(args.output_dir, 'extended_phase')
+    check('extended_positive', extended['Caustics'].sum() > 0)
+    check('extended_terminal', np.allclose(extended['LPE_Caustic21'], extended['Caustics'],
+                                           rtol=3e-4, atol=2e-5))
+    tree.use_extended_states = False
     tree.nodes.remove(extra)
     output.path_items.remove(output.path_items[-1])
     extras = []

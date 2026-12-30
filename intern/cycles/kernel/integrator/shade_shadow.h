@@ -147,24 +147,24 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
     query_shadow_transparent(kg, state, shadow_sd->object, shadow_sd->shader);
   }
   else if (surface_event && kernel_data.film.lpe_state_count) {
-    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_diffuse) = lpe_transition(
+    LPE_STATE_WRITE(state, shadow_path, lpe_diffuse, lpe_transition(
         kg,
-        INTEGRATOR_STATE(state, shadow_path, lpe_diffuse),
+        LPE_STATE_READ(state, shadow_path, lpe_diffuse),
         shadow_sd->object,
         shadow_sd->shader,
-        LPE_TRANSPARENT);
-    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_glossy) = lpe_transition(
+        LPE_TRANSPARENT));
+    LPE_STATE_WRITE(state, shadow_path, lpe_glossy, lpe_transition(
         kg,
-        INTEGRATOR_STATE(state, shadow_path, lpe_glossy),
+        LPE_STATE_READ(state, shadow_path, lpe_glossy),
         shadow_sd->object,
         shadow_sd->shader,
-        LPE_TRANSPARENT);
-    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_transmission) = lpe_transition(
+        LPE_TRANSPARENT));
+    LPE_STATE_WRITE(state, shadow_path, lpe_transmission, lpe_transition(
         kg,
-        INTEGRATOR_STATE(state, shadow_path, lpe_transmission),
+        LPE_STATE_READ(state, shadow_path, lpe_transmission),
         shadow_sd->object,
         shadow_sd->shader,
-        LPE_TRANSPARENT);
+        LPE_TRANSPARENT));
   }
 
   /* Disable transparent shadows for ray portals */
@@ -309,7 +309,7 @@ ccl_device_inline void lpe_shadow_finish(KernelGlobals kg,
   const int current = INTEGRATOR_STATE(state, shadow_path, lpe_shadow_rule);
   /* Match the per-sample clamp used by film_write_direct_light before undoing NEE MIS. */
   film_clamp_light(kg, &result, INTEGRATOR_STATE(state, shadow_path, bounce));
-  uint64_t pending = INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask);
+  LPEMask pending = LPE_STATE_READ(state, shadow_path, lpe_reference_mask);
   if (current < 0) {
     INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_actual) = result;
   }
@@ -321,15 +321,19 @@ ccl_device_inline void lpe_shadow_finish(KernelGlobals kg,
     ccl_global float *buffer = film_pass_pixel_render_buffer_shadow(kg, state, render_buffer);
     film_write_pass_spectrum(buffer + rule->events, result * weight);
     film_write_pass_spectrum(buffer + rule->pass_offset, (result - actual) * weight);
-    pending &= ~(uint64_t(1) << current);
-    INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = pending;
+    const LPEMask bit = lpe_bit(current);
+    pending.low &= ~bit.low;
+    pending.high &= ~bit.high;
+    LPE_STATE_WRITE(state, shadow_path, lpe_reference_mask, pending);
     if (!pending) {
       integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
       return;
     }
   }
-  const int next = uint(pending) ? count_trailing_zeros(uint(pending)) :
-                                   32 + count_trailing_zeros(uint(pending >> 32));
+  const uint64_t word = pending.low ? pending.low : pending.high;
+  const int next = (pending.low ? 0 : 64) +
+                   (uint(word) ? count_trailing_zeros(uint(word)) :
+                                 32 + count_trailing_zeros(uint(word >> 32)));
   INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_shadow_rule) = next;
   INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = INTEGRATOR_STATE(
       state, shadow_path, lpe_incident);
@@ -374,7 +378,7 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
       kernel_data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR);
   const bool apply_shadow_color = !is_zero(shadow_color);
   const bool observed = kernel_data.film.lpe_shadow_count &&
-                        INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask);
+                        LPE_STATE_READ(state, shadow_path, lpe_reference_mask);
   const uint packed_num_hits = INTEGRATOR_STATE(state, shadow_path, packed_num_hits);
   bool opaque = false;
 

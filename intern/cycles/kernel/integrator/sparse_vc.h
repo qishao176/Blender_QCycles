@@ -338,8 +338,8 @@ ccl_device_noinline void connect(KernelGlobals kg,
                              value, buffer, x.ray_length,
                              INTEGRATOR_STATE(state, path, render_pixel_index));
     /* Replay the actual two nonzero reflection lobes from the camera prefix. */
-    uint64_t active = lpe_transition(
-        kg, INTEGRATOR_STATE(state, path, lpe_states), x.object, x.shader, LPE_DIFFUSE);
+    LPEMask active = lpe_transition(
+        kg, LPE_STATE_READ(state, path, lpe_states), x.object, x.shader, LPE_DIFFUSE);
     active = lpe_transition(kg, active, c.object, c.shader, c.lobe);
     film_write_lpe(kg, active, INTEGRATOR_STATE(state, path, lpe_weight),
                    lamp.object_id, value, buffer, lamp.shader_id);

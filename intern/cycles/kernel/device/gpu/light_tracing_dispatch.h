@@ -51,7 +51,7 @@ struct Result {
                                                      const ShaderData &sd,
                                                      const BsdfEval &eval,
                                                      const Spectrum factor,
-                                                     const uint64_t camera,
+                                                     const LPEMask camera,
                                                      const bool volume = false)
   {
     const auto &lamp = kernel_data_fetch(lights, path.light);
@@ -64,7 +64,7 @@ struct Result {
       }
       local_pixel = y * query->width + x;
     }
-    Spectrum records[64];
+    Spectrum records[LPE_STATE_CAPACITY];
     for (int i = 0; i < kernel_data.film.lpe_state_count; ++i) {
       records[i] = zero_spectrum();
     }
@@ -84,7 +84,7 @@ struct Result {
         /* Query parents are one-based record IDs, never LPE state masks. Only
          * the light-side prefix has the exact-caustic-caster event bit. */
         uint parent = query_gpu_append(
-            uint(camera), sd.object, sd.shader, event, -1, zero_spectrum());
+            uint(camera.low), sd.object, sd.shader, event, -1, zero_spectrum());
         for (uint j = depth; j; --j) {
           const LTVertex &v = vertices[j - 1];
           const int scatter = v.label & LABEL_TRANSMIT ? LPE_TRANSMISSION : LPE_GLOSSY;
@@ -94,7 +94,7 @@ struct Result {
                          weight * factor * query->scale);
         continue;
       }
-      uint64_t active = lpe_transition(kg, camera, sd.object, sd.shader, event, true);
+      LPEMask active = lpe_transition(kg, camera, sd.object, sd.shader, event, true);
       for (uint j = depth; j && active; --j) {
         const LTVertex &v = vertices[j - 1];
         const int scatter = v.label & LABEL_TRANSMIT ? LPE_TRANSMISSION : LPE_GLOSSY;
@@ -260,8 +260,7 @@ ccl_device void light_tracing_reflection(KernelGlobals kg,
   };
   PixelAxis dx = axis(make_float2(1, 0)), dy = axis(make_float2(0, 1));
   Spectrum beta = one_spectrum();
-  uint64_t active = uint64_t(kernel_data.film.lpe_initial_low) |
-                    (uint64_t(kernel_data.film.lpe_initial_high) << 32);
+  LPEMask active = LPE_INITIAL_MASK();
   const uint group = hash_uint3(batch.seed ^ 0x91c0a873u, batch.round, pixel) %
                      PHOTON_WAVELENGTH_GROUPS;
   const float wavelength = lt_wavelength(batch, group);
@@ -309,7 +308,7 @@ ccl_device void light_tracing_reflection(KernelGlobals kg,
       dx.scatter(surface, wo, label & LABEL_TRANSMIT);
       dy.scatter(surface, wo, label & LABEL_TRANSMIT);
       if (launch.query.width) {
-        active = query_gpu_append(uint(active), sd.object, sd.shader,
+        active.low = query_gpu_append(uint(active.low), sd.object, sd.shader,
                                   label & LABEL_TRANSMIT ? LPE_TRANSMISSION : LPE_GLOSSY,
                                   -1, zero_spectrum());
       }
@@ -558,7 +557,7 @@ ccl_device void lt_project_scatter(KernelGlobals kg,
                                     sd,
                                     eval,
                                     value,
-                                    INTEGRATOR_STATE(state, path, lpe_states),
+                                    LPE_STATE_READ(state, path, lpe_states),
                                     true);
       }
     }

@@ -209,9 +209,9 @@ ccl_device void shadow_linking_shade(KernelGlobals kg, IntegratorState state)
   }
 #  elif defined(__KERNEL_CUDA__)
   if (lpe_query_enabled(kg)) {
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse) = INTEGRATOR_STATE(state, path, lpe_states);
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_glossy) = 0;
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_transmission) = 0;
+    LPE_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse, LPE_STATE_READ(state, path, lpe_states));
+    LPE_STATE_WRITE(shadow_state, shadow_path, lpe_glossy, LPEMask{});
+    LPE_STATE_WRITE(shadow_state, shadow_path, lpe_transmission, LPEMask{});
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_light_object) = isect.object;
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_light_shader) = shader_id;
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse_weight) = one_spectrum();
@@ -220,8 +220,7 @@ ccl_device void shadow_linking_shade(KernelGlobals kg, IntegratorState state)
   }
 #  endif
   if (kernel_data.film.lpe_state_count) {
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse) = INTEGRATOR_STATE(
-        state, path, lpe_states);
+    LPE_STATE_WRITE(shadow_state, shadow_path, lpe_diffuse, LPE_STATE_READ(state, path, lpe_states));
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lpe_light_object) = isect.object;
   }
 

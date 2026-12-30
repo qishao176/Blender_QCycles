@@ -10168,7 +10168,16 @@ static void rna_def_lpe_nodetree(BlenderRNA *brna)
   RNA_def_struct_sdna(srna, "bNodeTree");
   RNA_def_struct_ui_icon(srna, ICON_NODETREE);
 
-  PropertyRNA *prop = RNA_def_property(srna, "state_count", PROP_INT, PROP_NONE);
+  PropertyRNA *prop = RNA_def_property(srna, "use_extended_states", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", NTREE_LPE_EXTENDED_STATES);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop,
+                           "Extend Event States to 128",
+                           "Allow 128 matcher states per LPE phase. Graphs above 64 states "
+                           "use additional path memory. Individual event counts are unchanged");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeTree_update");
+
+  prop = RNA_def_property(srna, "state_count", PROP_INT, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_int_funcs(prop, "rna_LPE_tree_state_count", nullptr, nullptr);
   RNA_def_property_ui_text(prop, "Matcher States", "QCycles: Compiled lighting, mask and light-edit path states; -1 if unavailable or invalid");

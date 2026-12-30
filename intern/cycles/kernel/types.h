@@ -1559,9 +1559,49 @@ enum LPEStateFlag {
   LPE_EXACT_CASTER = 262144,
   LPE_PATH_SEGMENT = 1048576,
 };
+/* Two independent words avoid shifts by the word width on both CPU and GPU.
+ * The high word is stored separately in the path SoA, only for large graphs. */
+constexpr int LPE_STATE_CAPACITY = 128;
+
+struct LPEMask {
+  uint64_t low, high;
+
+  ccl_device_inline_method explicit operator bool() const
+  {
+    return (low | high) != 0;
+  }
+
+  ccl_device_inline_method void operator|=(const LPEMask b)
+  {
+    low |= b.low;
+    high |= b.high;
+  }
+
+  ccl_device_inline_method LPEMask operator|(const LPEMask b) const
+  {
+    return {low | b.low, high | b.high};
+  }
+
+  ccl_device_inline_method LPEMask operator&(const LPEMask b) const
+  {
+    return {low & b.low, high & b.high};
+  }
+
+  ccl_device_inline_method bool operator!=(const LPEMask b) const
+  {
+    return low != b.low || high != b.high;
+  }
+};
+
+ccl_device_inline LPEMask lpe_bit(const int index)
+{
+  const uint64_t bit = uint64_t(1) << (index & 63);
+  return index < 64 ? LPEMask{bit, 0} : LPEMask{0, bit};
+}
+
 struct KernelLPEState {
-  uint64_t next;
-  uint64_t required_counters; /* All these states must be active to write this terminal. */
+  LPEMask next;
+  LPEMask required_counters; /* All these states must be active to write this terminal. */
   int events;
   int selector; /* 0: any, 1: object, 2: shader. */
   int selection_offset;

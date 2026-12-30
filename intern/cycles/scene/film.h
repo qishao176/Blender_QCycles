@@ -141,7 +141,7 @@ class Film : public Node {
   vector<KernelLPEState> lpe_states;
   vector<KernelLPEState> photon_lpe_states;
   vector<ustring> photon_lpe_pass_names;
-  uint64_t photon_lpe_initial = 0;
+  LPEMask photon_lpe_initial = {};
   bool lpe_independent_photon = false;
   vector<LPESelection> lpe_selections;
   /* Host-only selections requiring unambiguous volume-event provenance. */
@@ -200,7 +200,7 @@ class Film : public Node {
     if (!combined && !state->terms.empty()) state->pass = state->terms.front().pass;
     std::atomic_store(&lpe_preview_, std::shared_ptr<const LPEPreview>(state));
   }
-  uint64_t lpe_initial = 0;
+  LPEMask lpe_initial = {};
   /* Contents are used only by display evaluation, never by UI compilation. */
   std::shared_ptr<LPEPreviewCache> lpe_preview_cache;
 

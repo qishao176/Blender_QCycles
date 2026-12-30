@@ -463,16 +463,16 @@ bool OptiXDevice::prewarm_cache(const OptiXPrewarmOptions &options)
       KERNEL_FEATURE_HAIR_RIBBON,
       KERNEL_FEATURE_POINTCLOUD,
       KERNEL_FEATURE_HAIR_RIBBON | KERNEL_FEATURE_POINTCLOUD};
-  /* Each shading profile needs a distinct MNEE, photon and LT pipeline. Ordinary
-   * path tracing needs only the intersection and standalone shading pipelines
-   * already built by these profiles. Never link multiple estimators together. */
+  /* Path tracing can be selected on its own. Its pipelines are already
+   * covered by the other three methods during a full sweep. */
   struct Variant {
     const char *name;
     uint64_t features;
   };
   constexpr Variant methods[] = {{"MNEE", KERNEL_FEATURE_MNEE},
                                  {"PHOTON", KERNEL_FEATURE_PHOTON_CAUSTICS},
-                                 {"LIGHT_TRACING", KERNEL_FEATURE_LIGHT_TRACING}};
+                                 {"LIGHT_TRACING", KERNEL_FEATURE_LIGHT_TRACING},
+                                 {"PT", 0}};
   bool bundled = true;
   for (const char *name : {"kernel_optix",
                            "kernel_optix_mnee",
@@ -489,6 +489,10 @@ bool OptiXDevice::prewarm_cache(const OptiXPrewarmOptions &options)
   constexpr uint geometry_count = subsets * std::size(custom_layouts);
   const bool all_geometry = options.geometry_profile == 0;
   const bool full = all_geometry && options.method == "ALL" && options.shading == "ALL";
+  const uint total = (all_geometry ? geometry_count : 1) *
+                     (options.method == "ALL" ? std::size(methods) - 1 : 1) *
+                     (options.shading == "ALL" ? std::size(shading_modes) : 1);
+  uint completed = 0;
   bool loaded = false;
   uint profile = 0;
   for (uint subset = 0; subset < subsets; ++subset) {
@@ -511,20 +515,33 @@ bool OptiXDevice::prewarm_cache(const OptiXPrewarmOptions &options)
       ModuleLoad mode = bundled && all_geometry && (layout & KERNEL_FEATURE_POINTCLOUD) ?
                             ModuleLoad::Reuse :
                             ModuleLoad::Prewarm;
+      /* Module reuse does not imply that this hit-group layout has been linked.
+       * A filtered sweep may omit the method that normally populates the cache. */
+      bool intersection_linked[2] = {};
+      bool standalone_linked = false;
       for (const Variant &shading : shading_modes) {
         if (options.shading != "ALL" && options.shading != shading.name) {
           continue;
         }
         for (const Variant &method : methods) {
-          if (options.method != "ALL" && options.method != method.name) {
+          if (options.method == "ALL" ? method.features == 0 : options.method != method.name) {
             continue;
           }
-          if (!full) {
-            LOG_INFO_IMPORTANT << "OptiX cache warm-up: " << method.name << ", " << shading.name;
-          }
-          if (!load_kernels(base | layout | shading.features | method.features, mode)) {
+          ++completed;
+          LOG_INFO_IMPORTANT << "OptiX cache warm-up " << completed << "/" << total << ": "
+                             << method.name << ", " << shading.name;
+          const int local_hits = shading.features != 0;
+          const bool standalone = shading.features == KERNEL_FEATURE_NODE_RAYTRACE &&
+                                  method.features != KERNEL_FEATURE_MNEE;
+          if (!load_kernels(base | layout | shading.features | method.features,
+                            mode,
+                            !bundled || !intersection_linked[local_hits],
+                            !bundled || !standalone || !standalone_linked))
+          {
             return false;
           }
+          intersection_linked[local_hits] = true;
+          standalone_linked |= standalone;
           loaded = true;
           if (bundled) {
             mode = ModuleLoad::Reuse;
@@ -537,7 +554,11 @@ bool OptiXDevice::prewarm_cache(const OptiXPrewarmOptions &options)
     set_error("No matching OptiX geometry, shading and caustics profile.");
     return false;
   }
-  return !full || prewarm_denoisers();
+  if (full) {
+    LOG_INFO_IMPORTANT << "OptiX cache warm-up: denoisers";
+    return prewarm_denoisers();
+  }
+  return true;
 }
 
 bool OptiXDevice::load_kernels(const uint64_t kernel_features)
@@ -546,7 +567,9 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
 }
 
 bool OptiXDevice::load_kernels(const uint64_t kernel_features,
-                               const ModuleLoad mode)
+                               const ModuleLoad mode,
+                               const bool link_intersection,
+                               const bool link_shading)
 {
   if (have_error()) {
     /* Abort early if context creation failed already. */
@@ -1233,8 +1256,7 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
   if (use_osl_shading || use_osl_camera) {
     /* OSL kernels will be (re)created on by OSL manager. */
   }
-  else if (use_mnee || (use_shader_raytrace &&
-                       (mode != ModuleLoad::Reuse || use_photon_caustics))) {
+  else if (link_shading && (use_mnee || use_shader_raytrace)) {
     /* Create shader ray-tracing and MNEE pipeline. */
     vector<OptixProgramGroup> pipeline_groups;
     pipeline_groups.reserve(NUM_PROGRAM_GROUPS);
@@ -1312,9 +1334,7 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features,
 
   /* Within a geometry profile only the presence of the local hit program
    * changes intersection linking. Ray tracing and subsurface both use it. */
-  if (mode != ModuleLoad::Reuse ||
-      (use_mnee && !(kernel_features & KERNEL_FEATURE_SUBSURFACE)))
-  {
+  if (link_intersection) {
     vector<OptixProgramGroup> pipeline_groups;
     pipeline_groups.reserve(NUM_PROGRAM_GROUPS);
     pipeline_groups.push_back(groups[PG_RGEN_INTERSECT_CLOSEST]);

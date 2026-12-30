@@ -348,4 +348,25 @@ using ConstIntegratorBakeState = IntegratorBakeState;
 
 #endif /* !__KERNEL_GPU__ */
 
+/* Read the optional second word only when this phase uses it. Keep the low word
+ * available separately for the independent contribution query's record indices. */
+#define LPE_STATE_READ(state, section, member) \
+  (LPEMask{INTEGRATOR_STATE(state, section, member), \
+           kernel_data.film.lpe_state_count > 64 ? \
+               INTEGRATOR_STATE(state, section, member##_extra) : \
+               uint64_t(0)})
+#define LPE_STATE_WRITE(state, section, member, value) \
+  do { \
+    const LPEMask lpe_value_ = (value); \
+    INTEGRATOR_STATE_WRITE(state, section, member) = lpe_value_.low; \
+    if (kernel_data.film.lpe_state_count > 64) { \
+      INTEGRATOR_STATE_WRITE(state, section, member##_extra) = lpe_value_.high; \
+    } \
+  } while (false)
+#define LPE_INITIAL_MASK() \
+  (LPEMask{uint64_t(kernel_data.film.lpe_initial_low) | \
+               (uint64_t(kernel_data.film.lpe_initial_high) << 32), \
+           uint64_t(kernel_data.film.lpe_initial_extra_low) | \
+               (uint64_t(kernel_data.film.lpe_initial_extra_high) << 32)})
+
 CCL_NAMESPACE_END

@@ -101,9 +101,7 @@ ccl_device_inline void path_state_init_integrator(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, path, throughput) = throughput;
   INTEGRATOR_STATE_WRITE(state, path, optical_depth) = 0.0f;
   if ((kernel_data.kernel_features & KERNEL_FEATURE_NODE_AOV) || lpe_query_enabled(kg)) {
-    INTEGRATOR_STATE_WRITE(state, path, lpe_states) = uint64_t(kernel_data.film.lpe_initial_low) |
-                                                      (uint64_t(kernel_data.film.lpe_initial_high)
-                                                       << 32);
+    LPE_STATE_WRITE(state, path, lpe_states, LPE_INITIAL_MASK());
     INTEGRATOR_STATE_WRITE(state, path, lpe_weight) = one_spectrum();
     INTEGRATOR_STATE_WRITE(state, path, lpe_skip_surface) = false;
   }

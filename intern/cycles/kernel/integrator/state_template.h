@@ -78,8 +78,9 @@ KERNEL_STRUCT_MEMBER(path, float, unguided_throughput, KERNEL_FEATURE_PATH_GUIDI
 /* Ratio of throughput to distinguish diffuse / glossy / transmission render passes. */
 KERNEL_STRUCT_MEMBER(path, SpectrumCompressedOnGPU, pass_diffuse_weight, KERNEL_FEATURE_LIGHT_PASSES)
 KERNEL_STRUCT_MEMBER(path, SpectrumCompressedOnGPU, pass_glossy_weight, KERNEL_FEATURE_LIGHT_PASSES)
-/* LPE uses the AOV feature allocation gate; no new global feature bit is required. */
+/* The default matcher shares the AOV gate. Larger graphs need an extra word. */
 KERNEL_STRUCT_MEMBER(path, uint64_t, lpe_states, KERNEL_FEATURE_NODE_AOV)
+KERNEL_STRUCT_MEMBER(path, uint64_t, lpe_states_extra, KERNEL_FEATURE_LPE_EXTENDED)
 KERNEL_STRUCT_MEMBER(path, PackedSpectrum, lpe_weight, KERNEL_FEATURE_NODE_AOV)
 KERNEL_STRUCT_MEMBER(path, uint8_t, lpe_skip_surface, KERNEL_FEATURE_NODE_AOV)
 /* Denoising. */

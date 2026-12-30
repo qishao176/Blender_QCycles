@@ -166,7 +166,7 @@ ccl_device_inline bool lpe_shadow_begin(KernelGlobals kg,
                                         IntegratorShadowState state,
                                         const ccl_private Ray *ray)
 {
-  if (INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask)) {
+  if (LPE_STATE_READ(state, shadow_path, lpe_reference_mask)) {
     return true;
   }
   if (INTEGRATOR_STATE(state, shadow_path, lpe_reference_weight) == 0.0f ||
@@ -175,19 +175,19 @@ ccl_device_inline bool lpe_shadow_begin(KernelGlobals kg,
   {
     return false;
   }
-  uint64_t mask = 0;
+  LPEMask mask = {};
   for (int i = 0; i < kernel_data.film.lpe_state_count; ++i) {
     const ccl_global KernelLPEState *rule = &kernel_data_fetch(
         lpe_states, kernel_data.film.lpe_state_offset + i);
     if (lpe_shadow_rule_matches(kg, state, rule)) {
-      mask |= uint64_t(1) << i;
+      mask |= lpe_bit(i);
     }
   }
   if (!mask) {
     INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_weight) = 0.0f;
     return false;
   }
-  INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_reference_mask) = mask;
+  LPE_STATE_WRITE(state, shadow_path, lpe_reference_mask, mask);
   INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_shadow_rule) = -1;
   INTEGRATOR_STATE_WRITE(state, shadow_path, lpe_incident) = INTEGRATOR_STATE(
       state, shadow_path, throughput);

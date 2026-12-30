@@ -10,6 +10,8 @@ import sys
 import tempfile
 
 import bpy
+import _cycles
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cycles_lpe_passes import item_input
@@ -35,7 +37,7 @@ def connect(tree, output, name, socket):
     tree.links.new(socket, item_input(output, len(output.path_items) - 1))
 
 
-def rejected(directory, name, expected, breakdown):
+def rejected(directory, name, expected, breakdown, limit=64):
     scene = bpy.context.scene
     scene.render.filepath = str(directory / (name + '.exr'))
     complete = []
@@ -51,7 +53,7 @@ def rejected(directory, name, expected, breakdown):
         except RuntimeError as error:
             message = str(error)
             assert 'LPE:' in message and 'Budget Layer' in message, message
-            assert f'requires {expected} matcher states; limit is 64' in message, message
+            assert f'requires {expected} matcher states; limit is {limit}' in message, message
             assert breakdown in message, message
             assert 'Reduce Repeat iterations or connected outputs' in message, message
         else:
@@ -63,7 +65,69 @@ def rejected(directory, name, expected, breakdown):
         bpy.app.handlers.render_complete.remove(on_complete)
 
 
+def extended(directory, device):
+    scene, tree, output, source, _ = graph(device)
+    assert tree.state_limit == 64 and not tree.use_extended_states
+    tree.use_extended_states = True
+    assert tree.state_limit == 128
+    output.output_mode = 'ALWAYS'
+    scene.cycles.samples = 4
+    light = item_input(source).default_value
+
+    def add_light(i):
+        node = tree.nodes.new('LPENodeLight')
+        item_input(node).default_value = light
+        connect(tree, output, 'Light%03d' % i, node.outputs['Total Light'])
+        return node
+
+    for i in range(1, 66):
+        add_light(i)
+    assert tree.state_count == 65
+    passes = render(directory, 'extended_65')
+    assert passes['LPE_Light001'].max() > 0
+    # Different film addresses can see a different order of floating-point atomics.
+    np.testing.assert_allclose(passes['LPE_Light065'], passes['LPE_Light001'], rtol=1e-6, atol=1e-7)
+    tree.use_extended_states = False
+    rejected(directory, 'extended_disabled', 65, 'lighting 65, masks 0, light edits 0')
+    tree.use_extended_states = True
+    for i in range(66, 129):
+        add_light(i)
+    budget = _cycles.lpe_state_budget(tree.as_pointer(), scene.as_pointer(),
+                                      bpy.context.view_layer.as_pointer())
+    assert budget['limit'] == budget['render'][0] == budget['viewport'][0] == 128, budget
+    passes = render(directory, 'extended_128')
+    for i in (64, 65, 96, 127, 128):
+        np.testing.assert_allclose(passes['LPE_Light%03d' % i], passes['LPE_Light001'],
+                                   rtol=1e-6, atol=1e-7)
+    extra = add_light(129)
+    rejected(directory, 'extended_129', 129, 'lighting 129, masks 0, light edits 0', limit=128)
+    tree.nodes.remove(extra)
+    assert tree.state_count == tree.state_limit == 128
+    render(directory, 'extended_recovered')
+
+    # Place one event counter on either side of the word boundary. The second
+    # counter starts at bit 63 and must advance to bit 64 on direct lighting.
+    scene, tree, output, source, _ = graph(device)
+    assert tree.state_limit == 64
+    tree.use_extended_states = True
+    light = item_input(source).default_value
+    for i in range(60):
+        add_light(i)
+    for name in ('Low', 'Crossing', 'High'):
+        event = tree.nodes.new('LPENodeEvent')
+        event.event = 'DIFFUSE'
+        event.count = 1
+        tree.links.new(source.outputs['Total Light'], event.inputs[0])
+        connect(tree, output, name, event.outputs[0])
+    assert tree.state_count == 69, tree.state_count
+    passes = render(directory, 'extended_transition')
+    assert passes['LPE_Low'].max() > 0
+    for name in ('Crossing', 'High'):
+        np.testing.assert_allclose(passes['LPE_' + name], passes['LPE_Low'], rtol=1e-6, atol=1e-7)
+
+
 def run(directory, device):
+    extended(directory, device)
     scene, tree, output, source, _ = graph(device)
     event = tree.nodes.new('LPENodeEvent')
     event.count = 62

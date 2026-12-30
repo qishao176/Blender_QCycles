@@ -15,7 +15,7 @@ CCL_NAMESPACE_BEGIN
 ccl_device_inline bool lpe_shadow_is_reference(KernelGlobals kg, ConstIntegratorShadowState state)
 {
   return kernel_data.film.lpe_shadow_count &&
-         INTEGRATOR_STATE(state, shadow_path, lpe_reference_mask) &&
+         LPE_STATE_READ(state, shadow_path, lpe_reference_mask) &&
          INTEGRATOR_STATE(state, shadow_path, lpe_shadow_rule) >= 0;
 }
 
@@ -36,17 +36,17 @@ ccl_device_inline bool lpe_shadow_rule_matches(KernelGlobals kg,
                                 INTEGRATOR_STATE(state, shadow_path, lpe_light_object));
 }
 
-ccl_device uint64_t lpe_transition(KernelGlobals kg,
-                                   const uint64_t active,
+ccl_device LPEMask lpe_transition(KernelGlobals kg,
+                                   const LPEMask active,
                                    const int object,
                                    const int shader,
                                    const int event,
                                    const bool mnee_receiver = false,
                                    const bool caustic_caster = false)
 {
-  uint64_t result = 0;
+  LPEMask result = {};
   for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
-    const uint64_t bit = uint64_t(1) << i;
+    const LPEMask bit = lpe_bit(i);
     if (!(active & bit)) {
       continue;
     }
@@ -124,8 +124,8 @@ ccl_device_inline void lpe_path_event(KernelGlobals kg,
     return;
   }
 #endif
-  INTEGRATOR_STATE_WRITE(state, path, lpe_states) = lpe_transition(
-      kg, INTEGRATOR_STATE(state, path, lpe_states), sd->object, sd->shader, event);
+  LPE_STATE_WRITE(state, path, lpe_states, lpe_transition(
+      kg, LPE_STATE_READ(state, path, lpe_states), sd->object, sd->shader, event));
 }
 
 /* Select a scattering component without changing Cycles' transport estimator.
@@ -187,7 +187,7 @@ ccl_device_inline void lpe_shadow_init(KernelGlobals kg,
   if (kernel_data.film.lpe_state_count == 0 && !lpe_query_enabled(kg)) {
     return;
   }
-  const uint64_t active = INTEGRATOR_STATE(state, path, lpe_states);
+  const LPEMask active = LPE_STATE_READ(state, path, lpe_states);
   const bool skip = INTEGRATOR_STATE(state, path, lpe_skip_surface);
 #ifndef __KERNEL_GPU__
   if (kg->query) {
@@ -209,26 +209,23 @@ ccl_device_inline void lpe_shadow_init(KernelGlobals kg,
     /* Keep one record chain for each contributing receiver lobe. Transparent shadow
      * intersections extend these chains before the final source record is written. */
     INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_diffuse) =
-        skip ? active : (total || event || !is_zero(diffuse)) ?
-                            query_gpu_append(uint(active), sd->object, sd->shader,
+        skip ? active.low : (total || event || !is_zero(diffuse)) ?
+                            query_gpu_append(uint(active.low), sd->object, sd->shader,
                                              event ? event : LPE_DIFFUSE, -1, zero_spectrum()) : 0;
     INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_glossy) =
         !skip && !total && !event && !is_zero(glossy) ?
-            query_gpu_append(uint(active), sd->object, sd->shader, LPE_GLOSSY, -1, zero_spectrum()) : 0;
+            query_gpu_append(uint(active.low), sd->object, sd->shader, LPE_GLOSSY, -1, zero_spectrum()) : 0;
     INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_transmission) =
         !skip && !total && !event && !is_zero(one_spectrum() - diffuse - glossy) ?
-            query_gpu_append(uint(active), sd->object, sd->shader, LPE_TRANSMISSION, -1, zero_spectrum()) : 0;
+            query_gpu_append(uint(active.low), sd->object, sd->shader, LPE_TRANSMISSION, -1, zero_spectrum()) : 0;
   }
   else
 #endif
   if (!preserve_mnee) {
-    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_diffuse) =
-        skip ? active :
-               lpe_transition(kg, active, sd->object, sd->shader, event ? event : LPE_DIFFUSE);
-    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_glossy) =
-        skip || event ? 0 : lpe_transition(kg, active, sd->object, sd->shader, LPE_GLOSSY);
-    INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_transmission) =
-        skip || event ? 0 : lpe_transition(kg, active, sd->object, sd->shader, LPE_TRANSMISSION);
+    LPE_STATE_WRITE(shadow, shadow_path, lpe_diffuse, skip ? active :
+               lpe_transition(kg, active, sd->object, sd->shader, event ? event : LPE_DIFFUSE));
+    LPE_STATE_WRITE(shadow, shadow_path, lpe_glossy, skip || event ? LPEMask{} : lpe_transition(kg, active, sd->object, sd->shader, LPE_GLOSSY));
+    LPE_STATE_WRITE(shadow, shadow_path, lpe_transmission, skip || event ? LPEMask{} : lpe_transition(kg, active, sd->object, sd->shader, LPE_TRANSMISSION));
   }
   INTEGRATOR_STATE_WRITE(shadow, shadow_path, lpe_diffuse_weight) = skip || event ?
                                                                         one_spectrum() :
@@ -251,11 +248,11 @@ ccl_device_inline bool lpe_mask_pending(KernelGlobals kg,
 {
   if (!kernel_data.film.lpe_state_count)
     return false;
-  const uint64_t active = INTEGRATOR_STATE(state, path, lpe_states);
+  const LPEMask active = LPE_STATE_READ(state, path, lpe_states);
   for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
     const ccl_global KernelLPEState *s = &kernel_data_fetch(lpe_states,
                                                             kernel_data.film.lpe_state_offset + i);
-    if ((active & (uint64_t(1) << i)) && (s->flags & LPE_MASK_TARGET) &&
+    if ((active & (lpe_bit(i))) && (s->flags & LPE_MASK_TARGET) &&
         lpe_selection_contains(kg,
                                s->selection_offset,
                                s->selection_count,
@@ -277,12 +274,12 @@ ccl_device void film_write_lpe_masks(KernelGlobals kg,
     return;
   if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SHADOW_CATCHER_HIT)
     return;
-  const uint64_t active = INTEGRATOR_STATE(state, path, lpe_states);
+  const LPEMask active = LPE_STATE_READ(state, path, lpe_states);
   ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
   for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
     const ccl_global KernelLPEState *s = &kernel_data_fetch(lpe_states,
                                                             kernel_data.film.lpe_state_offset + i);
-    if (!(active & (uint64_t(1) << i)) || !(s->flags & LPE_MASK_TARGET) ||
+    if (!(active & (lpe_bit(i))) || !(s->flags & LPE_MASK_TARGET) ||
         s->pass_offset == PASS_UNUSED ||
         !lpe_selection_contains(kg,
                                 s->selection_offset,
@@ -325,7 +322,7 @@ ccl_device_inline bool lpe_contribution_matches(KernelGlobals kg,
  * exactly the same terminal, source, Union and spectral-weight semantics. */
 template<bool accumulate = false, bool photon = false>
 ccl_device void film_write_lpe(KernelGlobals kg,
-                               const uint64_t active,
+                               const LPEMask active,
                                const Spectrum weight,
                                const int light_object,
                                const Spectrum contribution,
@@ -338,7 +335,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
                                const bool caustic = photon)
 {
   for (int i = 0; i < kernel_data.film.lpe_state_count; i++) {
-    if (!(active & (uint64_t(1) << i))) {
+    if (!(active & (lpe_bit(i)))) {
       continue;
     }
     const ccl_global KernelLPEState *s = &kernel_data_fetch(lpe_states,
@@ -355,7 +352,7 @@ ccl_device void film_write_lpe(KernelGlobals kg,
       /* Different source predicates may overlap. A union writes each physical
        * contribution once, while ordinary Add still uses independent passes. */
       for (int j = 0; j < kernel_data.film.lpe_state_count; j++) {
-        if (j == i || !(active & (uint64_t(1) << j)))
+        if (j == i || !(active & (lpe_bit(j))))
           continue;
         const ccl_global KernelLPEState *other = &kernel_data_fetch(
             lpe_states, kernel_data.film.lpe_state_offset + j);

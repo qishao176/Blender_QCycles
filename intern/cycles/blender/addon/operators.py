@@ -32,15 +32,29 @@ class CYCLES_OT_prewarm_optix_cache(Operator):
         description="Profile number from the OptiX warm-up log. 1 selects static triangles, 0 selects all",
         min=0, max=16, default=0)
     method: EnumProperty(
-        name="Caustics Method",
+        name="Render Method",
         items=(('ALL', "All", ""), ('MNEE', "MNEE", ""), ('PHOTON', "Photon", ""),
-               ('LIGHT_TRACING', "Light Tracing", "")),
+               ('LIGHT_TRACING', "Light Tracing", ""),
+               ('PT', "Path Tracing", "Prewarm the standard path tracing pipelines")),
         default='ALL')
     shading: EnumProperty(
         name="Shading",
         items=(('ALL', "All", ""), ('SVM', "Standard", ""),
                ('SUBSURFACE', "Subsurface", ""), ('RAYTRACE', "Ray Tracing Nodes", "")),
         default='ALL')
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        for prop in ("device_id", "cpu_threads", "geometry_profile", "method", "shading"):
+            layout.prop(self, prop)
+        if self.geometry_profile == 0 and self.method == 'ALL' and self.shading == 'ALL':
+            layout.label(text="Includes OptiX denoisers", icon='INFO')
+        layout.label(text="Compilation runs synchronously.")
+        layout.label(text="Progress is shown in the system console.")
 
     def execute(self, context):
         import _cycles

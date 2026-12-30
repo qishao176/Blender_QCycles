@@ -19,7 +19,7 @@ struct GaussianVisiblePoint {
   float roughness;
   uint pixel, sample;
   int lightgroup_pass;
-  uint64_t lpe_states;
+  LPEMask lpe_states;
   float frame;
   uint generation;
 };
@@ -73,8 +73,8 @@ gaussian_surface_visible_point(KernelGlobals kg,
    * below uses the original state to preserve query-mode and per-lobe weights. */
   p.lightgroup_pass = kernel_data.film.pass_lightgroup;
   p.lpe_states = (kernel_data.film.lpe_state_count || lpe_query_enabled(kg)) ?
-                     INTEGRATOR_STATE(state, path, lpe_states) :
-                     0;
+                     LPE_STATE_READ(state, path, lpe_states) :
+                     LPEMask{};
   p.frame = kernel_data.integrator.gaussian_surface_frame;
   p.generation = cache.gaussian_generation;
   return p;
@@ -286,7 +286,7 @@ ccl_device_noinline void gaussian_surface_query(KernelGlobals kg,
   }
 #  endif
   const int lpe_count = kernel_data.film.lpe_state_count;
-  kernel_assert(lpe_count <= 64);
+  kernel_assert(lpe_count <= LPE_STATE_CAPACITY);
   for (int light = 0; light < kernel_data.integrator.num_lights; ++light) {
     if (!photon_caustics_light_supported(kg, light)) {
       continue;
@@ -298,7 +298,7 @@ ccl_device_noinline void gaussian_surface_query(KernelGlobals kg,
     const uint evaluated_before = result->evaluated;
     BsdfEval total;
     bsdf_eval_init(&total, zero_spectrum());
-    Spectrum lpe[64];
+    Spectrum lpe[LPE_STATE_CAPACITY];
     for (int i = 0; i < lpe_count; ++i) {
       lpe[i] = zero_spectrum();
     }

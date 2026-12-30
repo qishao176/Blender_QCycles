@@ -72,6 +72,7 @@ struct LPEEditRequest {
 
 struct LPEGraph {
   /* Expressions lowered from Always outputs and Light Edit, before the Viewer. */
+  uint16_t state_limit = 64;
   int resident_expressions = 0;
   bool shadow_catcher = false;
   std::shared_ptr<LPEProgram> program = std::make_shared<LPEProgram>();
@@ -90,8 +91,6 @@ LPEGraph compile_lpe_graph(const blender::bNodeTree &tree, string &error, bool p
 LPEGraph lpe_viewport_fallback(const string &error);
 std::vector<std::pair<string, bool>> lpe_viewport_catalog(const blender::bNodeTree &tree);
 
-/* The current device matcher stores its active states in a uint64_t. */
-constexpr size_t LPE_MAX_STATES = 64;
 blender::render::LPEGraphStatus lpe_graph_status(const blender::bNodeTree &tree,
                                                  const blender::Scene *scene = nullptr,
                                                  const blender::ViewLayer *layer = nullptr);
