@@ -31,6 +31,7 @@ tools/qcycles_nodes/tests/temporal_inputs/verify.py
 tools/qcycles_nodes/tests/temporal_inputs/worker.cc
 doc/qcycles_external_node_sdk_contract.md
 doc/qcycles_external_node_sdk_design.md
+doc/qcycles_external_node_sdk_showcase.en.md
 doc/qcycles_external_node_sdk_showcase.md
 locale/po/zh_HANS.po
 scripts/addons_core/bl_pkg/bl_extension_ops.py
@@ -165,7 +166,7 @@ def check_patch(patch):
         for line in chunk.splitlines():
             if line.startswith("+"):
                 require(not private.search(line), "Check for local paths or credentials in " + path)
-                # The three SDK documents also describe the fork-specific tests.
+                # The SDK documents also describe the fork-specific tests.
                 if not path.startswith("doc/"):
                     require(not fork.search(line), "Check for fork dependencies in " + path)
 
@@ -202,7 +203,9 @@ def export(checkout, commit, scratch):
         paths.add(path.decode())
     paths.discard(EXPORTER)
     require(paths <= SDK_FILES, "Review paths outside SDK allowlist: " + ", ".join(sorted(paths - SDK_FILES)))
-    require(paths == SDK_FILES, "Incomplete SDK, missing: " + ", ".join(sorted(SDK_FILES - paths)))
+    # Older SDK revisions shipped only the Chinese guide.
+    missing = SDK_FILES - paths - {"doc/qcycles_external_node_sdk_showcase.en.md"}
+    require(not missing, "Incomplete SDK, missing: " + ", ".join(sorted(missing)))
     git("read-tree", BLENDER)
     plain = git(*DIFF, BLENDER, tip, "--", *sorted(paths))
     git("apply", "--cached", "--whitespace=error", "-", data=plain)
