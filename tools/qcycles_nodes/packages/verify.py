@@ -84,6 +84,29 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
     with zipfile.ZipFile(file) as z:
         assert z.testzip() is None
         spec = json.loads(z.read("nodes.json"))
+        import tomllib
+        manifest = tomllib.loads(z.read("blender_manifest.toml").decode())
+        assert manifest["id"] == spec["id"] == file.stem
+        assert len(z.namelist()) == len({n.casefold() for n in z.namelist()})
+        assert {"__init__.py", spec["worker"], "COPYING", "README.md", "ATTRIBUTES.md"} <= set(z.namelist())
+        assert z.read("examples/" + file.stem + ".blend") == file.with_suffix(".blend").read_bytes()
+        for member in z.namelist():
+            if member.startswith("examples/"):
+                assert z.read(member) == (file.parent / Path(member).name).read_bytes()
+        if file.stem == "qx_ipc":
+            assert "prepare_runtime.py" in z.namelist()
+        if file.stem == "qx_nedo_plus":
+            assert "prepare_nedo.py" in z.namelist()
+        if file.stem == "qx_ofx_library":
+            catalog = json.loads(z.read("catalog.json"))
+            assert "loader.dat" not in z.namelist() and "loader.template" in z.namelist()
+            core = {s["name"]: s for s in catalog["sources"] if s.get("bundled")}
+            assert set(core) == {"Misc", "CImg", "Shadertoy"}
+            assert {n for n in z.namelist() if n.endswith(".ofx")} == {s["path"] for s in core.values()}
+            assert all(hashlib.sha256(z.read(s["path"])).hexdigest() == s["sha"] for s in core.values())
+            assert len(catalog["fx"]) == 364
+            assert sum(bool(catalog["sources"][p["source"]].get("bundled")) for p in catalog["fx"]) == 345
+            assert "ofx/openfx-misc-testing/sources/SOURCES-MANIFEST.txt" in z.namelist()
         if spec["id"] in {"qx_ipc", "qx_quad_remesh", "qx_sph", "qx_surface", "qx_xpbd"}:
             assert "assets.blend" in z.namelist()
     if spec["id"] == "qx_ipc" and not os.getenv("QCYCLES_NODE_DEPS"):
@@ -94,6 +117,16 @@ for file in sorted((root / 'win64').glob("qx_*.zip")):
     assert bpy.ops.extensions.package_install_files(filepath=str(file), repo=repo.module,
                                                   enable_on_install=True) == {'FINISHED'}
     pkg = next(p for p in api._modules.values() if p['key'] == key)
+    if spec["id"] == "qx_ofx_library":
+        addon = sys.modules["bl_ext.user_default.qx_ofx_library"]
+        folder = Path(repo.directory) / spec["id"]
+        bound = (folder / "loader.dat").read_bytes()
+        for source in addon.INFO["sources"]:
+            if source.get("bundled"):
+                assert not source["unavailable"]
+                assert Path(source["path"]).is_relative_to(folder.resolve())
+                assert source["path"].encode("utf-16le") in bound
+        print("PASS portable OFX path table and pinned binaries", flush=True)
     assert len(pkg['nodes']) == len(spec['nodes'])
     trees = {}
     for n in pkg['nodes']:

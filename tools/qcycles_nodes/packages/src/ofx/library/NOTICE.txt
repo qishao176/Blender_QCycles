@@ -1,9 +1,15 @@
-OFX Library 2.1 / QCycles local build. GPL-3.0-or-later.
-This package contains no OFX plug-in, OFX support DLL or driver. The user
-provides their own local .ofx bundles and the permitted runtime dependencies.
+OFX Library 2.1.1 / QCycles. GPL-3.0-or-later.
+The portable distribution includes the three Win64 OpenFX-Misc binaries
+listed in catalog.json as bundled. See ofx/openfx-misc-testing/SOURCES.txt,
+sources/SOURCES-MANIFEST.txt and LICENSES under that same directory for
+upstream notices, corresponding sources, build scripts and source mirrors.
+Only the binaries have been selected from the bundles. No third-party
+shader preset collection, commercial OFX, GPU driver or GPU SDK is shipped.
+The separate builder and locally bound ZIPs without an ofx directory
+require user-supplied OFX files. Keep locally bound ZIPs on that computer.
+QCycles sources and rebuild instructions accompany these downloads at
+https://github.com/qishao176/Blender_QCycles/tree/QCycles-nodes/tools/qcycles_nodes/packages
 QCycles QX_wire.hh and example_worker.hh: GPL-2.0-or-later.
-The UI and the worker in this archive are distributed together with their
-corresponding sources and build instructions in the OFX Library toolkit.
 
 ASWF OpenFX HostSupport and headers
 BSD 3-Clause License

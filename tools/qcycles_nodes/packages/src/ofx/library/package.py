@@ -56,7 +56,7 @@ def schema(p):
 def manifest(name,title):
     return f'''schema_version = "1.0.0"
 id = "{name}"
-version = "2.1.0"
+version = "2.1.1"
 name = "{title}"
 tagline = "Run trusted local OpenFX effects in separate processes"
 maintainer = "QCycles OFX Lab"
@@ -136,7 +136,7 @@ def build(data,destination,selected=None,missing_test=False,custom=None):
     dest=Path(destination)
     entries={'__init__.py':code.encode(),'blender_manifest.toml':manifest(name,info['title']).encode(),'nodes.json':packed,
              'catalog.json':compact(info).encode(),'loader.dat':encode(info)}
-    for f in ['worker.exe','ofx_child.exe','NOTICE.txt']:entries[f]=(ROOT/f).read_bytes()
+    for f in ['worker.exe','ofx_child.exe','NOTICE.txt','COPYING']:entries[f]=(ROOT/f).read_bytes()
     if dest.suffix.lower()!='.zip':raise ValueError('输出请选择 .zip 文件')
     with zipfile.ZipFile(dest,'x',zipfile.ZIP_DEFLATED) as z:
         for f,v in entries.items():z.writestr(zipfile.ZipInfo(f,(2026,12,27,0,0,0)),v,compress_type=zipfile.ZIP_DEFLATED,compresslevel=8)

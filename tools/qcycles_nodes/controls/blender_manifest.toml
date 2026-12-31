@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_controls"
-version = "0.1.0"
+version = "0.1.1"
 name = "Spatial Controls"
 tagline = "Move individual points and adjust a directional falloff with viewport handles"
 maintainer = "Node SDK Examples"

@@ -100,8 +100,8 @@ def build(work):
     binaries = {n: work / n for n in ["worker.exe", "ofx_child.exe"]}
     binaries["NOTICE.txt"] = src / "NOTICE.txt"
     compile_exe(work, "host.cpp", "scanner.exe", prop)
-    builder = {p.name: p for p in src.iterdir()
-               if p.suffix in {".py", ".cmd", ".json", ".glsl"}}
+    from distribute import BUILDER_FILES
+    builder = {name: src / name for name in BUILDER_FILES}
     archive("ofx_" + args.name + "_builder.zip",
             {**builder, **binaries, "scanner.exe": work / "scanner.exe",
              "COPYING": root / "GPL-3.0-or-later.txt"})

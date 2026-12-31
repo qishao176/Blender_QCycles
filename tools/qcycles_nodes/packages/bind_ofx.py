@@ -128,8 +128,9 @@ def sequence_entries(bound, *, probe=False):
         if f.get("sequence"):
             f["images"] = f["images"][:1]
     code = (src / "addon.py").read_text("utf8").replace("qxstudio", name).replace("QXSTUDIO", name.upper())
+    table = "loader.template" if info["sources"][0].get("bundled") else "loader.dat"
     return {**bound, "__init__.py": code.encode(), "blender_manifest.toml": manifest(name, title).encode(),
-            "nodes.json": compact(spec).encode(), "catalog.json": compact(info).encode(), "loader.dat": payload}
+            "nodes.json": compact(spec).encode(), "catalog.json": compact(info).encode(), table: payload}
 
 
 if __name__ == "__main__":
@@ -153,11 +154,32 @@ if __name__ == "__main__":
         from package import BINDING_VERSION
         prefix_size = 4 + len(BINDING_VERSION.encode())
         # Avoid pairing a regenerated catalog with binaries from a different build.
+        table = "loader.template" if "loader.template" in original.namelist() else "loader.dat"
         if (original.read("nodes.json") != entries_to_write["nodes.json"] or
-                original.read("loader.dat")[:prefix_size] != entries_to_write["loader.dat"][:prefix_size]):
+                original.read(table)[:prefix_size] != entries_to_write["loader.dat"][:prefix_size]):
             parser.error("Rebuild the matching OFX library ZIP before rebinding")
         for n in ["worker.exe", "ofx_child.exe", "NOTICE.txt"]:
             entries_to_write[n] = original.read(n)
+        entries_to_write["COPYING"] = (root / "GPL-3.0-or-later.txt").read_bytes()
+        if table == "loader.template" and not args.sequence:
+            # Retain the portable core when binding an optional library on a workstation.
+            from package import compact, encode
+            original_info = json.loads(original.read("catalog.json"))
+            info = json.loads(entries_to_write["catalog.json"])
+            if original_info["fx"] != info["fx"] or len(original_info["sources"]) != len(info["sources"]):
+                parser.error("Unexpected Library catalog")
+            for old, source in zip(original_info["sources"], info["sources"]):
+                if old["sha"] != source["sha"] or old["name"] != source["name"]:
+                    parser.error("Mismatched Library pin")
+                if old.get("bundled") and Path(source["path"]).name.lower() not in locations:
+                    if hashlib.sha256(original.read(old["path"])).hexdigest() != source["sha"]:
+                        parser.error("Damaged bundled OFX")
+                    source.update(old)
+            entries_to_write.update({name: original.read(name) for name in original.namelist()
+                                     if name.startswith("ofx/")})
+            entries_to_write["catalog.json"] = compact(info).encode()
+            entries_to_write["loader.template"] = encode(info)
+            del entries_to_write["loader.dat"]
     if args.sequence:
         entries_to_write = sequence_entries(entries_to_write)
     with zipfile.ZipFile(args.output, "x", zipfile.ZIP_DEFLATED) as result:

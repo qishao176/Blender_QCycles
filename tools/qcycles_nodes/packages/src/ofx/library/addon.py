@@ -197,6 +197,7 @@ def filter_fx(wm):
     terms=wm.qxstudio_search.casefold().split()
     cat=wm.qxstudio_category;mode=wm.qxstudio_kind
     def match(p):
+        if INFO['sources'][p['source']].get('unavailable'):return False
         if not wm.qxstudio_legacy and p['legacy']:return False
         if cat!='ALL' and p['cat']!=cat:return False
         if mode=='GPU' and not p['gpu']:return False
@@ -590,8 +591,9 @@ def draw_node(layout,wm,tree,n,p):
             if enc.default_value==1 and detail and not detail.is_linked and detail.default_value>.5:box.label(text='已去预乘两次，请检查通道设置',icon='ERROR')
             elif enc.default_value==2:box.label(text='原始数据输出，后续请检查预乘',icon='INFO')
     if p['legacy']:box.label(text='历史版本 · 用于兼容已有工程',icon='INFO')
-    if not Path(INFO['sources'][p['source']]['path']).is_file():
-        box.label(text='找不到本地 OFX，保留节点与连线',icon='ERROR')
+    source=INFO['sources'][p['source']]
+    if source.get('unavailable') or not Path(source['path']).is_file():
+        box.label(text=source['name']+' 缺失或版本不符，保留节点与连线',icon='ERROR')
     row=box.row(align=True)
     button(row,'预览与手柄' if p['gizmo'] else '预览','VIEW','HIDE_OFF')
     if p['images']:button(row,'恢复效果' if n.mute else '旁路','BYPASS','RESTRICT_VIEW_ON' if n.mute else 'RESTRICT_VIEW_OFF')
@@ -641,6 +643,8 @@ def draw_node(layout,wm,tree,n,p):
         lines(box,p['uid'])
 def draw_library(layout,wm):
     if not heading(layout,wm,'qxstudio_library','效果库  /  '+str(len(filter_fx(wm)))+' 项'):return
+    missing=sum(bool(INFO['sources'][fx['source']].get('unavailable')) for fx in FX.values())
+    if missing:layout.label(text=f'已隐藏 {missing} 项，详见计算诊断与本地依赖',icon='INFO')
     row=layout.row(align=True)
     row.prop(wm,'qxstudio_search',text='',icon='VIEWZOOM',placeholder='名称、类别或 OFX ID')
     button(row,'','CLEAR','LOOP_BACK')
@@ -681,11 +685,57 @@ class QXSTUDIO_PT_tools(Panel):
             draw_device(box,bpy.qcycles_nodes.status(INFO['key']))
             box.label(text='子进程 60 秒，整包 70 秒')
             for s in INFO['sources']:
-                box.label(text=s['name']+'   '+s['sha'][:10],icon='CHECKMARK' if Path(s['path']).is_file() else 'ERROR')
+                box.label(text=s['name']+'   '+s['sha'][:10],icon='CHECKMARK' if not s.get('unavailable') and Path(s['path']).is_file() else 'ERROR')
             lines(box,INFO['key'])
         draw_library(layout,wm)
 CLASSES=(QXSTUDIO_OT_coordinate,QXSTUDIO_OT_tool,QXSTUDIO_OT_choice,QXSTUDIO_PT_tools)
 PROPS=[]
+def bind_portable(root,info):
+    """Materialize only the path table. The worker checks the binary pin again before loading."""
+    import hashlib,struct,tempfile
+    template=root/'loader.template'
+    if not template.is_file():return  # Locally built packages use an absolute loader.dat.
+    def sized(raw):return struct.pack('<I',len(raw))+raw
+    def record(path,sha):
+        raw=path.encode('utf-16le')
+        if len(raw)>64000 or '\0' in path:raise ValueError('Invalid OFX path')
+        return struct.pack('<I',len(raw)//2)+raw+bytes.fromhex(sha)
+    sources=info['sources']
+    header=sized(b'QXOFX2.8')+sized(info['key'].encode())+struct.pack('<I',len(sources))
+    original=header+b''.join(record(s['path'],s['sha']) for s in sources)
+    blob=template.read_bytes()
+    if not blob.startswith(original):raise ValueError('OFX catalog and loader template do not match')
+    for src in sources:
+        if src.get('bundled'):
+            path=(root/src['path']).resolve()
+            if not path.is_relative_to(root) or path.suffix.lower()!='.ofx':
+                raise ValueError('Invalid bundled OFX path')
+            src['path']=str(path)
+        else:
+            path=Path(src['path'])
+        if not path.is_absolute() or len(path.drive)!=2:
+            raise ValueError('OFX Library requires a local Windows drive')
+        try:
+            with path.open('rb') as stream:
+                src['unavailable']=hashlib.file_digest(stream,'sha256').hexdigest()!=src['sha']
+        except OSError:
+            src['unavailable']=True
+    payload=header+b''.join(record(s['path'],s['sha']) for s in sources)+blob[len(original):]
+    dest=root/'loader.dat'
+    if dest.is_file() and dest.stat().st_size==len(payload) and dest.read_bytes()==payload:return
+    # Other QCycles sessions may read this file. Never expose an incomplete table.
+    temp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root,delete=False) as handle:
+            temp=Path(handle.name)
+            handle.write(payload)
+        temp.replace(dest)
+    except OSError as exc:
+        if not dest.is_file() or dest.read_bytes()!=payload:
+            raise RuntimeError('Install OFX Library in a writable local extension repository') from exc
+    finally:
+        if temp:temp.unlink(missing_ok=True)
+
 def register():
     api=bpy.qcycles_nodes
     required={'curve_defaults_v1','socket_ui_v1','socket_schema_v1','worker_children_v1','worker_memory_v1','node_description_v1','label_translations_v1','resource_policy_v1','optional_timeout_v1','worker_warning_v1'}
@@ -697,6 +747,7 @@ def register():
     required.update(p['gizmo']['type']+'_v1' for p in FX.values() if p['gizmo'])
     if not api.is_trusted() or api.PROTOCOL!=1 or not required<=set(api.FEATURES):
         raise RuntimeError('请使用兼容的 QCycles SDK 并启用节点扩展。缺失能力 '+', '.join(sorted(required-set(api.FEATURES))))
+    bind_portable(Path(__file__).resolve().parent,INFO)
     for p in FX.values():
         SEARCH[p['id']]=' '.join([p['label'],p['zh'],p['uid'],p['group'],CATS.get(p['cat'],''),INFO['sources'][p['source']]['name'],'gpu '+p['backend'] if p['gpu'] else 'cpu']).casefold()
         for i,c in enumerate(p['controls']):
