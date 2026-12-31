@@ -43,6 +43,11 @@ def write_zip(path, files):
         for name, data in sorted(files.items()):
             if name.startswith("/") or "\\" in name or ":" in name or ".." in name.split("/"):
                 raise ValueError(name)
+            # A Windows checkout and git archive may select different line endings.
+            # Only normalize our own top-level texts. Leave upstream files untouched.
+            if "/" not in name and (name in {"COPYING", "NOTICE.txt"} or
+                                    name.endswith((".py", ".toml", ".cmd", ".md", ".glsl", ".json"))):
+                data = data.replace(b"\r\n", b"\n")
             out.writestr(zipfile.ZipInfo(name, (2026, 12, 31, 0, 0, 0)), data,
                          compress_type=zipfile.ZIP_DEFLATED, compresslevel=8)
     print(path.name, path.stat().st_size, flush=True)
