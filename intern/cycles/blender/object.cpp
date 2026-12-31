@@ -423,21 +423,35 @@ Object *BlenderSync::sync_object(blender::ViewLayer &b_view_layer,
   object->set_ao_distance(ao_distance);
 
   bool is_caustics_caster = get_boolean(cobject, "is_caustics_caster");
-  if (is_caustics_caster && is_instance) {
-    /* Gate this occurrence, not its shared geometry/material. Every actual instancer must
-     * opt in, including intermediate collection instances and geometry-node hosts. Ordinary
-     * object parenting is unrelated. This must also work without an LPE node tree. */
+  /* Resolve each direction per occurrence. The stack runs outermost to innermost,
+   * followed by the source object. Ordinary transform parents never participate. */
+  float reflect_limit = -1.0f;
+  float transmit_limit = -1.0f;
+  const auto apply_force = [&](blender::PointerRNA &settings) {
+    if (get_boolean(settings, "force_caustics_reflective")) {
+      reflect_limit = get_float(settings, "caustics_reflective_roughness");
+    }
+    if (get_boolean(settings, "force_caustics_refractive")) {
+      transmit_limit = get_float(settings, "caustics_refractive_roughness");
+    }
+  };
+  if (is_instance) {
     for (blender::Object *ancestor : b_deg_iter_data.dupli_object_current->instance_ancestors) {
       if (ancestor) {
         blender::PointerRNA ancestor_ptr = RNA_id_pointer_create(&ancestor->id);
         blender::PointerRNA ancestor_cycles = RNA_pointer_get(&ancestor_ptr, "cycles");
-        if (!get_boolean(ancestor_cycles, "is_caustics_caster")) {
-          is_caustics_caster = false;
-          break;
+        is_caustics_caster &= get_boolean(ancestor_cycles, "is_caustics_caster");
+        if (ancestor->type != blender::OB_LAMP) {
+          apply_force(ancestor_cycles);
         }
       }
     }
   }
+  if (b_ob.type != blender::OB_LAMP) {
+    apply_force(cobject);
+  }
+  object->set_caustics_reflect_limit(reflect_limit);
+  object->set_caustics_transmit_limit(transmit_limit);
   object->set_is_caustics_caster(is_caustics_caster);
   object->set_photon_caustics_geometry_normal(
       get_boolean(cobject, "photon_caustics_geometry_normal"));

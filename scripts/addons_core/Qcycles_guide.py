@@ -5,7 +5,7 @@
 bl_info = {
     "name": "QCycles Production Guide",
     "author": "QCycles",
-    "version": (1, 5, 2),
+    "version": (1, 6, 0),
     "blender": (5, 3, 0),
     "location": "3D Viewport > Sidebar > QCycles",
     "description": "QCycles caustics, DLSS rendering, LPE light paths, materials, Deep EXR and motion blur",
@@ -136,8 +136,8 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
             if hint := ui.photon_caustics_performance_hint(context):
                 layout.label_multiline(text=hint, text_ctxt=ctxt, icon='INFO')
             _help(layout, "participation", "Which Paths Can Cast Caustics?",
-                  "Enable shadow caustics on the light and the casting object.",
-                  "Enable reflection for a metallic bounce and refraction for a path through glass. The scene, the caster and its material must permit the event. Enable casting on each parent instancer as well. Diffuse surfaces can receive photon caustics without a receiver flag.")
+                  "Choose reflection for metal or refraction for glass in the scene and enable caustics on the light.",
+                  "Normally the material, object and every instancer must allow casting. Object or material overrides can bypass those switches. Diffuse surfaces receive photon caustics automatically.")
         elif projection:
             body = _section(layout, "lt_participation", "Which Paths Can Cast Caustics?")
             if body:
@@ -150,14 +150,13 @@ class GZGUIDE_PT_photons(GuidePanel, bpy.types.Panel):
 
 
 class QCYCLES_PT_dlss_render(GuidePanel, bpy.types.Panel):
-    bl_label = "DLSS Render"
+    bl_label = "Render Denoising"
     bl_translation_context = "*"
     bl_order = 8
 
-    @classmethod
-    def poll(cls, context):
-        return (super().poll(context) and context.scene.cycles.use_denoising and
-                context.scene.cycles.denoiser == 'DLSS')
+    def draw_header(self, context):
+        from cycles import ui
+        ui.CYCLES_RENDER_PT_sampling_render_denoise.draw_header(self, context)
 
     def draw(self, context):
         from cycles import ui
@@ -566,48 +565,53 @@ def _is_procedural(ob):
 
 
 def _instance_members(root, context):
-    # all_objects follows child collections. Collection instances need a separate descent.
-    seen_objects = set()
-    seen_collections = set()
-    procedural = set()
-    pending = [root]
+    # Preserve the branch for shared sources. The same object may be forced on one
+    # branch and follow ordinary caster settings on another.
+    procedural = {}
+    pending = [(root, ())]
+    seen = set()
     while pending:
-        ob = pending.pop()
-        if ob in seen_objects:
+        ob, parents = pending.pop()
+        if ob in parents or (ob, parents) in seen:
             continue
-        seen_objects.add(ob)
-        yield ob
-        collection = ob.instance_collection if ob.instance_type == 'COLLECTION' else None
-        if collection and collection not in seen_collections:
-            seen_collections.add(collection)
-            pending.extend(collection.all_objects)
+        seen.add((ob, parents))
+        yield ob, parents
+        branch = parents + (ob,)
+        if ob.instance_type == 'COLLECTION' and ob.instance_collection:
+            pending.extend((child, branch) for child in ob.instance_collection.all_objects)
         if _is_procedural(ob):
-            procedural.add(ob)
+            procedural.setdefault(ob, []).append(branch)
     if procedural:
-        generating_roots = procedural | {root}
+        procedural.setdefault(root, [(root,)])
         for inst in context.evaluated_depsgraph_get().object_instances:
-            if inst.is_instance and inst.parent and inst.parent.original in generating_roots:
+            if inst.is_instance and inst.parent:
                 source = inst.object.original
-                if source not in seen_objects:
-                    seen_objects.add(source)
-                    yield source
+                for parents in procedural.get(inst.parent.original, ()):
+                    if source not in parents and (source, parents) not in seen:
+                        seen.add((source, parents))
+                        yield source, parents
 
 
 def instance_issues(root, context):
+    # Report a disabled ancestor once, and only if it gates a material on this branch.
+    yield from dict.fromkeys(_instance_issues(root, context))
+
+
+def _instance_issues(root, context):
     scene = context.scene.cycles
     material_override = context.view_layer.material_override
     found_geometry = False
-    for ob in _instance_members(root, context):
-        is_instancer = ob == root or ob.instance_type == 'COLLECTION' or _is_procedural(ob)
-        if not is_instancer and ob.type not in _GEOMETRY:
+    for ob, parents in _instance_members(root, context):
+        if ob.type not in _GEOMETRY and ob != root and ob.instance_type != 'COLLECTION':
             continue
-        if not ob.cycles.is_caustics_caster:
-            yield (ob.name, "Cast Shadow Caustics is disabled")
         if not ob.cycles.use_nested_dielectric:
             yield (ob.name, "Nested Dielectrics is disabled")
         if ob.type not in _GEOMETRY:
             continue
         found_geometry = True
+        branch = parents + (ob,)
+        force_reflect = any(item.cycles.force_caustics_reflective for item in branch)
+        force_refract = any(item.cycles.force_caustics_refractive for item in branch)
         materials = [material_override] if material_override else [s.material for s in ob.material_slots]
         for mat in dict.fromkeys(materials or [None]):
             if mat is None:
@@ -615,14 +619,22 @@ def instance_issues(root, context):
                 continue
             label = f"{ob.name} / {mat.name}"
             cm = mat.cycles
-            if not cm.caustics_reflective and not cm.caustics_refractive:
+            reflect, refract = cm.caustics_reflective, cm.caustics_refractive
+            if not cm.force_caustics:
+                if ((scene.caustics_reflective and reflect and not force_reflect) or
+                        (scene.caustics_refractive and refract and not force_refract)):
+                    for item in branch:
+                        if not item.cycles.is_caustics_caster:
+                            yield (item.name, "Cast Shadow Caustics is disabled")
+                reflect |= force_reflect
+                refract |= force_refract
+            if not reflect and not refract:
                 yield (label, "Reflective and refractive caustics are both disabled")
-            elif not ((cm.caustics_reflective and scene.caustics_reflective) or
-                      (cm.caustics_refractive and scene.caustics_refractive)):
+            elif not ((reflect and scene.caustics_reflective) or (refract and scene.caustics_refractive)):
                 yield (label, "The matching caustic type is disabled in the scene")
-            elif scene.caustics_reflective and not cm.caustics_reflective:
+            elif scene.caustics_reflective and not reflect:
                 yield (label, "Refraction only, reflective caustics disabled")
-            elif scene.caustics_refractive and not cm.caustics_refractive:
+            elif scene.caustics_refractive and not refract:
                 yield (label, "Reflection only, refractive caustics disabled")
             if cm.nested_dielectric_priority == 0:
                 yield (label, "Medium priority is zero")
@@ -644,7 +656,8 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
             _draw_light(layout, ob, context.scene)
             return
         instance = ob.instance_type == 'COLLECTION' or _is_procedural(ob)
-        if not instance and ob.type not in _GEOMETRY:
+        from cycles import ui
+        if not ui.CYCLES_OBJECT_PT_shading_caustics.poll(context):
             layout.label(text="Select a geometry object or an instance.", icon='INFO')
             return
         object_box = layout.box()
@@ -652,7 +665,7 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
         object_box.prop(ob.cycles, "is_caustics_caster")
         if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
             col = object_box.column(align=True)
-            col.active = ob.cycles.is_caustics_caster
+            col.active = ui.photon_caster_enabled(ob, context.view_layer)
             col.prop(ob.cycles, "photon_caustics_geometry_normal")
             col.prop(ob.cycles, "photon_caustics_zero_roughness")
         if context.scene.cycles.caustics_method == 'LIGHT_TRACING':
@@ -664,6 +677,7 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
             object_box.label_multiline(text="Photon reception is automatic", text_ctxt=photon_caustics_context)
         else:
             object_box.prop(ob.cycles, "is_caustics_receiver")
+        ui.draw_object_caustics_overrides(object_box, ob.cycles)
         object_box.prop(ob.cycles, "use_nested_dielectric")
         if ob.cycles.use_nested_dielectric:
             object_box.label_multiline(text="Set Medium Priority in material settings", icon='INFO')
@@ -681,6 +695,7 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
                 col = material_box.column(align=True)
                 col.prop(cm, "caustics_reflective", text="Reflective Caustics")
                 col.prop(cm, "caustics_refractive", text="Refractive Caustics")
+                col.prop(cm, "force_caustics")
                 if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
                     col.prop(cm, "photon_caustics_geometry_normal")
                     col.prop(cm, "photon_caustics_zero_roughness")
@@ -699,6 +714,8 @@ class GZGUIDE_PT_materials(GuidePanel, bpy.types.Panel):
             else:
                 material_box.label_multiline(text="The active object or material slot has no material.", icon='INFO')
         _help(layout, "overrides", "Object and Material Overrides",
+              "Force reflection or refraction on an object to include its instances. Each direction has its own roughness filter. The nearest enabled filter applies and excludes areas above its threshold.",
+              "Force Material Caustics uses the material's reflection and refraction switches everywhere it is used. It takes priority over object switches and filters. Scene and light settings still apply.",
               "For photons, either the object or the material can force zero roughness or mesh normals. Clear the override on both to restore material shading. Mesh normals retain smooth shading while bypassing material normal maps and bump.",
               "Enable nested dielectrics on the object and each enclosing instance, then set a nonzero priority on each participating material. Higher priorities take precedence in overlaps, for example glass 3, ice 2 and water 1.",
               "Enable the union option for overlapping regions of the same participating material when they should behave as one medium. Leave it off to keep the internal boundaries.")

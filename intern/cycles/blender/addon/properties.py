@@ -1934,6 +1934,14 @@ class CyclesMaterialSettings(bpy.types.PropertyGroup):
         update=caustics_participation_update,
     )
 
+    force_caustics: BoolProperty(
+        name="Force Material Caustics",
+        description="QCycles: Use this material's reflection and refraction switches on every instance, ignoring object switches and roughness filters",
+        translation_context=photon_caustics_context,
+        default=False,
+        update=caustics_participation_update,
+    )
+
     photon_caustics_geometry_normal: BoolProperty(
         name="Ignore Material Normals for Photons",
         description="QCycles: Ignore material Normal Map and Bump for photon casting, keeping smooth and custom mesh normals and true displacement. Enable on the object for all its materials or on the material for every object using it. Disable both to use shader normals",
@@ -2323,6 +2331,35 @@ class CyclesObjectSettings(bpy.types.PropertyGroup):
         "Every instancer in the instance hierarchy must also enable Cast Shadow Caustics. "
         "Only MNEE requires marked receiving objects",
         default=False,
+        update=caustics_participation_update,
+    )
+
+    force_caustics_reflective: BoolProperty(
+        name="Force Reflective Caustics",
+        description="QCycles: Force reflective caustics on this object and its instances regardless of ordinary caster and material switches",
+        translation_context=photon_caustics_context,
+        default=False,
+        update=caustics_participation_update,
+    )
+    caustics_reflective_roughness: FloatProperty(
+        name="Roughness Filter",
+        description="QCycles: Skip reflective caustics where local roughness exceeds this value, before forcing zero roughness for photons",
+        translation_context=photon_caustics_context,
+        min=0.0, max=1.0, default=1.0, precision=3,
+        update=caustics_participation_update,
+    )
+    force_caustics_refractive: BoolProperty(
+        name="Force Refractive Caustics",
+        description="QCycles: Force refractive caustics on this object and its instances regardless of ordinary caster and material switches",
+        translation_context=photon_caustics_context,
+        default=False,
+        update=caustics_participation_update,
+    )
+    caustics_refractive_roughness: FloatProperty(
+        name="Roughness Filter",
+        description="QCycles: Skip refractive caustics where local roughness exceeds this value, before forcing zero roughness for photons",
+        translation_context=photon_caustics_context,
+        min=0.0, max=1.0, default=1.0, precision=3,
         update=caustics_participation_update,
     )
 

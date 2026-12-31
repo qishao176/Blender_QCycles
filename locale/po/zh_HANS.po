@@ -170095,8 +170095,20 @@ msgid "Which Paths Can Cast Caustics?"
 msgstr "哪些光路能投射焦散"
 
 
-msgid "Enable reflection for a metallic bounce and refraction for a path through glass. The scene, the caster and its material must permit the event. Enable casting on each parent instancer as well. Diffuse surfaces can receive photon caustics without a receiver flag."
-msgstr "金属弹射需要反射，穿过玻璃需要折射。场景、投射体及其材质都须允许对应事件，实例链上的每一级也要开启投射。漫反射表面可直接接收光子焦散。"
+msgid "Choose reflection for metal or refraction for glass in the scene and enable caustics on the light."
+msgstr "场景中为金属开启反射，为玻璃开启折射，并在灯光上启用焦散。"
+
+
+msgid "Normally the material, object and every instancer must allow casting. Object or material overrides can bypass those switches. Diffuse surfaces receive photon caustics automatically."
+msgstr "通常需要材质、物体和每一级实例都允许投射。可用物体或材质的强制开关跳过这些限制。漫反射表面自动接收光子焦散。"
+
+
+msgid "Force reflection or refraction on an object to include its instances. Each direction has its own roughness filter. The nearest enabled filter applies and excludes areas above its threshold."
+msgstr "物体强制启用反射或折射焦散时，所含实例也生效。两个方向分别设置粗糙度过滤，采用离表面最近的已启用设置，超过阈值的区域不投射该方向的焦散。"
+
+
+msgid "Force Material Caustics uses the material's reflection and refraction switches everywhere it is used. It takes priority over object switches and filters. Scene and light settings still apply."
+msgstr "强制启用材质焦散后，所有使用该材质的物体和实例都按材质的反射、折射开关投射焦散，忽略物体开关和粗糙度过滤。场景和灯光设置仍然有效。"
 
 
 msgid "The light data controls casting and the two multipliers for all objects sharing it. Photon Ray Visibility belongs to the selected light object. For a photon-only source, leave photon visibility enabled while adjusting ordinary ray visibility independently."

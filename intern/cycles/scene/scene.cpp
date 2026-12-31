@@ -182,12 +182,18 @@ void Scene::free_memory(bool final)
 
 /* Missing participants are an inactive feature, not an invalid render. Inspect the
  * evaluated scene after light enable flags and mesh bounds have been updated. */
-static bool photon_caustics_caster_events_enabled(const Scene *scene, const Geometry *geometry)
+static bool photon_caustics_caster_events_enabled(const Scene *scene, const Object *object)
 {
-  for (const Node *node : geometry->get_used_shaders()) {
+  for (const Node *node : object->get_geometry()->get_used_shaders()) {
     const Shader *shader = static_cast<const Shader *>(node);
-    if ((scene->integrator->get_caustics_reflective() && shader->get_caustics_reflective()) ||
-        (scene->integrator->get_caustics_refractive() && shader->get_caustics_refractive()))
+    const bool material = shader->get_force_caustics();
+    const bool normal = material || object->get_is_caustics_caster();
+    const bool reflect = (normal && shader->get_caustics_reflective()) ||
+                         (!material && object->get_caustics_reflect_limit() >= 0.0f);
+    const bool transmit = (normal && shader->get_caustics_refractive()) ||
+                          (!material && object->get_caustics_transmit_limit() >= 0.0f);
+    if ((scene->integrator->get_caustics_reflective() && reflect) ||
+        (scene->integrator->get_caustics_refractive() && transmit))
     {
       return true;
     }
@@ -225,7 +231,7 @@ static bool photon_caustics_has_participants(Scene *scene, string &notices)
     if (geom->is_light()) {
       has_light |= photon_light_enabled(scene, object);
     }
-    else if (object->get_is_caustics_caster() && !geom->is_mesh()) {
+    else if (object->has_caustics_caster() && !geom->is_mesh()) {
       if (!notices.empty()) {
         notices += "\n";
       }
@@ -236,8 +242,8 @@ static bool photon_caustics_has_participants(Scene *scene, string &notices)
              (geom->primitive_type() & PRIMITIVE_TRIANGLE) &&
              static_cast<const Mesh *>(geom)->num_triangles() > 0)
     {
-      has_caster |= object->get_is_caustics_caster() &&
-                    photon_caustics_caster_events_enabled(scene, geom) &&
+      has_caster |= object->has_caustics_caster() &&
+                    photon_caustics_caster_events_enabled(scene, object) &&
                     photon_caustics_caster_is_linked(scene, object);
     }
   }
@@ -423,7 +429,7 @@ static const char *lpe_shadow_scene_error(Scene &scene)
       return "LPE: Selected caster shadows must be evaluated independently of native Shadow Catcher objects";
     }
     if (!scene.integrator->get_use_photon_caustics() &&
-        (object->get_is_caustics_caster() || object->get_is_caustics_receiver())) {
+        (object->has_caustics_caster() || object->get_is_caustics_receiver())) {
       return "LPE: Selected caster shadows do not yet support native MNEE caustic objects";
     }
     if (geometry->is_hair() || geometry->is_pointcloud()) {
@@ -576,8 +582,8 @@ static void update_photon_caustics(Scene *scene, Progress &progress)
     }
     scene_bounds.grow(object->bounds);
     const Geometry *geom = object->get_geometry();
-    if (object->get_is_caustics_caster() &&
-        (projection || (photon_caustics_caster_events_enabled(scene, geom) &&
+    if (object->has_caustics_caster() &&
+        (projection || (photon_caustics_caster_events_enabled(scene, object) &&
                         photon_caustics_caster_is_linked(scene, object))) && geom->is_mesh() &&
         (geom->primitive_type() & PRIMITIVE_TRIANGLE) &&
         static_cast<const Mesh *>(geom)->num_triangles() > 0)
@@ -1195,10 +1201,10 @@ void Scene::update_kernel_features()
       kernel_features |= KERNEL_FEATURE_NESTED_DIELECTRICS | KERNEL_FEATURE_VOLUME |
                          KERNEL_FEATURE_TRANSPARENT;
     }
-    if (object->get_is_caustics_caster()) {
+    if (object->has_caustics_caster()) {
       has_caustics_caster = true;
     }
-    else if (object->get_is_caustics_receiver()) {
+    if (object->get_is_caustics_receiver()) {
       has_caustics_receiver = true;
     }
     Geometry *geom = object->get_geometry();

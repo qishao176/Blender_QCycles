@@ -19,6 +19,7 @@
 #include "kernel/sample/pattern.h"
 #include "kernel/sample/photon_spectrum.h"
 
+#include "kernel/util/caustics.h"
 #include "kernel/util/differential.h"
 
 CCL_NAMESPACE_BEGIN
@@ -122,6 +123,7 @@ ccl_device_inline
   }
 
   sd->shader_flag = kernel_data_fetch(shaders, (sd->shader & SHADER_MASK)).flags;
+  caustics_setup(kg, sd);
 
   /* backfacing test */
   const bool backfacing = (dot(sd->Ng, sd->wi) < 0.0f);
@@ -198,6 +200,7 @@ ccl_device_inline void shader_setup_from_sample(KernelGlobals kg,
   sd->object_flag = 0;
   if (sd->object != OBJECT_NONE) {
     sd->object_flag |= kernel_data_fetch(object_flag, sd->object);
+    caustics_setup(kg, sd);
 
 #ifdef __OBJECT_MOTION__
     shader_setup_object_transforms(kg, sd, time);

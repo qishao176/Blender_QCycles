@@ -1355,6 +1355,17 @@ ccl_device void surface_shader_eval(KernelGlobals kg,
   if (kernel_data.kernel_features & KERNEL_FEATURE_OSL_SHADING) {
     const float3 mesh_normal = sd->N;
     osl_eval_nodes<SHADER_TYPE_SURFACE>(kg, state, sd, path_visibility, path_flag);
+    if (sd->object_flag & SD_OBJECT_FORCE_CAUSTICS) {
+      for (int i = 0; i < sd->num_closure; ++i) {
+        const ccl_private ShaderClosure *sc = &sd->closure[i];
+        if (sc->sample_weight > 0.0f && CLOSURE_IS_BSDF_MICROFACET(sc->type)) {
+          const int label = CLOSURE_IS_GLASS(sc->type) ? LABEL_REFLECT | LABEL_TRANSMIT :
+                            CLOSURE_IS_REFRACTION(sc->type) ? LABEL_TRANSMIT : LABEL_REFLECT;
+          caustics_filter_roughness(
+              kg, sd, sqrtf(sqrtf(bsdf_get_specular_roughness_squared(sc))), label);
+        }
+      }
+    }
     if (geometry_normal) {
       /* Custom OSL code cannot be pruned like an SVM graph. Preserve its weights,
        * but use the unmodified mesh normal for photon BSDF sampling. */

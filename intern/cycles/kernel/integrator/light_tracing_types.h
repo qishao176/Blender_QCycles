@@ -10,6 +10,7 @@ CCL_NAMESPACE_BEGIN
 
 /* Private vertex flags kept separate from the Cycles event label bits. */
 enum LTVertexFlag {
+  LT_VERTEX_CASTER = 1 << 25,
   LT_VERTEX_MOTION_TRIANGLE = 1 << 26,
   LT_VERTEX_RECEIVER = 1 << 27,
   LT_VERTEX_SPECTRAL = 1 << 28,

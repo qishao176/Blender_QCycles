@@ -187,7 +187,7 @@ ccl_device bool lt_emission_intersect(
     if (!scene_intersect(kg, &ray, visibility, &hit)) {
       return false;
     }
-    if (((kernel_data_fetch(object_flag, hit.object) & SD_OBJECT_CAUSTICS_CASTER) &&
+    if ((caustics_hit_is_caster(kg, &hit) &&
          photon_caustics_light_linked(kg, hit.object, light)) ||
         !intersection_skip_shadow_link(kg, ray.self, hit.object))
     {
@@ -411,6 +411,9 @@ ccl_device void lt_trace_specular_prefix(KernelGlobals kg,
     const bool receiver = k && light_tracing_receiver(&sd);
     v.label = (label & (LABEL_SINGULAR | LABEL_REFLECT | LABEL_TRANSMIT)) |
               (receiver ? LT_VERTEX_RECEIVER : 0) | (spectral ? LT_VERTEX_SPECTRAL : 0);
+    if (sd.object_flag & SD_OBJECT_CAUSTICS_CASTER) {
+      v.label |= LT_VERTEX_CASTER;
+    }
     if (hit.type == PRIMITIVE_MOTION_TRIANGLE) {
       v.label |= LT_VERTEX_MOTION_TRIANGLE;
     }

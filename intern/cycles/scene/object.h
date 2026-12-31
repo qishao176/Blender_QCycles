@@ -51,6 +51,7 @@ class Object : public Node {
   NODE_SOCKET_API(uint, visibility)
   NODE_SOCKET_API(bool, visible_photon)
   NODE_SOCKET_API(bool, use_nested_dielectric)
+  bool has_caustics_caster() const;
   bool has_nested_dielectric() const;
   int num_nested_dielectric_materials() const;
   NODE_SOCKET_API_ARRAY(array<Transform>, motion)
@@ -62,6 +63,8 @@ class Object : public Node {
   NODE_SOCKET_API(float, shadow_terminator_geometry_offset)
 
   NODE_SOCKET_API(bool, is_caustics_caster)
+  NODE_SOCKET_API(float, caustics_reflect_limit)
+  NODE_SOCKET_API(float, caustics_transmit_limit)
   NODE_SOCKET_API(bool, photon_caustics_geometry_normal)
   NODE_SOCKET_API(bool, photon_caustics_zero_roughness)
   NODE_SOCKET_API(bool, is_caustics_receiver)

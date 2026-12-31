@@ -422,7 +422,7 @@ ccl_device
       !kernel_data.integrator.use_photon_caustics) {
     if (mnee_vertex_count == 0 && is_transmission &&
         (sd->object_flag & SD_OBJECT_CAUSTICS_CASTER) && ls.type != LIGHT_TRIANGLE &&
-        material_caustics_allowed(kg, sd->shader, LABEL_TRANSMIT) &&
+        material_caustics_allowed(kg, sd, LABEL_TRANSMIT) &&
         kernel_data_fetch(lights, ls.prim).use_caustics)
     {
       return SHADER_EVAL_EMPTY;
@@ -1127,6 +1127,20 @@ ccl_device int integrate_surface_with_shader(KernelGlobals kg,
   if (continue_path_label & LABEL_TRANSMIT) {
     /* Enter/Exit volume. */
     path_media_enter_exit<false>(kg, state, &sd);
+  }
+#endif
+
+#ifdef __MNEE__
+  /* Carry the evaluated material and textured roughness decision to the next ray. */
+  if (kernel_data.integrator.use_caustics && !kernel_data.integrator.use_photon_caustics &&
+      (sd.object_flag & SD_OBJECT_CAUSTICS_CASTER) && (sd.type & PRIMITIVE_TRIANGLE))
+  {
+    const int event = (INTEGRATOR_STATE(state, path, visibility) & PATH_RAY_VISIBILITY_TRANSMIT) ?
+                          LABEL_TRANSMIT :
+                          LABEL_REFLECT;
+    if (material_caustics_allowed(kg, &sd, event)) {
+      INTEGRATOR_STATE_WRITE(state, path, mnee) |= PATH_MNEE_CASTER;
+    }
   }
 #endif
 

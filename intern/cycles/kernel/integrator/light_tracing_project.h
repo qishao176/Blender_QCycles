@@ -152,8 +152,7 @@ ccl_device void project_surface(KernelGlobals kg,
       result.set_failure(nullptr);
       return;
     }
-    caster |= (delta_light || !j) &&
-              (kernel_data_fetch(object_flag, v.object) & SD_OBJECT_CAUSTICS_CASTER) != 0;
+    caster |= (delta_light || !j) && (v.label & LT_VERTEX_CASTER);
   }
   if (!caster) {
     result.set_failure(nullptr);

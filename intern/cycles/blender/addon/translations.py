@@ -215,6 +215,12 @@ _LABELS_ZH = {
     "Photon Presets": "光子预设",
     "Add Photon Preset": "添加光子预设",
     "High Precision": "高精度",
+    "High Precision - Dynamic": "高精度-动态",
+    "High Precision - Sharp": "高精度-锐利",
+    "Force Reflective Caustics": "强制启用反射焦散",
+    "Force Refractive Caustics": "强制启用折射焦散",
+    "Force Material Caustics": "强制启用材质焦散",
+    "Roughness Filter": "粗糙度过滤",
     "Fog": "雾气",
     "Fast": "快速",
     "Preview": "预览",
@@ -471,6 +477,8 @@ for _text in ('Reconstruction Method', 'Local Scalar', 'Regional Coverage', 'Ada
 for _label in ('Reconstruction Neighbors', 'Same Light and Receiver', 'Last Interface Normal', 'Full Caster Path', 'Caster Path and Normal', 'Interface Normal Angle',
                "3D Gaussian Emission Guiding", "Area Light Texture Importance Sampling",
                "Photon Presets", "Add Photon Preset", "High Precision", "Preview",
+               "High Precision - Dynamic", "High Precision - Sharp",
+               "Force Reflective Caustics", "Force Refractive Caustics", "Force Material Caustics", "Roughness Filter",
                "Force Zero Roughness for Photons",
                "QCycles: Use zero roughness for caustic photon reflection, transmission and coat. Enable on the object for all its materials or on the material for every object using it. Disable both to use shader roughness",
                "QCycles: Ignore material Normal Map and Bump for photon casting, keeping smooth and custom mesh normals and true displacement. Enable on the object for all its materials or on the material for every object using it. Disable both to use shader normals",
@@ -660,6 +668,17 @@ for _text, _translation in {
     "Progressive Accumulation": "渐进累加",
     "DLSS Progressive Accumulation": "DLSS 渐进累加",
     "DLSS Render": "DLSS 渲染",
+    "Render Denoising": "渲染降噪",
+    "QCycles: Use this material's reflection and refraction switches on every instance, ignoring object switches and roughness filters":
+        "所有使用此材质的物体和实例均按材质的反射、折射开关投射焦散，忽略物体开关和粗糙度过滤",
+    "QCycles: Force reflective caustics on this object and its instances regardless of ordinary caster and material switches":
+        "对本物体和所含实例强制启用反射焦散，忽略常规投射开关与材质反射开关。材质强制设置优先",
+    "QCycles: Force refractive caustics on this object and its instances regardless of ordinary caster and material switches":
+        "对本物体和所含实例强制启用折射焦散，忽略常规投射开关与材质折射开关。材质强制设置优先",
+    "QCycles: Skip reflective caustics where local roughness exceeds this value, before forcing zero roughness for photons":
+        "局部粗糙度高于此值时不产生反射焦散。使用强制光子零粗糙度前的值判断",
+    "QCycles: Skip refractive caustics where local roughness exceeds this value, before forcing zero roughness for photons":
+        "局部粗糙度高于此值时不产生折射焦散。使用强制光子零粗糙度前的值判断",
     "DLSS disables separate caustic sampling during rendering": "DLSS 渲染期间将关闭焦散独立采样，与场景同步采样",
     "DLSS shares the camera budget and caustics are sampled with the scene": "DLSS 让焦散与场景共用相机采样上限",
     "Path Event Count": "光路事件计数",

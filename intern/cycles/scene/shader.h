@@ -84,6 +84,7 @@ class Shader : public Node {
   NODE_SOCKET_API(bool, use_disney_glossy_terminator)
   NODE_SOCKET_API(bool, caustics_reflective)
   NODE_SOCKET_API(bool, caustics_refractive)
+  NODE_SOCKET_API(bool, force_caustics)
   NODE_SOCKET_API(bool, photon_caustics_zero_roughness)
   NODE_SOCKET_API(bool, photon_caustics_geometry_normal)
   NODE_SOCKET_API(int, nested_dielectric_priority)

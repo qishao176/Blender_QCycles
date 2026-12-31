@@ -56,6 +56,7 @@ NODE_DEFINE(Shader)
   SOCKET_BOOLEAN(use_disney_glossy_terminator, "Glossy Terminator Smoothing (Disney)", false);
   SOCKET_BOOLEAN(caustics_reflective, "Reflective Caustics", false);
   SOCKET_BOOLEAN(caustics_refractive, "Refractive Caustics", false);
+  SOCKET_BOOLEAN(force_caustics, "Force Material Caustics", false);
   SOCKET_BOOLEAN(photon_caustics_zero_roughness, "Force Zero Roughness for Photons", false);
   SOCKET_BOOLEAN(photon_caustics_geometry_normal, "Ignore Material Normals for Photons", false);
   SOCKET_INT(nested_dielectric_priority, "Medium Priority", 0);
@@ -819,9 +820,10 @@ void ShaderManager::device_update_common(Device * /*device*/,
     if (shader->get_use_bump_map_correction()) {
       flag |= SD_USE_BUMP_MAP_CORRECTION;
     }
-    if (shader->get_photon_caustics_zero_roughness() &&
-        (shader->get_caustics_reflective() || shader->get_caustics_refractive()))
-    {
+    if (shader->get_force_caustics()) {
+      flag |= SD_FORCE_CAUSTICS;
+    }
+    if (shader->get_photon_caustics_zero_roughness()) {
       flag |= SD_PHOTON_ZERO_ROUGHNESS;
     }
     if (shader->get_photon_caustics_geometry_normal()) {

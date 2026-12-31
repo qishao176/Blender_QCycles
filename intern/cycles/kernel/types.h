@@ -322,6 +322,8 @@ enum PathRayMNEE {
 
   /* MNEE path was successfully sampled in intersect_mnee. */
   PATH_MNEE_SAMPLED = (1U << 3U),
+  /* From the evaluated bounce. Light tracing uses the high nibble in its own mode. */
+  PATH_MNEE_CASTER = (1U << 4U),
 };
 
 /* Configure ray visibility bits for rays and objects respectively,
@@ -1003,6 +1005,7 @@ enum ShaderRuntimeFlag {
 
 /* Shader flags that are set after compiling the shaders. */
 enum ShaderDataFlag {
+  SD_FORCE_CAUSTICS = (1 << 5),
   SD_HAS_PHOTON_CAPTURE = (1 << 6),
   SD_HAS_PHOTON_RECEIVER_EVAL = (1 << 7),
   SD_PHOTON_GEOMETRY_NORMAL = (1 << 8),
@@ -1086,6 +1089,10 @@ enum ShaderDataObjectFlag : uint {
   /* Photon casting ignores shader normals, preserving mesh smooth/custom normals. */
   SD_OBJECT_PHOTON_GEOMETRY_NORMAL = (1u << 13),
   SD_OBJECT_PHOTON_ZERO_ROUGHNESS = (1u << 14),
+  SD_OBJECT_FORCE_CAUSTICS = (1u << 15),
+  /* Per-hit permissions, initialized only when an object override applies. */
+  SD_OBJECT_ALLOW_REFLECT = (1u << 16),
+  SD_OBJECT_ALLOW_TRANSMIT = (1u << 17),
 
   /* object is using caustics */
   SD_OBJECT_CAUSTICS = (SD_OBJECT_CAUSTICS_CASTER | SD_OBJECT_CAUSTICS_RECEIVER),
@@ -1095,7 +1102,8 @@ enum ShaderDataObjectFlag : uint {
                      SD_OBJECT_INTERSECTS_VOLUME | SD_OBJECT_SHADOW_CATCHER |
                      SD_OBJECT_HAS_VOLUME_ATTRIBUTES | SD_OBJECT_CAUSTICS |
                      SD_OBJECT_HAS_VOLUME_MOTION | SD_OBJECT_HAS_CORNER_NORMALS |
-                     SD_OBJECT_PHOTON_GEOMETRY_NORMAL | SD_OBJECT_PHOTON_ZERO_ROUGHNESS)
+                     SD_OBJECT_PHOTON_GEOMETRY_NORMAL | SD_OBJECT_PHOTON_ZERO_ROUGHNESS |
+                     SD_OBJECT_FORCE_CAUSTICS | SD_OBJECT_ALLOW_REFLECT | SD_OBJECT_ALLOW_TRANSMIT)
 };
 
 struct PhotonShaderPath;
@@ -1675,11 +1683,14 @@ struct KernelObject {
   int primitive_type;
 
   /* TODO: separate array to avoid memory overhead when not used. */
+  /* Negative limits preserve the usual caster rules. Use the existing padding. */
+  float caustics_reflect_limit;
   uint64_t light_set_membership;
   uint receiver_light_set;
   int use_nested_dielectric;
   uint64_t shadow_set_membership;
   uint blocker_shadow_set;
+  float caustics_transmit_limit;
 };
 static_assert_align(KernelObject, 16);
 

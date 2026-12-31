@@ -41,13 +41,26 @@ def apply_photon_preset(cycles, preset):
     """Apply a bundled photon preset without touching camera sampling or individual lights."""
     fast = preset == 'FAST'
     fog = preset == 'FOG'
+    sharp = preset == 'HIGH_PRECISION_SHARP'
+    if sharp:
+        cycles.caustics_method = 'PHOTON'
+        cycles.caustics_reflective = True
+        cycles.caustics_refractive = True
+        cycles.blur_glossy = 0.0
+        cycles.use_photon_ser = True
+        cycles.photon_cache_order = 'BEFORE'
+        cycles.use_photon_cache = True
+        cycles.photon_denoising_strength = 5
+        cycles.caustics_volume_spread = 5.0
+        cycles.use_photon_neighbor_selection = True
+        cycles.photon_neighbor_samples = 32
     cycles.photon_caustics_count = 16384 if fast else 65536
     cycles.photon_caustics_update_interval = 1
     cycles.use_photon_query_index = True
     cycles.photon_caustics_separate_sampling = True
     cycles.photon_caustics_sampling_budget = 'INDEPENDENT'
     cycles.photon_caustics_samples = 512
-    cycles.photon_caustics_footprint = 'DIFFERENTIAL' if fog else 'GAUSSIAN_SURFACE_DENSITY'
+    cycles.photon_caustics_footprint = 'DIFFERENTIAL' if fog or sharp else 'GAUSSIAN_SURFACE_DENSITY'
     cycles.gaussian_surface_support = 0.05
     cycles.gaussian_surface_neighbors = 8 if fast else 16
     cycles.use_photon_denoising = True

@@ -460,20 +460,12 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
     if (!(path_visibility & PATH_RAY_VISIBILITY_CAMERA) && last_isect_object != OBJECT_NONE) {
       const uint object_flags = kernel_data_fetch(object_flag, last_isect_object);
       from_caustic_receiver = (object_flags & SD_OBJECT_CAUSTICS_RECEIVER);
-      from_caustic_caster = (object_flags & SD_OBJECT_CAUSTICS_CASTER);
-      if (from_caustic_caster) {
-        const int last_type = INTEGRATOR_STATE(state, isect, type);
-        const int event = (path_visibility & PATH_RAY_VISIBILITY_TRANSMIT) ? LABEL_TRANSMIT :
-                                                                             LABEL_REFLECT;
-        from_caustic_caster = (last_type & PRIMITIVE_TRIANGLE) &&
-                             material_caustics_allowed(
-                                 kg, kernel_data_fetch(tri_shader, last_isect_prim), event);
-      }
+      from_caustic_caster = (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_CASTER) != 0;
     }
 
     const bool has_receiver_ancestor = INTEGRATOR_STATE(state, path, mnee) &
                                        PATH_MNEE_RECEIVER_ANCESTOR;
-    INTEGRATOR_STATE_WRITE(state, path, mnee) &= ~PATH_MNEE_CULL_LIGHT_CONNECTION;
+    INTEGRATOR_STATE_WRITE(state, path, mnee) &= ~(PATH_MNEE_CULL_LIGHT_CONNECTION | PATH_MNEE_CASTER);
     if (from_caustic_caster && has_receiver_ancestor) {
       INTEGRATOR_STATE_WRITE(state, path, mnee) |= PATH_MNEE_CULL_LIGHT_CONNECTION;
     }

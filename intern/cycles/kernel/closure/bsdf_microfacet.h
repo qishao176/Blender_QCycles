@@ -11,6 +11,7 @@
 #include "kernel/closure/bsdf_util.h"
 #include "kernel/constants.h"
 #include "kernel/sample/mapping.h"
+#include "kernel/util/caustics.h"
 #include "kernel/util/lookup_table.h"
 
 #include "util/math_fast.h"
@@ -139,8 +140,13 @@ struct Coat {
 /* -------------------------------------------------------------------- */
 /* Apply the photon override before constructing closures and computing their layer weights.
  * This works for both perceptual roughness and microfacet alpha (both are zero for a delta). */
-ccl_device_inline float bsdf_photon_roughness(const ccl_private ShaderData *sd, const float value)
+ccl_device_inline float bsdf_photon_roughness(KernelGlobals kg,
+                                              ccl_private ShaderData *sd,
+                                              const float value,
+                                              const int label)
 {
+  /* Filter the textured input before light-side zero roughness or alpha conversion. */
+  caustics_filter_roughness(kg, sd, value, label);
   return (sd->runtime_flag & SR_PHOTON_ZERO_ROUGHNESS) ? 0.0f : value;
 }
 

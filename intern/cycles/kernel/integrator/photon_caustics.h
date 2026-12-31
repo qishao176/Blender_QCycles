@@ -273,11 +273,11 @@ ccl_device_inline bool photon_caustics_receiver(const ccl_private ShaderData *sd
 }
 
 ccl_device_inline bool photon_caustics_label_supported(KernelGlobals kg,
-                                                       const int shader,
+                                                       const ccl_private ShaderData *sd,
                                                        const int label)
 {
   return (label & (LABEL_SINGULAR | LABEL_GLOSSY)) &&
-         material_caustics_allowed(kg, shader, label) &&
+         material_caustics_allowed(kg, sd, label) &&
          !(label & (LABEL_TRANSPARENT | LABEL_RAY_PORTAL)) &&
          (((label & LABEL_REFLECT) && kernel_data.integrator.caustics_reflective) ||
           ((label & LABEL_TRANSMIT) && kernel_data.integrator.caustics_refractive));
@@ -300,7 +300,7 @@ ccl_device_inline void photon_caustics_path_bounce(KernelGlobals kg,
     const bool passthrough = (label & LABEL_TRANSPARENT) && photon_caustics_detector_surface(sd);
     const bool caster = photon_caustics_caster(sd, true) &&
                         kernel_data.integrator.caustics_refractive &&
-                        material_caustics_allowed(kg, sd->shader, LABEL_TRANSMIT);
+                        material_caustics_allowed(kg, sd, LABEL_TRANSMIT);
     INTEGRATOR_STATE_WRITE(state, path, photon_caustics) = (passthrough || caster) ? old : markers;
     return;
   }
@@ -317,7 +317,7 @@ ccl_device_inline void photon_caustics_path_bounce(KernelGlobals kg,
     }
   }
   if ((old & PHOTON_CAUSTICS_RECEIVER) && photon_caustics_caster(sd, label & LABEL_TRANSMIT) &&
-      photon_caustics_label_supported(kg, sd->shader, label))
+      photon_caustics_label_supported(kg, sd, label))
   {
     next |= PHOTON_CAUSTICS_RECEIVER | PHOTON_CAUSTICS_SPECULAR_CHAIN;
   }
@@ -363,7 +363,7 @@ ccl_device_inline bool photon_caustics_cull_direct_light(KernelGlobals kg,
   return photon_caustics_active(kg) &&
          (INTEGRATOR_STATE(state, path, photon_caustics) & PHOTON_CAUSTICS_RECEIVER) &&
          photon_caustics_caster(sd, transmission) &&
-         photon_caustics_label_supported(kg, sd->shader, label) &&
+         photon_caustics_label_supported(kg, sd, label) &&
          photon_caustics_light_supported(kg, light) &&
          photon_caustics_direction_supported(kg, light, direction) &&
          INTEGRATOR_STATE(state, path, glossy_bounce) + uint(!transmission) <
@@ -2111,7 +2111,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       beam.spectral_half_width = -1.0f;
       if (!kernel_data.integrator.caustics_refractive ||
           (first_scatter && !photon_caustics_light_linked(kg, sd.object, light)) ||
-          !material_caustics_allowed(kg, sd.shader, LABEL_TRANSMIT) ||
+          !material_caustics_allowed(kg, &sd, LABEL_TRANSMIT) ||
           INTEGRATOR_STATE(state, path, transparent_bounce) + 1 >=
               kernel_data.integrator.transparent_max_bounce)
         return;
@@ -2178,7 +2178,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
        * Preserve its flux and differential without inventing a focusing bounce:
        * L -> transparent -> D belongs to direct lighting, not the caustic map. */
       if ((!splat && !detector_passthrough && (!kernel_data.integrator.caustics_refractive ||
-                      !material_caustics_allowed(kg, sd.shader, LABEL_TRANSMIT))) ||
+                      !material_caustics_allowed(kg, &sd, LABEL_TRANSMIT))) ||
           INTEGRATOR_STATE(state, path, transparent_bounce) + 1 >=
               kernel_data.integrator.transparent_max_bounce)
       {
@@ -2222,7 +2222,7 @@ ccl_device void integrator_photon_caustics_emit(KernelGlobals kg,
       ray.self.prim = sd.prim;
       continue;
     }
-    if (!(pdf > 0.0f) || !photon_caustics_label_supported(kg, sd.shader, label) ||
+    if (!(pdf > 0.0f) || !photon_caustics_label_supported(kg, &sd, label) ||
         (first_scatter && !photon_caustics_light_linked(kg, sd.object, light)))
     {
       return;

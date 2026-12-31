@@ -96,6 +96,8 @@ NODE_DEFINE(Object)
   SOCKET_BOOLEAN(is_shadow_catcher, "Shadow Catcher", false);
 
   SOCKET_BOOLEAN(is_caustics_caster, "Cast Shadow Caustics", false);
+  SOCKET_FLOAT(caustics_reflect_limit, "Forced Reflection Roughness Limit", -1.0f);
+  SOCKET_FLOAT(caustics_transmit_limit, "Forced Refraction Roughness Limit", -1.0f);
   SOCKET_BOOLEAN(visible_photon, "Photon Visibility", true);
   SOCKET_BOOLEAN(use_nested_dielectric, "Nested Dielectric", false);
   SOCKET_BOOLEAN(photon_caustics_geometry_normal, "Force Geometry Normals", true);
@@ -229,6 +231,28 @@ void Object::apply_transform(bool apply_to_motion)
 
   /* tfm is not reset to identity, all code that uses it needs to check the
    * transform_applied boolean */
+}
+
+bool Object::has_caustics_caster() const
+{
+  if (is_caustics_caster) {
+    return true;
+  }
+  if (!geometry || !geometry->is_mesh()) {
+    return false;
+  }
+  if (caustics_reflect_limit >= 0.0f || caustics_transmit_limit >= 0.0f) {
+    return true;
+  }
+  for (const Node *node : geometry->get_used_shaders()) {
+    const Shader *shader = static_cast<const Shader *>(node);
+    if (shader->get_force_caustics() &&
+        (shader->get_caustics_reflective() || shader->get_caustics_refractive()))
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool Object::has_nested_dielectric() const
@@ -637,6 +661,8 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
                                    0 :
                                    ob->receiver_light_set;
   kobject.use_nested_dielectric = ob->has_nested_dielectric();
+  kobject.caustics_reflect_limit = ob->caustics_reflect_limit;
+  kobject.caustics_transmit_limit = ob->caustics_transmit_limit;
   kobject.light_set_membership = ob->light_set_membership;
   kobject.blocker_shadow_set = ob->blocker_shadow_set >= LIGHT_LINK_SET_MAX ?
                                    0 :
@@ -784,6 +810,9 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
   /* Object shadow caustics flag */
   if (ob->is_caustics_caster) {
     flag |= SD_OBJECT_CAUSTICS_CASTER;
+  }
+  if (ob->caustics_reflect_limit >= 0.0f || ob->caustics_transmit_limit >= 0.0f) {
+    flag |= SD_OBJECT_FORCE_CAUSTICS;
   }
   if (ob->is_caustics_receiver) {
     flag |= SD_OBJECT_CAUSTICS_RECEIVER;

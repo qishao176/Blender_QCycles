@@ -63,6 +63,20 @@ class CYCLES_PT_photon_presets(CyclesPresetPanel):
     bl_translation_context = photon_caustics_context
     preset_subdir = "cycles/photon"
     preset_add_operator = "render.cycles_photon_preset_add"
+    bundled_names = {
+        "High_Precision.py": "High Precision - Dynamic",
+        "High_Precision_Sharp.py": "High Precision - Sharp",
+        "Fog.py": "Fog",
+        "Fast.py": "Fast",
+    }
+
+    @classmethod
+    def post_cb(cls, context, filepath):
+        CyclesPresetPanel.post_cb(context, filepath)
+        # The preset operator resets the title from the filename. Preserve the
+        # original High_Precision.py path for scripts and show its new name.
+        if bpy.utils.is_path_builtin(filepath):
+            cls.bl_label = cls.bundled_names.get(os.path.basename(filepath), cls.bl_label)
 
     def draw(self, context):
         layout = self.layout
@@ -71,9 +85,9 @@ class CYCLES_PT_photon_presets(CyclesPresetPanel):
         paths = bpy.utils.preset_paths(self.preset_subdir)
         # Keep bundled entries ordered, without hiding or overwriting artists' own presets.
         bundled = [path for path in paths if bpy.utils.is_path_builtin(path)]
-        for name in ("High Precision", "Fog", "Fast"):
+        for script, name in self.bundled_names.items():
             for path in bundled:
-                filename = os.path.join(path, name.replace(" ", "_") + ".py")
+                filename = os.path.join(path, script)
                 if os.path.isfile(filename):
                     op = layout.operator(self.preset_operator, text=name, text_ctxt=photon_caustics_context)
                     op.filepath, op.menu_idname = filename, self.bl_idname
@@ -81,7 +95,7 @@ class CYCLES_PT_photon_presets(CyclesPresetPanel):
         # Older installations can still contain the retired built-in Preview.py.
         for path in bundled:
             self.path_menu([path], self.preset_operator,
-                           filter_path=lambda name: name not in {"High_Precision.py", "Fog.py", "Fast.py", "Preview.py"},
+                           filter_path=lambda name: name not in self.bundled_names and name != "Preview.py",
                            filter_ext=lambda ext: ext.lower() in {".py", ".xml"})
         custom = [path for path in paths if path not in bundled]
         self.path_menu(custom or bundled, self.preset_operator, add_operator=self.preset_add_operator,
@@ -804,6 +818,16 @@ class CYCLES_RENDER_PT_light_paths_clamping(CyclesButtonsPanel, Panel):
         col.prop(cscene, "sample_clamp_indirect", text="Indirect Light")
 
 
+def photon_caster_enabled(ob, view_layer):
+    settings = ob.cycles
+    if settings.is_caustics_caster or settings.force_caustics_reflective or settings.force_caustics_refractive:
+        return True
+    override = view_layer.material_override
+    materials = (override,) if override else (slot.material for slot in ob.material_slots)
+    return any(mat and mat.cycles.force_caustics and
+               (mat.cycles.caustics_reflective or mat.cycles.caustics_refractive) for mat in materials)
+
+
 def photon_caustics_inactive_reason(context):
     # Missing selections are informational. Instances and final light enable flags
     # require evaluated scene data, so the renderer remains authoritative.
@@ -818,7 +842,7 @@ def photon_caustics_inactive_reason(context):
             has_light |= (ob.cycles.visible_photon and light.cycles.is_caustics_light and
                           light.energy != 0 and any(light.color))
         elif ob.type in {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT'}:
-            has_caster |= ob.cycles.is_caustics_caster
+            has_caster |= photon_caster_enabled(ob, context.view_layer)
     world = context.view_layer.world_override or context.scene.world
     has_light |= bool(world and world.cycles.visible_photon and world.cycles.is_caustics_light)
     if not (has_light and has_caster):
@@ -923,9 +947,8 @@ def photon_caustics_unavailable_reason(context):
             return "Custom ray visibility is not supported"
         if ob.type != 'LIGHT' and ob.is_shadow_catcher:
             return "Shadow catchers are not supported"
-        if ob.cycles.is_caustics_caster:
-            if ob.type in {'CURVES', 'POINTCLOUD'}:
-                return "Use mesh casters"
+        if ob.type in {'CURVES', 'POINTCLOUD'} and photon_caster_enabled(ob, context.view_layer):
+            return "Use mesh casters"
         if ob.type == 'LIGHT':
             light = ob.data
             linking = ob.light_linking
@@ -2391,6 +2414,14 @@ class CYCLES_OBJECT_PT_shading_gi_approximation(CyclesButtonsPanel, Panel):
         col.prop(cob, "ao_distance")
 
 
+def draw_object_caustics_overrides(layout, settings):
+    for direction in ("reflective", "refractive"):
+        switch = "force_caustics_" + direction
+        layout.prop(settings, switch)
+        if getattr(settings, switch):
+            layout.prop(settings, "caustics_" + direction + "_roughness", slider=True)
+
+
 class CYCLES_OBJECT_PT_shading_caustics(CyclesButtonsPanel, Panel):
     bl_label = "Caustics"
     bl_parent_id = "OBJECT_PT_shading"
@@ -2398,7 +2429,9 @@ class CYCLES_OBJECT_PT_shading_caustics(CyclesButtonsPanel, Panel):
 
     @classmethod
     def poll(cls, context):
-        return CyclesButtonsPanel.poll(context) and context.object.type != 'LIGHT'
+        from bl_ui.properties_object import has_geometry_visibility
+        return (CyclesButtonsPanel.poll(context) and has_geometry_visibility(context.object) and
+                context.object.type != 'LIGHT')
 
     def draw(self, context):
         layout = self.layout
@@ -2412,11 +2445,12 @@ class CYCLES_OBJECT_PT_shading_caustics(CyclesButtonsPanel, Panel):
         col.prop(cob, "is_caustics_caster")
         if context.scene.cycles.caustics_method in {'PHOTON', 'LIGHT_TRACING'}:
             sub = col.column()
-            sub.active = cob.is_caustics_caster
+            sub.active = photon_caster_enabled(ob, context.view_layer)
             sub.prop(cob, "photon_caustics_geometry_normal")
             sub.prop(cob, "photon_caustics_zero_roughness")
         else:
             col.prop(cob, "is_caustics_receiver")
+        draw_object_caustics_overrides(col, cob)
 
 
 class CYCLES_OBJECT_PT_nested_dielectric(CyclesButtonsPanel, Panel):
@@ -3131,6 +3165,7 @@ class CYCLES_MATERIAL_PT_settings_caustics(CyclesButtonsPanel, Panel):
         col = layout.column(align=True)
         col.prop(mat.cycles, "caustics_reflective", text="Reflective")
         col.prop(mat.cycles, "caustics_refractive", text="Refractive")
+        col.prop(mat.cycles, "force_caustics")
         col.prop(mat.cycles, "photon_caustics_geometry_normal")
         col.prop(mat.cycles, "photon_caustics_zero_roughness")
 

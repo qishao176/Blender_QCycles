@@ -14,7 +14,7 @@ constexpr int LIGHT_TRACING_FG = 1 << 4;
 
 #ifdef __KERNEL_GPU__
 /* Use the high nibble of the existing camera path classification byte.
- * The low nibble belongs exclusively to PathRayMNEE. */
+ * MNEE and light tracing are mutually exclusive. */
 constexpr uint8_t LT_MIRROR = 1 << 4;
 constexpr uint8_t LT_RECEIVER = 1 << 5;
 constexpr uint8_t LT_CASTER = 1 << 6;
@@ -51,7 +51,7 @@ ccl_device_inline bool light_tracing_event_allowed(KernelGlobals kg,
                                                    const int label)
 {
   return !(sd->object_flag & SD_OBJECT_CAUSTICS_CASTER) ||
-         (material_caustics_allowed(kg, sd->shader, label) &&
+         (material_caustics_allowed(kg, sd, label) &&
           (((label & LABEL_REFLECT) && kernel_data.integrator.caustics_reflective) ||
            ((label & LABEL_TRANSMIT) && kernel_data.integrator.caustics_refractive)));
 }

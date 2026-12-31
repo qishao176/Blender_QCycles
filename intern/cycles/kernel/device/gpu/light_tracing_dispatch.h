@@ -414,8 +414,7 @@ ccl_device void light_tracing_reflection(KernelGlobals kg,
         if (!(prefix[j].label & LABEL_SINGULAR)) {
           return true;
         }
-        caster |= (delta_light || !j) && (kernel_data_fetch(object_flag, prefix[j].object) &
-                                          SD_OBJECT_CAUSTICS_CASTER) != 0;
+        caster |= (delta_light || !j) && (prefix[j].label & LT_VERTEX_CASTER);
       }
       if (!caster) {
         return true;
@@ -463,7 +462,7 @@ ccl_device void lt_project_scatter(KernelGlobals kg,
   }
   bool caster = false;
   for (uint j = 0; j < v.depth; ++j) {
-    caster |= (kernel_data_fetch(object_flag, prefix[j].object) & SD_OBJECT_CAUSTICS_CASTER) != 0;
+    caster |= (prefix[j].label & LT_VERTEX_CASTER) != 0;
   }
   if (!caster) {
     return;

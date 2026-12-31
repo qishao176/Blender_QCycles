@@ -934,13 +934,6 @@ ccl_device_inline ShaderEvalResult mnee_path_contribution(KernelGlobals kg,
 
     /* Set bounce info in case a light path node is used in the refractive interface
      * shader graph. */
-    if (!material_caustics_allowed(kg, v.shader, LABEL_TRANSMIT)) {
-      /* Projection may have crossed a material boundary after seed validation. */
-      INTEGRATOR_STATE_WRITE(state, path, transmission_bounce) = transmission_bounce;
-      INTEGRATOR_STATE_WRITE(state, path, diffuse_bounce) = diffuse_bounce;
-      INTEGRATOR_STATE_WRITE(state, path, bounce) = bounce;
-      return SHADER_EVAL_EMPTY;
-    }
     INTEGRATOR_STATE_WRITE(state, path, transmission_bounce) = transmission_bounce + vi;
     INTEGRATOR_STATE_WRITE(state, path, bounce) = bounce + 1 + vi;
 
@@ -953,6 +946,16 @@ ccl_device_inline ShaderEvalResult mnee_path_contribution(KernelGlobals kg,
       INTEGRATOR_STATE_WRITE(state, path, diffuse_bounce) = diffuse_bounce;
       INTEGRATOR_STATE_WRITE(state, path, bounce) = bounce;
       return SHADER_EVAL_CACHE_MISS;
+    }
+
+    if (!(sd_mnee->object_flag & SD_OBJECT_CAUSTICS_CASTER) ||
+        !material_caustics_allowed(kg, sd_mnee, LABEL_TRANSMIT))
+    {
+      /* Projection may have crossed a material boundary after seed validation. */
+      INTEGRATOR_STATE_WRITE(state, path, transmission_bounce) = transmission_bounce;
+      INTEGRATOR_STATE_WRITE(state, path, diffuse_bounce) = diffuse_bounce;
+      INTEGRATOR_STATE_WRITE(state, path, bounce) = bounce;
+      return SHADER_EVAL_EMPTY;
     }
 
     /* Set light looking direction. */
@@ -1040,8 +1043,7 @@ ccl_device_inline ShaderEvalResult kernel_path_mnee_sample(KernelGlobals kg,
       break;
     }
 
-    const uint object_flags = intersection_get_object_flags(kg, &probe_isect);
-    if (object_flags & SD_OBJECT_CAUSTICS_CASTER) {
+    if (caustics_hit_is_caster(kg, &probe_isect)) {
 
       /* Do we have enough slots. */
       if (vertex_count >= MNEE_MAX_CAUSTIC_CASTERS) {
@@ -1057,9 +1059,6 @@ ccl_device_inline ShaderEvalResult kernel_path_mnee_sample(KernelGlobals kg,
 
       /* Setup shader data on caustic caster and evaluate context. */
       shader_setup_from_ray(kg, sd_mnee, &probe_ray, &probe_isect);
-      if (!material_caustics_allowed(kg, sd_mnee->shader, LABEL_TRANSMIT)) {
-        return SHADER_EVAL_EMPTY;
-      }
 
 #ifdef __SPECTRAL__
       shader_setup_wavelength(kg, sd_mnee, state);
@@ -1077,6 +1076,11 @@ ccl_device_inline ShaderEvalResult kernel_path_mnee_sample(KernelGlobals kg,
           kg, state, sd_mnee, nullptr, PATH_RAY_VISIBILITY_DIFFUSE, PATH_RAY_FLAG_NONE, true);
       if (sd_mnee->runtime_flag & SR_CACHE_MISS) {
         return SHADER_EVAL_CACHE_MISS;
+      }
+      if (!(sd_mnee->object_flag & SD_OBJECT_CAUSTICS_CASTER) ||
+          !material_caustics_allowed(kg, sd_mnee, LABEL_TRANSMIT))
+      {
+        return SHADER_EVAL_EMPTY;
       }
 
 #if defined(__KERNEL_ONEAPI__)

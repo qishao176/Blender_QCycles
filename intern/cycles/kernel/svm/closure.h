@@ -138,7 +138,8 @@ principled_bsdf_emission(KernelGlobals kg,
     coat.ior = fmaxf(stack_load(stack, data.coat_ior), 1.0f);
     coat.N = safe_normalize_fallback(stack_load_float3_default(stack, data.coat_normal_offset, N),
                                      sd->N);
-    coat.roughness = bsdf_photon_roughness(sd, saturatef(stack_load(stack, data.coat_roughness)));
+    coat.roughness = bsdf_photon_roughness(
+        kg, sd, saturatef(stack_load(stack, data.coat_roughness)), LABEL_REFLECT);
     coat.weight = coat_weight * weight;
 
     const Spectrum albedo = bsdf_coat_setup(kg, sd, ray_visibility, coat);
@@ -221,8 +222,12 @@ ccl_device
           max(stack_load(stack, data.base_color), zero_float3()));
       const Spectrum clamped_base_color = min(base_color, white);
       const float ior = fmaxf(stack_load(stack, data.ior), 1e-5f);
+      const float metallic = saturatef(stack_load(stack, data.metallic));
+      const float transmission_weight = saturatef(stack_load(stack, data.transmission_weight));
+      const bool has_transmission = metallic < 1.0f && transmission_weight > 0.0f;
       const float roughness = bsdf_photon_roughness(
-          sd, saturatef(stack_load(stack, data.roughness)));
+          kg, sd, saturatef(stack_load(stack, data.roughness)),
+          LABEL_REFLECT | (has_transmission ? LABEL_TRANSMIT : 0));
       const float3 valid_reflection_N = maybe_ensure_valid_specular_reflection(sd, N);
       const float anisotropic = saturatef(stack_load(stack, data.anisotropic));
 
@@ -259,7 +264,6 @@ ccl_device
 #endif
 
       /* Metallic component */
-      const float metallic = saturatef(stack_load(stack, data.metallic));
       if (metallic > CLOSURE_WEIGHT_CUTOFF) {
         if (reflective_caustics) {
           ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
@@ -295,7 +299,6 @@ ccl_device
       const bool thin_wall = stack_load(stack, data.thin_wall);
 
       /* Transmission component */
-      const float transmission_weight = saturatef(stack_load(stack, data.transmission_weight));
       /* Both photon emission and light tracing evaluate marked casters with a light path.
        * Only transmitted events lose flux. Keep the original Fresnel sampling probabilities. */
       const bool caustic_caster = (sd->object_flag & SD_OBJECT_CAUSTICS_CASTER) != 0;
@@ -544,7 +547,7 @@ ccl_device
         const float3 valid_reflection_N = maybe_ensure_valid_specular_reflection(sd, N);
         const float anisotropy = saturatef(stack_load(stack, cdata.anisotropy));
         const float roughness = bsdf_photon_roughness(
-            sd, saturatef(stack_load(stack, cdata.roughness)));
+            kg, sd, saturatef(stack_load(stack, cdata.roughness)), LABEL_REFLECT);
         bsdf->alpha_x = sqr(roughness);
         bsdf->alpha_y = sqr(roughness);
         if (anisotropy > 0.0f && stack_valid(cdata.tangent_offset)) {
@@ -651,8 +654,8 @@ ccl_device
         break;
       }
 
-      const float roughness = sqr(
-          bsdf_photon_roughness(sd, saturatef(stack_load(stack, bsdf_data.roughness))));
+      const float roughness = sqr(bsdf_photon_roughness(
+          kg, sd, saturatef(stack_load(stack, bsdf_data.roughness)), LABEL_REFLECT));
 
       bsdf->N = maybe_ensure_valid_specular_reflection(sd, N);
       bsdf->ior = 1.0f;
@@ -736,7 +739,7 @@ ccl_device
 
         /* setup bsdf */
         const float roughness = sqr(
-            bsdf_photon_roughness(sd, stack_load(stack, bsdf_data.roughness)));
+            bsdf_photon_roughness(kg, sd, stack_load(stack, bsdf_data.roughness), LABEL_TRANSMIT));
         bsdf->alpha_x = roughness;
         bsdf->alpha_y = roughness;
         bsdf->ior = bsdf_glass_ior(sd, eta, 0.0f);
@@ -794,8 +797,8 @@ ccl_device
       if (bsdf && fresnel) {
         bsdf->N = maybe_ensure_valid_specular_reflection(sd, N);
         const float anisotropy = clamp(stack_load(stack, bsdf_data.anisotropy), -0.99f, 0.99f);
-        const float roughness = sqr(
-            bsdf_photon_roughness(sd, saturatef(stack_load(stack, bsdf_data.roughness))));
+        const float roughness = sqr(bsdf_photon_roughness(
+            kg, sd, saturatef(stack_load(stack, bsdf_data.roughness)), LABEL_REFLECT | LABEL_TRANSMIT));
         if (!stack_valid(bsdf_data.tangent_offset) || fabsf(anisotropy) <= 1e-4f) {
           /* Isotropic case. */
           bsdf->T = zero_float3();
