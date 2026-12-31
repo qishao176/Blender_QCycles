@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_xpbd"
-version = "0.1.0"
+version = "0.1.1"
 name = "XPBD · Cloth and Rope"
 tagline = "Cloth and rope with triangle contacts in native simulation zones"
 maintainer = "QCycles Nodes"

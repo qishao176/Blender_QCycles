@@ -1,4 +1,6 @@
-# OFX Library 2.1.0 独立画幅与原生控件验收
+# OFX Library 2.1 独立画幅与原生控件验收
+
+2.1.1 分发包内含 Misc、CImg、Shadertoy。下方历史基线还用了另行准备的 BaldavengerOFX 和 GPUGain。直接测试随包效果时，把下文的 `$local` 设为 `(Resolve-Path 'win64/qx_ofx_library.zip').Path`，跳过本机路径绑定。仅在测试其他本机绑定、单独建包或序列变体时需要指定 `$misc`。
 
 本次在 Windows x64 的 QCycles 5.3.1 构建上，通过安装本地 ZIP、创建合成节点、执行原生渲染和回读 32 位 RGBA EXR 验证。仅使用可信的本地开源插件与合成图，没有测试商业插件。预设保留原 344 个入口，增加 **20 个独立画幅入口**，共 364 个入口、340 种 OFX 标识和版本组合、201 个唯一 OFX 标识。新增项复用原有的 OFX 标识，其中 17 个是当前版本，3 个是历史版本。
 
@@ -29,7 +31,7 @@ python -B "$tests/check_canvas.py" --blender $blender --package $local --out $ou
 python -B "$tests/check_canvas.py" --blender $blender --package $local --out $out --gpu --viewer
 ~~~
 
-此次使用 NatronGitHub/openfx-misc 的 natron_testing 开发构建 openfx-misc-build-windows_msvc_x64-testing.zip，提交 68844cfa7dbfbb6967b33dc73820de5d620c3f6f。压缩包 SHA-256 为 732554afd24d655a3585341ef06ffa0fed54c41d93c8105e854039b367d1302a。同名构建可滚动更新，复测请核对下方 Misc.ofx 摘要。Misc 及其各组件适用上游 SOURCES 列明的独立条款，须自行取得。Builder 包含建包程序，完整 C++ 源码见[同一版本源码目录](../)，许可原文见 [GPL](../../../../GPL-3.0-or-later.txt)。
+此次使用 NatronGitHub/openfx-misc 的 natron_testing 开发构建 openfx-misc-build-windows_msvc_x64-testing.zip，提交 68844cfa7dbfbb6967b33dc73820de5d620c3f6f。压缩包 SHA-256 为 732554afd24d655a3585341ef06ffa0fed54c41d93c8105e854039b367d1302a。同名构建可滚动更新，复测请核对下方 Misc.ofx 摘要。Misc 及其各组件适用上游 SOURCES 列明的独立条款，请保留对应的许可与源码说明。Builder 包含建包程序，完整 C++ 源码见[同一版本源码目录](../)，许可原文见 [GPL](../../../../GPL-3.0-or-later.txt)。
 
 绑定工具核对二进制摘要并创建新的本机 ZIP，保留原预设包标识。直接绑定本机 Misc 的预设包已经通过 140 项 CPU 检查。**本机 ZIP 记录本地路径，应留在本机。** 不需要将插件安装到系统目录。运行器会在 `$out` 下逐次创建隔离目录并打印位置。每次从空白工程启动，使用临时配置、离线模式和独立扩展目录。`results.json`、`blender.log` 和 EXR 留在该目录中。运行器逐轮验证返回码和用例。记录两次运行打印的目录，分别赋给 $cpu 和 $gpu。在上述命令目录运行下列比较，检查 128 对输出的像素、画幅、12 对拒绝和实际发出请求时的 GPU 中转标志。另列出与本次基准逐字节一致的结果数，供跨机器比较。
 
@@ -121,7 +123,9 @@ TimeBlur 的十个插槽各接一张不同的真实图像，验证的是 OFX 子
 | 1920×1080 | 103.2 | 379.7 | 128.1 | 513.2 |
 | 3840×2160 | 407.2 | 1468.1 | 572.3 | 2062.2 |
 
-### 本次快照 SHA-256
+### 2.1.0 历史快照 SHA-256
+
+当前分发 ZIP 请核对 [SHA256SUMS.txt](../../../../SHA256SUMS.txt)。以下为原始回归快照。
 
 | 文件 | SHA-256 |
 | --- | --- |

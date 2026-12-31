@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_quad_remesh"
-version = "0.1.0"
+version = "0.1.1"
 name = "Quad Remesh"
 tagline = "Remesh manifold surfaces into quads with editable topology fields"
 maintainer = "QCycles Node Kit"

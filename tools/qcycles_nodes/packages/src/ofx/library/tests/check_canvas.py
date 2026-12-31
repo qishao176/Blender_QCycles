@@ -46,6 +46,12 @@ def main():
             p.error("Expected the typed Misc profiles with native Int, Bool and Menu controls")
         for index in {fx["source"] for fx in effects}:
             source = catalog["sources"][index]
+            if source.get("bundled"):
+                member = "ofx/Misc.ofx.bundle/Contents/Win64/Misc.ofx"
+                if (source["path"] != member or source["sha"] != MISC or
+                        hashlib.sha256(z.read(member)).hexdigest() != MISC):
+                    p.error("Expected the pinned bundled open-source Misc.ofx")
+                continue
             path = Path(source["path"]).resolve(strict=True)
             if (source["sha"] != MISC or path.name.lower() != "misc.ofx" or
                     str(path).startswith("\\\\") or hashlib.sha256(path.read_bytes()).hexdigest() != MISC):

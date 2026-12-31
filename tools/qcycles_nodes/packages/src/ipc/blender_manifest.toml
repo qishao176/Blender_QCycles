@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "qx_ipc"
-version = "0.1.0"
+version = "0.1.1"
 name = "IPC · CUDA"
 tagline = "Simulate soft tetrahedra on fixed affine solids with libuipc"
 maintainer = "QCycles Node Kit"
