@@ -1,6 +1,10 @@
 # QCycles 节点 SDK 开发指引与验收 1.22
 
+**简体中文** · [English](qcycles_external_node_sdk_showcase.en.md)
+
 这是给扩展作者的入门教程。先跑通下面的双节点包，再按[协议参考](qcycles_external_node_sdk_contract.md)扩展。已有样例可直接看[改包步骤](#从示例改成自己的包)、[排查与交付](#排查与交付)和[源码索引](#何时需要对照源码)。宿主维护者可读[设计](qcycles_external_node_sdk_design.md)。[安装与中文界面](#安装与中文界面)适合只使用插件的人。[验收记录](#v0-内部验收)区分发布目标、实测范围和未验证项，历史数字不代表当前版本承诺。
+
+合成节点作者请先看[实时视口合成与插件缓存](#实时视口合成与插件缓存)，再决定哪些分支需要参与每次重绘。
 
 ## 1.22 只请求实际使用的数据
 
@@ -363,7 +367,7 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 | 固定的单图或六路输入布局 | `color` 或 `layers` | 按各自专用操作码解码，不能把专用模板负载当 SocketPlane 表。下方另有完整的 color 声明 |
 | 同包内部传递不透明求解状态 | 几何 `NodeSocketBundle` 与 `private_bundle_v1` | 传只读 Ticket，Worker 自己保管内容、监测释放事件。只支持同包直接连接，类型错或缺包时保留无效线。见[私有连线](qcycles_external_node_sdk_contract.md#私有连线-private_bundle_v1) |
 | 停在当前帧交互求解 | `preview` 和 `mesh_preview_v1` | 加入显式启动、目标检查和停止流程。同一 tick 重复读取不可推进。历史状态由包负责。见[求解与工具](qcycles_external_node_sdk_contract.md#求解与工具) |
-| 新拓扑、外部延迟 Field、任意 ID、合成私有类型、跨进程显存共享 | 当前通用声明未实现 | 先评估能否用已有原生节点预处理或显式转换。否则需增加宿主传输适配、能力协商和回归，改 JSON 不能获得这些能力 |
+| 新拓扑、外部延迟 Field、任意 ID、合成私有类型、跨进程显存共享 | 按宿主实际能力选择 | 新拓扑参考 1.21 和 1.22 的可变输出。对尚未支持的类型，先评估原生节点预处理或显式转换。扩展传输仍需宿主适配、能力协商和回归，仅修改 JSON 无法获得新能力 |
 
 ### 自定义每个节点的悬停说明
 
@@ -422,6 +426,45 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 
 **辅助程序和内存**　需要一个包内辅助进程时可加 `"max_children":1` 并检查 `worker_children_v1`。主 Worker 收发宿主消息，辅助程序只接收本包数据。`"worker_memory_mb":8192` 允许整个进程组按需使用至多 8 GiB 系统提交量。批次暂存受 `budget_mb` 和宿主总预算另行约束。大图先算最坏情况下同时请求的全部输出，再核对实际峰值。详见[容量与策略](qcycles_external_node_sdk_contract.md#容量与策略)。
 
+### 实时视口合成与插件缓存
+
+旋转视图、调整相机或收到 Cycles 的渐进采样更新，都可能在时间线停在同一帧时再次触发合成。一次采样不一定对应一次重绘。**插件作者负责按需计算和管理自己的缓存。** 同一帧的上游像素可能已经变化，静态图形也可能反复收到相同请求。不要按帧号去重，也不要为每次重绘排队启动新任务。
+
+**读取视口设置**　在扩展的 Blender 主线程界面代码中检查各个窗口。布局名和区域下标会随工作区变化，使用当前活动空间读取 `shading.use_compositor`。Worker 不调用 bpy。
+
+~~~python
+import bpy
+
+def viewport_compositor_settings():
+    if bpy.app.background:
+        return
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == 'VIEW_3D':
+                shading = area.spaces.active.shading
+                yield window.scene.name, shading.type, shading.use_compositor
+
+print(list(viewport_compositor_settings()))
+~~~
+
+`DISABLED` 关闭，`CAMERA` 仅在相机视图启用，`ALWAYS` 允许在相机外启用。实际执行还取决于着色模式、场景合成效果和所需输出。可据此显示成本提示或提供预览选项。多个视口可以有不同设置，不能因为某个窗口开启了合成就降低所有请求的质量。
+
+**让原生合成器跳过高成本分支**　如果效果允许简化预览，可在节点组中将「是否为视图」(Is Viewport，`GeometryNodeIsViewport`) 直接接到「切换」(Switch，`GeometryNodeSwitch`) 的条件输入。图像使用颜色类型，True 接原图或轻量效果，False 接完整效果，输出接组输出。只要活动 Viewer 等其他节点没有请求完整分支，视口就能跳过该分支和对应的 Worker 传输。正式渲染走完整分支。请在插件界面说明预览差异。
+
+若两条路径都需要插件，可将同一布尔值接入插件声明的 `NodeSocketBool` 单值输入（`typed_inputs_v1`），并把质量模式纳入缓存键。仅在 Worker 内降低计算精度，仍需支付输入和输出的传输成本。
+
+**按依赖复用**　例如把静态矢量图层与渲染图分开生成，最后用原生 Alpha Over 叠加。采样更新时只要图层自身的输入不变，插件就可以复用已缓存的图层，仍用最新的渲染图合成。
+
+| 计算内容 | 复用条件与失效方式 |
+| --- | --- |
+| 曲线、文字、图形 | 按实际读取的曲线点、控制柄、字体资源、求值参数、画布尺寸与原点等建立键。只需轮廓时可先缓存轮廓，颜色变化只重做着色 |
+| 依赖上游图像的滤镜 | 同帧、同尺寸、同一映射都不能证明像素未变。无法可靠确认输入内容相同时，重新处理当前图像，只复用核函数、查找表等与像素无关的数据 |
+| 动画、多帧和多输出 | 纳入实际使用的时间样本、视图、数据域、质量和输出需求。任一依赖改变就重算受影响部分。跳帧、回退、撤销或重开后也要检查，缺帧或失败不能用旧图顶替 |
+
+缓存只保留插件自有数据，不跨请求持有宿主映射、指针或过期令牌。按内存和显存分别限制容量，优先淘汰无人使用且可重算的条目。取消或失败时丢弃未完成结果，Worker 重启后应能从有效输入重建。即使缓存命中，也要完整写回当次请求的输出。Worker 内部复用仍可能产生整幅图像的读回、打包、校验和上传成本。
+
+**交付前验证**　固定帧号旋转视图并等待采样更新，再改曲线、上游像素和分辨率。比较冷缓存与热缓存的结果，检查 F12 和后台渲染不会使用预览图。单独测试一个节点，对比 `bpy.qcycles_nodes.status(key)` 中 `requests`、`input_bytes_total`、`output_bytes_total` 的增量和重绘耗时。这些是包级计数，`input_hits` 仅表示输入映射复用。要判断算法是否重算，请在插件内另计缓存命中和实际计算次数。
+
 ### 排查与交付
 
 先看节点上的原生警告或错误详情，再核对 `api.status(key)` 的 message、shape、width、height、backend、requests 和 generation。同包其他节点可能覆盖最近一条包级消息。不要把输入错误、设备分配失败和进程退出混为一类。
@@ -430,6 +473,8 @@ delta.keyframe_insert(data_path="default_value", frame=1)
 | --- | --- |
 | 能安装，不能启用 | 查看独立信任和逐包选择，打印 PROTOCOL 与 FEATURES。检查系统架构、两个清单 ID、包根文件、JSON 未知字段和译文原文。先排除普通 Blender 不支持 |
 | 已启用但没有节点或请求数不变 | 核对编辑器类型、包子菜单、注册键、实际输出连接、静音状态和修改器可见性。静态登记及无需求路径不会启动进程 |
+| 视口转动卡顿或同帧重复请求 | 按[实时视口合成与插件缓存](#实时视口合成与插件缓存)检查分支需求、画布大小和每次传输量 |
+| 视口直连时报 `HOST_GPU_INPUT_LAYOUT` | 检查宿主纹理的格式、尺寸和读回权限。视口颜色纹理可能未声明允许主机读回。若请求计数未增加，先对比原生合成中间结果与直连输入，检查宿主派发前的限制 |
 | LAUNCH_FAILED、WORKER_EXIT、BAD_HELLO | 检查 EXE、启动时隐式 DLL、Job 内存、四个参数和包键。首个 Hello 不处理图像或几何，回显身份，布局填零 |
 | EXPECTED_SINGLE 或 Worker 自报形状不符 | 分开检查原图是否接入、参数是不是单值、1×1 是否纹理。对允许透传的情况写完整输出，再回传警告 |
 | BAD_OUTPUT_LAYOUT、NON_FINITE、OUTPUT_OVERRUN | 复算每个请求输出长度、单位、偏移和末行范围，确认未漏写、无 NaN 或 Inf。不要把保护区算进 bytes |
