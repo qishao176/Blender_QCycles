@@ -41,6 +41,13 @@ The compositor’s **File Output → Deep EXR** accepts supported lighting passe
 
 **Output Properties → Overscan** adds rendered pixels outside the delivery frame of an EXR. Set a percentage based on the longer image dimension or specify each edge in pixels. On a 1920 × 1080 frame, 5% adds 96 pixels to each edge. The EXR keeps a 1920 × 1080 `displayWindow` and carries the 2112 × 1272 image in its `dataWindow`. Use a perspective or orthographic camera, single-view output and a disabled Render Region. The camera-view guide previews the margin. Interactive rendering keeps its original framing.
 
+### External Node SDK
+
+The [Node SDK developer guide](doc/qcycles_external_node_sdk_showcase.en.md) shows how to package custom nodes as ZIP files and run computations in separate worker processes. Explore the [node packages, source and examples](tools/qcycles_nodes/packages/README.md).
+
+- **Geometry Nodes** can process geometry and attributes, use native Simulation Zones and bake results. See [cloth grabs and moving force fields](doc/qcycles_external_node_sdk_showcase.en.md#interactive-simulation-in-geometry-nodes).
+- **Compositor nodes** process images for post-production. Heavy effects can slow viewport navigation. See [real-time viewport compositing and plugin caches](doc/qcycles_external_node_sdk_showcase.en.md#real-time-viewport-compositing-and-plugin-caches).
+
 ### Getting started and project status
 
 Use the **QCycles build of Blender** to access these renderer features. Enable **QCycles Production Guide** in Preferences → Add-ons, then open **3D Viewport → N → QCycles**. The guide edits the scene’s actual settings and includes per-control help in English and Simplified Chinese. **Vertex Connection and Merging (VCM)** is an incomplete prototype and a future development area. Use Path Tracing for the workflows described above.
@@ -91,6 +98,13 @@ QCycles 是基于 **Blender 5.3.1** 的定制构建，面向需要渲染焦散�
 合成器的「**文件输出 → Deep EXR**」可以直接接收同一渲染层节点的光照通道，包括焦散、灯光组和 LPE。**贡献 Deep** 保存所选通道实际有贡献的深度样本，例如单独输出雾中被光柱照亮的部分。**遮挡 Deep** 还保留未被照亮的遮挡物，适合按深度插入其他合成元素。同一个文件输出节点可将多个光照接口写入一份文件。法线、独立 Z 通道、运动矢量和 Cryptomatte 不属于受支持的 Deep 光照通道。
 
 「**输出属性 → 过扫描**」为 EXR 在交付画框外多渲染一圈像素。可以按画面长边的百分比统一扩展，也可分别指定四边的像素数。1920 × 1080 的画面设为 5% 时，每边增加 96 像素。EXR 的 `displayWindow` 仍为 1920 × 1080，`dataWindow` 包含 2112 × 1272 的画面数据。使用透视或正交相机、单视图输出，并关闭渲染区域。相机视图的外框会标出边距，交互渲染保持原构图。
+
+### 外部节点 SDK
+
+[节点 SDK 开发手册](doc/qcycles_external_node_sdk_showcase.md)介绍如何把自定义节点打包成 ZIP，由独立进程执行计算。也可以直接试用[节点包、源码与示例](tools/qcycles_nodes/packages/README.md)。
+
+- **几何节点**可处理几何与属性，接入原生模拟区和烘焙。参见[布料抓取与移动力场](doc/qcycles_external_node_sdk_showcase.md#几何节点的交互式模拟)。
+- **合成器节点**可处理图像、制作后期效果。重型节点可能拖慢视口，参见[实时视口合成与插件缓存](doc/qcycles_external_node_sdk_showcase.md#实时视口合成与插件缓存)。
 
 ### 使用入口与开发状态
 
