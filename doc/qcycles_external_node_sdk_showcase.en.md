@@ -4,7 +4,7 @@
 
 Start with the [two-node extension](#build-a-drag-and-drop-zip-from-scratch), then consult the [protocol reference](qcycles_external_node_sdk_contract.md) in Chinese. If you already have a package, see [adapting the example](#adapt-the-example), [troubleshooting](#troubleshooting-and-delivery) and the [source index](#where-to-look-in-the-source). Host maintainers can consult the [design notes](qcycles_external_node_sdk_design.md) in Chinese. For installation, see [installing and testing translations](#installation-and-chinese-localization). The [validation record](#v0-acceptance-checklist) distinguishes release targets from measured results and untested cases. Historical timings describe specific builds and hardware.
 
-Before you decide which branches to run on each redraw, read [Real-time viewport compositing and plugin caches](#real-time-viewport-compositing-and-plugin-caches).
+See [interactive simulation in Geometry Nodes](#interactive-simulation-in-geometry-nodes) for cloth grabs and moving force fields. Before you decide which branches to run on each redraw, read [Real-time viewport compositing and plugin caches](#real-time-viewport-compositing-and-plugin-caches).
 
 ## 1.22 Request only the data you use
 
@@ -426,7 +426,30 @@ For a masked compositor mix, replace the `inputs` and `outputs` of `gain` with t
 
 **Helpers and memory** For one package helper, add `"max_children":1` and check `worker_children_v1`. Only the primary worker handles host messages. Helpers receive data from their own package. `"worker_memory_mb":8192` allows up to 8 GiB of system commit across the process group. The package `budget_mb` and global host staging limit apply separately. Budget for all requested outputs at once and check measured peaks. See [capacity and policy](qcycles_external_node_sdk_contract.md#容量与策略).
 
+### Interactive simulation in Geometry Nodes
+
+**Use one node to write interaction inputs and another to advance the simulation.** Both can run inside a native Simulation Zone. Drive the target with a separate Empty or an editable gizmo input. Pass the current control values directly into the zone so the solver sees changes at each step. Keep SDK gizmos on the modifier’s top-level tree. Write to editable controls, never to evaluated geometry or the simulation cache.
+
+~~~text
+Live control → Write constraints, acceleration or sources ─┐
+Simulation Input → Previous state and Delta Time ──────────┴→ Solver step → Simulation Output
+~~~
+
+To correct a result directly, use Solver step → Apply edit → Simulation Output. When moving points, reconcile velocity, constraints and collisions to avoid a kick on release. Put display-only deformation after Simulation Output.
+
+| Interaction | Suggested setup | Limits |
+| --- | --- | --- |
+| Grab cloth | On press, lock unique integer point `id` values and retain the grab offset. Duplicate the XPBD cloth group. Use Set Position on the step node’s control mesh branch to move only the grabbed points. OR the grab mask with the original pin mask (`固定`). On release, clear only the grab mask. | Preserve `qxp_rest`. The current XPBD group requires fixed topology and point order. With a tear-capable solver, assign unique IDs to split points and either choose a side to retain the grab or let go. |
+| Push water | Feed gravity plus local acceleration into SPH’s `Acceleration`. At each step, weight particles by the distance from Position to an Empty. Move the sphere to affect a different set of particles. | Apply the field to particles. Rebuild the surface outside the zone. Surface vertices have no guaranteed identity across frames. |
+| Part fog or drag a torch | Use a moving brush to inject velocity into a gas solver. While held, add smoke density or supply fuel and heat. On release, let the existing smoke or flame evolve. | This is a plugin design suggestion. Editing active grid values cannot activate empty space. The plugin must handle domain expansion, transport and combustion. |
+
+**Recording and playback.** Record the controller path in a consistent local space, target IDs and press/release times. Gizmo events are transient. Integrate rates once per substep using its actual duration. Do not advance at zero elapsed time or accumulate extra steps on a redraw. Replay from a valid starting state and bake before final rendering. Free affected bakes before revising inputs.
+
+**Test scope.** At 24 fps, a keyframed Empty lifted the center of an XPBD cloth mesh to 0.08 m. The point fell on release. When a field of radius 0.3 m moved between two SPH particles, the first kept its velocity and the second began to accelerate. Both tests ran in background mode. Mouse interaction and gas simulation were not tested.
+
 ### Real-time viewport compositing and plugin caches
+
+**The compositor SDK targets post-production. Real-time viewport frame rates are not guaranteed.** Heavy nodes can make navigation stutter. Even with GPU processing, full-frame readback, transfers between processes and synchronization can dominate redraw time. Disable viewport compositing while navigating or use the lightweight preview branch below. Keep the full branch for final renders and never substitute a previous frame for the requested result.
 
 Orbiting the view, moving the camera or receiving a progressive sampling update from Cycles can trigger compositing again at the same timeline frame. Samples and redraws need not correspond one to one. **Plugin authors are responsible for computing on demand and managing their own caches.** Upstream pixels can change within a frame, while static graphics may receive identical requests repeatedly. Never deduplicate by frame number alone or queue a fresh background job for every redraw.
 
